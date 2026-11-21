@@ -1,0 +1,194 @@
+#include "app_main.h"
+#include "main.h"
+#include "app_config.h"
+#include "attitude.h"
+#include "balance.h"
+#include "comm.h"
+#include "encoder.h"
+#include "imu_bmi320.h"
+#include "led.h"
+#include "line_track.h"
+#include "motor.h"
+#include "param.h"
+#include "photoelectric.h"
+
+static uint32_t s_last_control;
+static uint32_t s_imu_ok_tick;
+static float s_dt_s;
+#if APP_AUTO_START
+static uint8_t s_auto_started;
+#endif
+#if APP_STALL_PROTECT
+static uint32_t s_stall_ms;
+#endif
+
+/* 速度环窗口累积：角度环每个周期都累加，攒够 SPEED_LOOP_DIVIDER 个再平均一次，
+ * 等价于江协参考程序「每 50ms 读一次编码器再清零」，量化噪声小一个数量级。 */
+static uint32_t s_speed_div;
+static float    s_speed_acc_l;
+static float    s_speed_acc_r;
+
+void App_Init(void)
+{
+    Param_Init();
+
+    Motor_Init();      /* 内部先把四路 PWM 清 0，上电不驱动电机 */
+    Encoder_Init();
+    Photo_Init();
+    Line_Init();
+
+    /* IMU 未焊/损坏时不让整机卡死：失败后由 Imu_Task 每秒重试。 */
+    (void)Imu_Init();
+    Attitude_Init();
+    Balance_Init();
+
+    s_last_control = HAL_GetTick();
+    s_imu_ok_tick = s_last_control;
+    s_dt_s = (float)g_params.control_period_ms / 1000.0f;
+    s_speed_div = 0U;
+    s_speed_acc_l = 0.0f;
+    s_speed_acc_r = 0.0f;
+
+    Led_Init();
+
+    Comm_Init();
+}
+
+void App_Poll(void)
+{
+    uint32_t now = HAL_GetTick();
+
+    Photo_Update(now);
+    Comm_Poll();
+
+    /* 板载 LED 状态指示（PC13 / LED1）：
+     *   待机(含手动 DISABLE) 呼吸灯
+     *   平衡中(ENABLE 未跑循迹) 慢闪 1Hz
+     *   循迹中 常亮
+     *   STOP 斜坡中 快闪 5Hz
+     *   保护性停机(倒地/IMU/堵转) 三短一长
+     */
+    {
+        uint8_t why = Balance_GetDisableReason();
+        if (Balance_IsEnabled() == 0U) {
+            Led_SetState((why == BAL_WHY_NONE || why == BAL_WHY_USER)
+                         ? LED_ST_IDLE : LED_ST_FAULT);
+        } else if (Line_IsRunning() != 0U) {
+            Led_SetState((Line_GetRunState() == TRACK_RUN_STOPPING)
+                         ? LED_ST_STOPPING : LED_ST_LINE);
+        } else {
+            Led_SetState(LED_ST_BALANCE);
+        }
+        Led_Poll();
+    }
+
+    /* 角度环节拍：control_period_ms（默认 10ms = 100Hz）。 */
+    if ((uint32_t)(now - s_last_control) >= g_params.control_period_ms) {
+        uint32_t elapsed = now - s_last_control;
+        s_last_control = now;
+        s_dt_s = (float)elapsed / 1000.0f;
+
+        Imu_Task(now);
+        Encoder_Update();
+        (void)Imu_Update();
+        Attitude_Update(Imu_Get(), s_dt_s);
+
+        const Attitude *att = Attitude_Get();
+        const EncoderState *enc = Encoder_Get();
+        const PhotoState *ph = Photo_Get();
+
+        if (att->valid != 0U) {
+            s_imu_ok_tick = now;
+        }
+
+#if APP_AUTO_START
+        /* 上电自动进入平衡：IMU 有有效数据且延时到点后自行使能。 */
+        if (s_auto_started == 0U && att->valid != 0U &&
+            now >= APP_AUTO_START_DELAY_MS) {
+            Balance_Enable();
+            s_auto_started = 1U;
+        }
+#endif
+
+        /* 陀螺 Z 轴角速度（°/s）送给循迹层做阻尼。 */
+        Line_SetYawRate(Imu_GyrToDps(Imu_Get()->gz));
+
+        /* 五路光电 -> 循迹状态机 -> 差速/速度目标。 */
+        Line_Step(ph, now);
+
+        const LineStatus *line = Line_Get();
+        if (Line_IsEnabled() != 0U) {
+            Balance_SetLineMode(1U);
+            Balance_SetLineSteer(line->steer);
+            Balance_SetLineSpeed(line->speed);
+        } else {
+            Balance_SetLineMode(0U);
+        }
+
+        /* 角度环先跑：江协的 TIM1 ISR 里也是 Count0（角度）块在前、
+         * Count1（速度）块在后，同一拍里角度用上一拍的目标倾角。 */
+        Balance_AngleStep(att->pitch_deg);
+
+        /* 速度环：攒够窗口才更新一次（默认 5 x 10ms = 50ms = 20Hz）。 */
+        s_speed_acc_l += (float)enc->speed_l;
+        s_speed_acc_r += (float)enc->speed_r;
+        ++s_speed_div;
+        if (s_speed_div >= SPEED_LOOP_DIVIDER) {
+            s_speed_div = 0U;
+            Balance_SpeedStep(s_speed_acc_l / (float)SPEED_LOOP_DIVIDER,
+                              s_speed_acc_r / (float)SPEED_LOOP_DIVIDER);
+            s_speed_acc_l = 0.0f;
+            s_speed_acc_r = 0.0f;
+        }
+
+        if (Balance_IsEnabled() != 0U) {
+            const BalanceOutput *out = Balance_Get();
+
+#if APP_STALL_PROTECT
+            /* 堵转判定：输出够大但两轮都不转 = 卡住/顶死。
+             * 本板没有电流采样，这是唯一能软件实现的过载保护。 */
+            int32_t duty_l = (out->left < 0) ? -(int32_t)out->left : (int32_t)out->left;
+            int32_t duty_r = (out->right < 0) ? -(int32_t)out->right : (int32_t)out->right;
+            int32_t spd_l = (enc->speed_l < 0) ? -(int32_t)enc->speed_l : (int32_t)enc->speed_l;
+            int32_t spd_r = (enc->speed_r < 0) ? -(int32_t)enc->speed_r : (int32_t)enc->speed_r;
+
+            if ((duty_l >= MOTOR_STALL_DUTY || duty_r >= MOTOR_STALL_DUTY) &&
+                spd_l <= MOTOR_STALL_SPEED && spd_r <= MOTOR_STALL_SPEED) {
+                s_stall_ms += g_params.control_period_ms;
+            } else {
+                s_stall_ms = 0U;
+            }
+#endif
+
+            /* IMU 掉线、倾角超限、堵转：立即退出平衡并停机。 */
+            if ((uint32_t)(now - s_imu_ok_tick) > APP_IMU_STALL_MS) {
+                Balance_DisableWithReason(BAL_WHY_IMU);
+                Line_SetEnabled(0U);   /* 任何保护性停机都退出循迹，必须手动重新 LINE ON */
+                Motor_Stop();
+            }
+#if APP_FALL_PROTECT
+            else if (att->pitch_deg > g_params.fall_angle_deg ||
+                     att->pitch_deg < -g_params.fall_angle_deg) {
+                Balance_DisableWithReason(BAL_WHY_FALL);
+                Line_SetEnabled(0U);
+                Motor_Stop();
+            }
+#endif
+#if APP_STALL_PROTECT
+            else if (s_stall_ms >= MOTOR_STALL_MS) {
+                Balance_DisableWithReason(BAL_WHY_STALL);
+                Line_SetEnabled(0U);
+                Motor_Stop();
+                s_stall_ms = 0U;
+            }
+#endif
+            else {
+                Motor_Set(out->left, out->right);
+            }
+        } else {
+#if APP_STALL_PROTECT
+            s_stall_ms = 0U;
+#endif
+        }
+    }
+}

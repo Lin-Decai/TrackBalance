@@ -1,0 +1,267 @@
+#include "balance.h"
+#include "app_config.h"
+#include "main.h"
+#include "param.h"
+#include "pid.h"
+
+static Pid s_angle_pid;
+static Pid s_speed_pid;
+static Pid s_turn_pid;
+
+static BalanceOutput s_out;
+static uint8_t s_enabled;
+static uint8_t s_why = BAL_WHY_NONE;
+
+/* 短时测试：到时自动失效，回到正常目标。 */
+static uint8_t  s_speed_test_active;
+static uint32_t s_speed_test_end;
+static float    s_speed_test_val;
+static uint8_t  s_turn_test_active;
+static uint32_t s_turn_test_end;
+static float    s_turn_test_val;
+
+static uint8_t  s_line_mode;
+static float    s_line_steer;
+static float    s_line_speed;
+
+static float clampf(float v, float lo, float hi)
+{
+    if (v > hi) {
+        return hi;
+    }
+    if (v < lo) {
+        return lo;
+    }
+    return v;
+}
+
+/* 每个周期把可调参数同步进 PID 结构，支持蓝牙在线整定。 */
+static void balance_sync_params(void)
+{
+    s_angle_pid.Kp = g_params.angle_kp;
+    s_angle_pid.Ki = g_params.angle_ki;
+    s_angle_pid.Kd = g_params.angle_kd;
+    s_angle_pid.ErrorIntMax = g_params.angle_integral_max;
+    s_angle_pid.ErrorIntMin = -g_params.angle_integral_max;
+    s_angle_pid.OutMax = g_params.motor_duty_max;
+    s_angle_pid.OutMin = -g_params.motor_duty_max;
+    s_angle_pid.OutOffset = g_params.angle_out_offset;
+    s_angle_pid.OutSoftZone = g_params.angle_out_soft_zone;
+
+    s_speed_pid.Kp = g_params.speed_kp;
+    s_speed_pid.Ki = g_params.speed_ki;
+    s_speed_pid.Kd = g_params.speed_kd;
+    s_speed_pid.ErrorIntMax = g_params.speed_integral_max;
+    s_speed_pid.ErrorIntMin = -g_params.speed_integral_max;
+    s_speed_pid.OutMax = g_params.speed_out_max;
+    s_speed_pid.OutMin = -g_params.speed_out_max;
+    s_speed_pid.OutOffset = 0.0f;
+
+    s_turn_pid.Kp = g_params.turn_kp;
+    s_turn_pid.Ki = g_params.turn_ki;
+    s_turn_pid.Kd = g_params.turn_kd;
+    s_turn_pid.ErrorIntMax = g_params.turn_integral_max;
+    s_turn_pid.ErrorIntMin = -g_params.turn_integral_max;
+    s_turn_pid.OutMax = g_params.turn_out_max;
+    s_turn_pid.OutMin = -g_params.turn_out_max;
+    s_turn_pid.OutOffset = 0.0f;
+}
+
+void Balance_Init(void)
+{
+    Pid_Init(&s_angle_pid);
+    Pid_Init(&s_speed_pid);
+    Pid_Init(&s_turn_pid);
+
+    balance_sync_params();
+
+    s_out.angle_out = 0.0f;
+    s_out.angle_raw = 0.0f;
+    s_out.speed_out = 0.0f;
+    s_out.turn_out = 0.0f;
+    s_out.left = 0;
+    s_out.right = 0;
+
+    s_enabled = 0U;
+    s_why = BAL_WHY_NONE;
+    s_line_mode = 0U;
+    s_line_steer = 0.0f;
+    s_line_speed = 0.0f;
+    s_speed_test_active = 0U;
+    s_turn_test_active = 0U;
+}
+
+void Balance_Enable(void)
+{
+    Pid_Reset(&s_angle_pid);
+    Pid_Reset(&s_speed_pid);
+    Pid_Reset(&s_turn_pid);
+    s_speed_test_active = 0U;
+    s_turn_test_active = 0U;
+    s_why = BAL_WHY_NONE;
+    s_enabled = 1U;
+}
+
+void Balance_DisableWithReason(uint8_t why)
+{
+    s_enabled = 0U;
+    s_why = why;
+    s_speed_test_active = 0U;
+    s_turn_test_active = 0U;
+}
+
+void Balance_Disable(void)
+{
+    Balance_DisableWithReason(BAL_WHY_USER);
+}
+
+uint8_t Balance_IsEnabled(void)
+{
+    return s_enabled;
+}
+
+uint8_t Balance_GetDisableReason(void)
+{
+    return s_why;
+}
+
+void Balance_StartSpeedTest(float speed, uint32_t ms)
+{
+    s_speed_test_val = speed;
+    s_speed_test_end = HAL_GetTick() + ms;
+    s_speed_test_active = 1U;
+}
+
+void Balance_StartTurnTest(float bias, uint32_t ms)
+{
+    s_turn_test_val = bias;
+    s_turn_test_end = HAL_GetTick() + ms;
+    s_turn_test_active = 1U;
+}
+
+void Balance_SetLineMode(uint8_t on)
+{
+    s_line_mode = (on != 0U) ? 1U : 0U;
+    if (s_line_mode == 0U) {
+        s_line_steer = 0.0f;
+        s_line_speed = 0.0f;
+    }
+}
+
+/* 循迹差速现在是「左右轮目标速差」，单位 counts/10ms，不是占空比。
+ * 限制在 ±20：本车正常车速约 8 counts/10ms，±20 已经足以原地转向。 */
+void Balance_SetLineSteer(float speed_diff)
+{
+    s_line_steer = clampf(speed_diff, -20.0f, 20.0f);
+}
+
+void Balance_SetLineSpeed(float speed)
+{
+    s_line_speed = clampf(speed, -60.0f, 60.0f);
+}
+
+/* ------------------------------------------------------------------
+ * 角度环（100Hz）：对应江协 TIM1 中断里 Count0>=10 的那一段
+ * ------------------------------------------------------------------ */
+void Balance_AngleStep(float pitch_deg)
+{
+    balance_sync_params();
+
+    /* 与江协一致：没在运行时完全不碰 PID。
+     * 注意 GET 在 EN=0 时 OUT 会显示 0，这是对齐后的预期行为
+     * （要看作动时的预期输出，先 ENABLE 再 GET）。 */
+    if (s_enabled == 0U) {
+        s_out.angle_out = 0.0f;
+        s_out.angle_raw = 0.0f;
+        s_out.left = 0;
+        s_out.right = 0;
+        return;
+    }
+
+    s_angle_pid.Actual = pitch_deg;
+    Pid_Update(&s_angle_pid);
+
+    /* 参考程序写的是 AvePWM = -AnglePID.Out，因为他的俯仰角
+     * (AngleAcc = -atan2(AX,AZ)) 与本站约定相反。本工程实测标定为
+     * 「前倾 = pitch 正、负占空比 = 前进」，角度环直接取 Out 即可，
+     * 不能再取反，否则车会朝倾倒方向加速。
+     * 硬件差异调整，非逻辑差异。 */
+    float ave = s_angle_pid.Out;
+
+    /* 本车负占空比=前进。Dif>0 要右转，就应让左轮占空比更负、右轮更正。
+     * 此符号也保证 TurnPID 的 (speed_l-speed_r) 闭环为负反馈。
+     * 参考车的电机符号不同，不能照搬 Left=Ave+Dif/2。 */
+    /* 2026-11-20 架构修正（参考掘金《循迹位置环 PID》）：
+     * 循迹环不再直接叠加占空比差速，而是给出「左右轮目标速差」，
+     * 由 20Hz 的 TurnPID 闭环去执行。
+     * 原因：本车 55% 静摩擦门槛下，直接叠加占空比差速会出现
+     * 「一轮还在转、另一轮掉到门槛以下停住」的单轮驱动状态，
+     * 表现为车头猛烈偏转。交给速度差闭环后，掉速的一侧会被自动补偿。 */
+    float dif = s_out.turn_out;
+
+    s_out.angle_out = ave;
+    s_out.angle_raw = s_angle_pid.OutRaw;
+    s_out.left = (int16_t)clampf(ave - dif * 0.5f,
+                                 -g_params.motor_duty_max, g_params.motor_duty_max);
+    s_out.right = (int16_t)clampf(ave + dif * 0.5f,
+                                  -g_params.motor_duty_max, g_params.motor_duty_max);
+}
+
+/* ------------------------------------------------------------------
+ * 速度环（20Hz）：对应江协 Count1>=50 的那一段
+ * ------------------------------------------------------------------ */
+void Balance_SpeedStep(float speed_l, float speed_r)
+{
+    balance_sync_params();
+
+    /* 与江协一致：没在运行时完全不碰 PID。 */
+    if (s_enabled == 0U) {
+        s_out.speed_out = 0.0f;
+        s_out.turn_out = 0.0f;
+        s_angle_pid.Target = 0.0f;
+        return;
+    }
+
+    /* 速度目标：短时测试优先，其次是循迹速度，最后是 TSPEED。 */
+    float target_speed = (s_line_mode != 0U) ? s_line_speed : g_params.target_speed;
+    if (s_speed_test_active != 0U) {
+        if ((int32_t)(HAL_GetTick() - s_speed_test_end) >= 0) {
+            s_speed_test_active = 0U;
+        } else {
+            target_speed = s_speed_test_val;
+        }
+    }
+
+    float ave_speed = (speed_l + speed_r) * 0.5f;
+    float dif_speed = speed_l - speed_r;
+
+    /* 速度环 → 目标倾角（对应参考的 AnglePID.Target = SpeedPID.Out）。 */
+    s_speed_pid.Target = target_speed;
+    s_speed_pid.Actual = ave_speed;
+    Pid_Update(&s_speed_pid);
+    s_out.speed_out = s_speed_pid.Out;
+    s_angle_pid.Target = s_out.speed_out;
+
+    /* 转向环（差速闭环）：正常循迹时目标为 0，仅 TURN 测试会注入非零目标。
+     * 循迹的差速在 AngleStep 里直接叠加，不占用这条 20Hz 通路。 */
+    float bias = 0.0f;
+    if (s_turn_test_active != 0U) {
+        if ((int32_t)(HAL_GetTick() - s_turn_test_end) >= 0) {
+            s_turn_test_active = 0U;
+        } else {
+            bias = s_turn_test_val;
+        }
+    }
+
+    /* 循迹模式下，TurnPID 的目标是「左右轮目标速差」（counts/10ms）；
+     * 非循迹模式仍用光电偏差作为目标（直行保持）。 */
+    s_turn_pid.Target = (s_line_mode != 0U) ? s_line_steer : bias;
+    s_turn_pid.Actual = dif_speed;
+    Pid_Update(&s_turn_pid);
+    s_out.turn_out = s_turn_pid.Out;
+}
+
+const BalanceOutput *Balance_Get(void)
+{
+    return &s_out;
+}

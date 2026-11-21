@@ -1,0 +1,24 @@
+# 统一换行符：源码和文档一律 LF，避免 Windows / macOS / Linux 之间来回改整行
+* text=auto eol=lf
+
+*.c      text eol=lf
+*.h      text eol=lf
+*.s      text eol=lf
+*.ld     text eol=lf
+*.md     text eol=lf
+*.txt    text eol=lf
+*.ioc    text eol=lf
+*.json   text eol=lf
+*.cmake  text eol=lf
+*.py     text eol=lf
+CMakeLists.txt text eol=lf
+
+# 二进制文件不做换行符转换
+*.bin    binary
+*.hex    binary
+*.elf    binary
+*.a      binary
+*.lib    binary
+*.pdf    binary
+*.jpg    binary
+*.png    binary

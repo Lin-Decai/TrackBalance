@@ -1,0 +1,51 @@
+#include "param.h"
+
+AppParams g_params;
+
+void Param_Init(void)
+{
+    /* 角度环 100Hz（与江协参考一致：TIM 10ms 触发一次）。 */
+    g_params.control_period_ms = 10U;
+
+    /* 必须 <= app_config.h 的 MOTOR_DUTY_MAX，否则 Motor_Set 会被更小的宏再钳一次。 */
+    g_params.motor_duty_max = 100.0f;
+    /* 2026-11-17 按用户要求由 90 收紧到 64。 */
+    g_params.fall_angle_deg = 64.0f;
+
+    /* ---- 2026-11-18 整定结果（直立环 + 速度环 + 死区补偿）----
+     * 直立环临界值 P=5/D=15，按 0.6 倍退：P=3 / D=9。
+     * 本车静摩擦门槛约 55%，用 OutOffset=43 把死区压到可接受范围。 */
+    g_params.angle_kp = 3.0f;
+    g_params.angle_ki = 0.0f;
+    g_params.angle_kd = 9.0f;
+    g_params.angle_integral_max = 600.0f;   /* ErrorIntMax，Ki=0 时不起作用 */
+    g_params.angle_out_offset = 43.0f;      /* 静摩擦补偿 */
+    g_params.angle_out_soft_zone = 0.0f;    /* 保留实车基线，蓝牙 A_SOFT 可开启渐入 */
+
+    g_params.speed_kp = 0.6f;
+    g_params.speed_ki = 0.015f;
+    g_params.speed_kd = 0.0f;
+    g_params.speed_integral_max = 100.0f;   /* ErrorIntMax */
+    g_params.speed_out_max = 20.0f;         /* 目标倾角限幅（度） */
+
+    /* 转向环：初始关闭，之后在线整定。 */
+    /* 2026-11-20：循迹差速改由 TurnPID 闭环执行，转向环必须使能。 */
+    g_params.turn_kp = 2.0f;
+    g_params.turn_ki = 0.3f;
+    g_params.turn_kd = 0.0f;
+    g_params.turn_integral_max = 20.0f;
+    g_params.turn_out_max = 50.0f;
+
+    /* 轴向默认按「X 为车头前后轴、Z 向上」：俯仰取 ax。 */
+    g_params.pitch_axis = 0U;
+
+    /* 2026-11-18 第三次标定：机械中值 0.7°（用户现场整定）。 */
+    g_params.pitch_zero_deg = 0.7f;
+    g_params.pitch_sign = 1.0f;
+    /* 俯仰轴陀螺零偏：默认 0，上电后扶正静止发 CALGYRO 自动标定。
+     * 江协参考程序里那句 `GY -= 16;` 就是干这个的，我们做成可标定。 */
+    g_params.gyro_bias_dps = 0.0f;
+
+    g_params.target_speed = 0.0f;
+    g_params.test_speed = 10.0f;
+}

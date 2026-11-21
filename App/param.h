@@ -1,0 +1,57 @@
+#ifndef PARAM_H
+#define PARAM_H
+
+#include <stdint.h>
+
+/* 可调参数集中管理（RAM-only，掉电丢失）。
+ * 字段与江协科技平衡车「06-平衡车程序优化」的 PID_t 一一对应：
+ *   angle_*  -> AnglePID（Kp/Ki/Kd + 积分限幅 + 输出限幅 + 静摩擦补偿）
+ *   speed_*  -> SpeedPID（输出即目标倾角）
+ *   turn_*   -> TurnPID（差速闭环）
+ * 增益不乘/不除 dt，数值以 control_period_ms 固定为前提。 */
+typedef struct {
+    /* 调度与安全 */
+    uint32_t control_period_ms;
+    float    motor_duty_max;     /* 输出限幅（%） */
+    float    fall_angle_deg;     /* 倒地保护角度 */
+
+    /* 角度环 */
+    float angle_kp;
+    float angle_ki;
+    float angle_kd;
+    float angle_integral_max;    /* ErrorIntMax，负值自动取反 */
+    float angle_out_offset;      /* OutOffset：静摩擦补偿 */
+    float angle_out_soft_zone;   /* A_SOFT：补偿渐入区，单位为补偿前 PID 占空比；0=原行为 */
+
+    /* 速度环 */
+    float speed_kp;
+    float speed_ki;
+    float speed_kd;
+    float speed_integral_max;    /* ErrorIntMax */
+    float speed_out_max;         /* OutMax：输出即目标倾角的限幅（度） */
+
+    /* 转向环（差速闭环，目标来自五路光电偏差） */
+    float turn_kp;
+    float turn_ki;
+    float turn_kd;
+    float turn_integral_max;
+    float turn_out_max;          /* DifPWM 限幅 */
+
+    /* IMU 安装轴向标定 */
+    uint32_t pitch_axis;         /* 0: 俯仰取 ax；1: 取 ay */
+    float    pitch_zero_deg;     /* 直立静止时的原始加速度角 */
+    float    pitch_sign;         /* +1/-1：同时作用于角度和角速度 */
+    float    gyro_bias_dps;      /* 俯仰轴陀螺零偏（°/s），CALGYRO 自动标定 */
+
+    /* 当前目标 */
+    float target_speed;
+
+    /* 测试触发 */
+    float test_speed;            /* GO 命令使用的速度 */
+} AppParams;
+
+extern AppParams g_params;
+
+void Param_Init(void);
+
+#endif /* PARAM_H */
