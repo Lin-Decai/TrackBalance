@@ -55,6 +55,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/balance.c
     App/line_track.c
     App/led.c
+    App/settings.c
     App/comm.c
 )
 

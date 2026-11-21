@@ -8,6 +8,7 @@
 #include "motor.h"
 #include "param.h"
 #include "photoelectric.h"
+#include "settings.h"
 #include "usart.h"
 #include <math.h>
 #include <stdio.h>
@@ -406,6 +407,15 @@ static void comm_command(const char *text)
     } else if (strcmp(text, "RECOVER") == 0) {
         Imu_RequestReinit();
         Comm_SendText("OK RECOVER\r\n");
+    } else if (strcmp(text, "SAVE") == 0) {
+        /* 擦写一页会阻塞 30~50ms，平衡中绝对不允许。 */
+        if (Balance_IsEnabled() != 0U || Line_IsRunning() != 0U) {
+            Comm_SendText("ERR busy, DISABLE first\r\n");
+        } else if (Settings_Save() != 0U) {
+            Comm_SendText("OK SAVE\r\n");
+        } else {
+            Comm_SendText("ERR SAVE flash\r\n");
+        }
     } else if (strncmp(text, "SET ", 4U) == 0) {
         comm_set(text + 4);
     } else if (strncmp(text, "GO ", 3U) == 0) {
@@ -548,7 +558,7 @@ static void comm_command(const char *text)
                        (double)l->steer, (double)l->speed);
         Comm_SendText(ack);
     } else {
-        Comm_SendText("HELP: GET|STATUS|PID|E(nable)|D(isable)|START|STOP|ESTOP|ZERO|CALGYRO|"
+        Comm_SendText("HELP: GET|STATUS|PID|SAVE|E(nable)|D(isable)|START|STOP|ESTOP|ZERO|CALGYRO|"
                       "RECOVER|SET KEY VAL|LINE ON|OFF|RESET|P|"
                       "GO ms|TURN bias ms|MOTOR=L|R|B:duty[:ms]\r\n");
     }

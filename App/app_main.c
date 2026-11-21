@@ -11,6 +11,7 @@
 #include "motor.h"
 #include "param.h"
 #include "photoelectric.h"
+#include "settings.h"
 
 static uint32_t s_last_control;
 static uint32_t s_imu_ok_tick;
@@ -42,6 +43,9 @@ void App_Init(void)
     Attitude_Init();
     Balance_Init();
 
+    /* 参数 Flash 保存：有有效记录就覆盖上面加载的默认值。 */
+    Settings_Init();
+
     s_last_control = HAL_GetTick();
     s_imu_ok_tick = s_last_control;
     s_dt_s = (float)g_params.control_period_ms / 1000.0f;
@@ -60,6 +64,9 @@ void App_Poll(void)
 
     Photo_Update(now);
     Comm_Poll();
+
+    /* 从「平衡中」退出时把参数落盘（电机已停，擦写不影响控制）。 */
+    Settings_Poll();
 
     /* 板载 LED 状态指示（PC13 / LED1）：
      *   待机(含手动 DISABLE) 呼吸灯

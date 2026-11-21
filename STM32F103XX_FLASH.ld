@@ -56,7 +56,9 @@ ENTRY(Reset_Handler)
 MEMORY
 {
 RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 20K
-FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 64K
+/* 最后一页（0x0800FC00，1KB）留给参数保存（App/settings.c），
+ * 所以这里只给 63K。代码一旦长进这一页，链接会直接报错。 */
+FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 63K
 }
 
 /* Highest address of the user mode stack */
