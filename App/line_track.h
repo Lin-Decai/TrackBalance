@@ -83,6 +83,9 @@ typedef struct {
     float         d_term;     /* kd * d_f */
     float         y_term;     /* kd_yaw * 偏航角速度 */
     float         h_term;     /* K_HEAD * 车头朝向积分（度） */
+    float         head_deg;   /* 车头朝向积分本身（度），供遥测核对 */
+    uint16_t      recover_ms; /* 「朝向优先」窗口剩余时间，>0 时 P 项被压低 */
+    uint16_t      off_ms;     /* 连续处于 |pos|>=75 的时间，>400 启用过弯加码 */
     uint8_t       gap;        /* 1 = 当前处于探头间隙（未计入丢线） */
     uint8_t       last_valid_mask; /* 最近一次有效位图，丢线判定的依据 */
     uint16_t      lost_ms;    /* 当前累计丢线时间 */

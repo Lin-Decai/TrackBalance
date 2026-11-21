@@ -30,7 +30,7 @@ void Param_Init(void)
 
     /* 转向环：初始关闭，之后在线整定。 */
     /* 2026-11-20：循迹差速改由 TurnPID 闭环执行，转向环必须使能。 */
-    g_params.turn_kp = 2.0f;
+    g_params.turn_kp = 2.5f;
     g_params.turn_ki = 0.3f;
     g_params.turn_kd = 0.0f;
     g_params.turn_integral_max = 20.0f;

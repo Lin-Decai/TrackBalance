@@ -71,7 +71,24 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *uart)
     s_tx_busy = 0U;
 }
 
-static void comm_report(uint8_t compact)
+/* --------------------------------------------------------------------------
+ * 状态回执：单行紧凑格式，给 tools/BalanceCarControl 轮询用。
+ *
+ * 旧的多行 GET 回执是给别的串口工具看的，现已删除，GET / STATUS 输出同一行。
+ *
+ * 字段按诊断顺序分组：
+ *   状态   EN WHY RUN STA
+ *   感知   B LV GP LM POS SP
+ *   控制   STEER ER PP PD PY PH
+ *   姿态   GZ HD P
+ *   执行   TUR SL SR PL PR
+ *   其他   RC OF IMU CFG
+ *
+ *   PP+PD+PY+PH = 限幅前的 STEER；和 STEER 的差就是被限幅/斜坡削掉的部分。
+ *   RC = 找回线后「朝向优先」剩余时间，>0 时 P 项被压到 25%。
+ *   OF = 连续处于 |pos|>=75 的时间，>400 时启用过弯加码。
+ * ------------------------------------------------------------------------ */
+static void comm_report(void)
 {
     const PhotoState *p = Photo_Get();
     const Attitude *a = Attitude_Get();
@@ -79,143 +96,33 @@ static void comm_report(uint8_t compact)
     const ImuRaw *imu = Imu_Get();
     const ImuStatus *st = Imu_GetStatus();
     const BalanceOutput *o = Balance_Get();
-    uint32_t c1 = 0U, c2 = 0U, c3 = 0U, c4 = 0U;
+    const LineStatus *l = Line_Get();
+    const LineParams *lp = Line_GetParams();
     char message[256];
 
-    /* 紧凑回执：VG6328A 串口单包最多 255 字节，状态轮询用这一条。
-     * PC 端 tools/BalanceCarControl 就是按 STATUS 前缀解析的（键值对，多几个字段不影响）。
-     *
-     * 字段说明：
-     *   EN/WHY     平衡使能 / 退出原因
-     *   P/W/GZ     俯仰角(°) / 俯仰角速度(°/s) / 偏航角速度(°/s)
-     *   SL/SR      左右轮瞬时速度（counts/10ms）
-     *   PL/PR      左右轮输出占空比(%)
-     *   IMU/RDY    IMU 初始化码 / 数据就绪
-     *   RUN/STA    循迹运行状态(0关 1起步 2运行 3停止) / 循迹状态机(0正常 1丢线)
-     *   B/POS/SP   光电原始位图 / 滤波后位置 / 目标速度
-     *   STEER      循迹层最终输出（已限幅、已斜坡）
-     *   ER         死区处理后的偏差
-     *   PP/PD/PY   kp·err / kd·d / kd_yaw·yaw 三份出力，PP+PD+PY = 限幅前的 STEER
-     *   GP         1 = 当前处于探头间隙（不计丢线）
-     *   LM         当前累计丢线时间(ms)
-     *   TUR        转向环输出（差速占空比%）
-     *   CFG        当前生效的 kp,kd,kd_yaw,pos_dead（核对"下发配置"是否成功）
-     *
-     * 为了把单包压在 255 字节以内，这里不输出编码器累计计数 L/R（GET 命令里有）。 */
-    if (compact != 0U) {
-        const LineStatus *l = Line_Get();
-        const LineParams *lp = Line_GetParams();
-        int len = snprintf(message, sizeof(message),
-                           "STATUS EN=%u WHY=%u P=%.1f W=%.1f GZ=%.1f SL=%d SR=%d "
-                           "PL=%d PR=%d IMU=%d RDY=%u RUN=%u STA=%u B=%02X POS=%d SP=%.1f STEER=%.1f "
-                           "ER=%.1f PP=%.2f PD=%.2f PY=%.2f PH=%.2f GP=%u LV=%02X LM=%u TUR=%.1f "
-                           "CFG=%.3g,%.3g,%.3g,%d\r\n",
-                           (unsigned)Balance_IsEnabled(), (unsigned)Balance_GetDisableReason(),
-                           (double)a->pitch_deg, (double)a->pitch_rate_dps,
-                           /* GZ 与送进循迹层的是同一个值（app_main 里 Line_SetYawRate 的入参），
-                            * 用来核对 PY = kd_yaw × GZ。 */
-                           (double)Imu_GyrToDps(imu->gz),
-                           (int)e->speed_l, (int)e->speed_r,
-                           (int)o->left, (int)o->right, st->init_code, (unsigned)imu->ready,
-                           (unsigned)l->run_state, (unsigned)l->state, (unsigned)p->mask,
-                           (int)l->pos, (double)l->speed, (double)l->steer,
-                           (double)l->err,
-                           (double)l->p_term, (double)l->d_term, (double)l->y_term,
-                           (double)l->h_term,
-                           (unsigned)l->gap, (unsigned)l->last_valid_mask,
-                           (unsigned)l->lost_ms,
-                           (double)o->turn_out,
-                           (double)lp->kp, (double)lp->kd, (double)lp->kd_yaw,
-                           (int)lp->pos_dead);
-        Comm_SendText(len >= 0 && (size_t)len < sizeof(message) ? message : "ERR STATUS length\r\n");
-        return;
-    }
-
-    (void)snprintf(message, sizeof(message),
-                   "PHOTO RAW=%u M=%02X A=%u P=%d LOST=%u S=%lu B=%u%u%u%u%u\r\n",
-                   (unsigned)p->raw, (unsigned)p->mask, (unsigned)p->active,
-                   (int)p->pos, (unsigned)p->lost,
-                   (unsigned long)p->samples,
-                   /* B=S1S2S3S4S5，1=压黑线（S1 是车头最左） */
-                   (unsigned)((p->mask >> 0U) & 1U),
-                   (unsigned)((p->mask >> 1U) & 1U),
-                   (unsigned)((p->mask >> 2U) & 1U),
-                   (unsigned)((p->mask >> 3U) & 1U),
-                   (unsigned)((p->mask >> 4U) & 1U));
-    Comm_SendText(message);
-
-    (void)snprintf(message, sizeof(message),
-                   "IMU ST=%d ID=0x%02X AD=0x%02X RDY=%u ERR=%lu HAL=%d E=0x%02lX "
-                   "BUSY=%u SCL=%u SDA=%u REC=%u\r\n",
-                   st->init_code, (unsigned)st->chip_id, (unsigned)st->addr7,
-                   (unsigned)imu->ready, (unsigned long)st->read_errors,
-                   (int)st->last_status, (unsigned long)st->last_error,
-                   (unsigned)st->bus_busy, (unsigned)st->scl,
-                   (unsigned)st->sda, (unsigned)st->recoveries);
-    Comm_SendText(message);
-
-    (void)snprintf(message, sizeof(message),
-                   "IMU A=%d,%d,%d G=%d,%d,%d\r\n",
-                   (int)imu->ax, (int)imu->ay, (int)imu->az,
-                   (int)imu->gx, (int)imu->gy, (int)imu->gz);
-    Comm_SendText(message);
-
-    (void)snprintf(message, sizeof(message),
-                   "ATT P=%.1f AX=%.1f AY=%.1f V=%u N=%lu\r\n",
-                   (double)a->pitch_deg, (double)a->acc_x_deg,
-                   (double)a->acc_y_deg, (unsigned)a->valid,
-                   (unsigned long)a->updates);
-    Comm_SendText(message);
-
-    (void)snprintf(message, sizeof(message),
-                   "ENC L=%ld R=%ld SL=%d SR=%d\r\n",
-                   (long)e->count_l, (long)e->count_r,
-                   (int)e->speed_l, (int)e->speed_r);
-    Comm_SendText(message);
-
-    (void)snprintf(message, sizeof(message),
-                   "BAL EN=%u WHY=%u A=%.2f/%.2f/%.2f S=%.2f/%.2f/%.2f "
-                   "T=%.2f/%.2f/%.2f Z=%.1f AX=%lu PS=%.0f FA=%.0f "
-                   "AO=%.1f GB=%.1f\r\n",
-                   (unsigned)Balance_IsEnabled(),
-                   (unsigned)Balance_GetDisableReason(),
-                   (double)g_params.angle_kp, (double)g_params.angle_ki,
-                   (double)g_params.angle_kd,
-                   (double)g_params.speed_kp, (double)g_params.speed_ki,
-                   (double)g_params.speed_kd,
-                   (double)g_params.turn_kp, (double)g_params.turn_ki,
-                   (double)g_params.turn_kd,
-                   (double)g_params.pitch_zero_deg,
-                   (unsigned long)g_params.pitch_axis,
-                   (double)g_params.pitch_sign,
-                   (double)g_params.fall_angle_deg,
-                   (double)g_params.angle_out_offset,
-                   (double)g_params.gyro_bias_dps);
-    Comm_SendText(message);
-
-    Motor_GetCompare(&c1, &c2, &c3, &c4);
-    (void)snprintf(message, sizeof(message),
-                   "OUT L=%d R=%d ANG=%.2f SPD=%.2f TUR=%.2f PWM=%lu/%lu/%lu/%lu ACT=%u\r\n",
-                   (int)o->left, (int)o->right,
-                   (double)o->angle_out, (double)o->speed_out,
-                   (double)o->turn_out,
-                   (unsigned long)c1, (unsigned long)c2,
-                   (unsigned long)c3, (unsigned long)c4,
-                   (unsigned)Motor_IsActive());
-    Comm_SendText(message);
-
-    {
-        const LineStatus *l = Line_Get();
-        const LineParams *lp = Line_GetParams();
-        (void)snprintf(message, sizeof(message),
-                       "LINE EN=%u RUN=%u STA=%u M=%02X P=%d A=%u ST=%.1f SP=%.1f K=%.3f/%.2f\r\n",
-                       (unsigned)l->enabled, (unsigned)l->run_state,
-                       (unsigned)l->state, (unsigned)l->mask,
-                       (int)l->pos, (unsigned)l->active,
-                       (double)l->steer, (double)l->speed,
-                       (double)lp->kp, (double)lp->kd);
-        Comm_SendText(message);
-    }
+    int len = snprintf(message, sizeof(message),
+        "STATUS EN=%u WHY=%u RUN=%u STA=%u "
+        "B=%02X LV=%02X GP=%u LM=%u POS=%d SP=%.1f "
+        "STEER=%.1f ER=%.1f PP=%.2f PD=%.2f PY=%.2f PH=%.2f "
+        "GZ=%.1f HD=%.1f P=%.1f "
+        "TUR=%.1f SL=%d SR=%d PL=%d PR=%d "
+        "RC=%u OF=%u IMU=%d CFG=%.3g,%.3g,%.3g,%d\r\n",
+        (unsigned)Balance_IsEnabled(), (unsigned)Balance_GetDisableReason(),
+        (unsigned)l->run_state, (unsigned)l->state,
+        (unsigned)p->mask, (unsigned)l->last_valid_mask,
+        (unsigned)l->gap, (unsigned)l->lost_ms,
+        (int)l->pos, (double)l->speed,
+        (double)l->steer, (double)l->err,
+        (double)l->p_term, (double)l->d_term,
+        (double)l->y_term, (double)l->h_term,
+        (double)Imu_GyrToDps(imu->gz), (double)l->head_deg, (double)a->pitch_deg,
+        (double)o->turn_out,
+        (int)e->speed_l, (int)e->speed_r, (int)o->left, (int)o->right,
+        (unsigned)l->recover_ms, (unsigned)l->off_ms,
+        st->init_code,
+        (double)lp->kp, (double)lp->kd, (double)lp->kd_yaw, (int)lp->pos_dead);
+    Comm_SendText(len >= 0 && (size_t)len < sizeof(message)
+                  ? message : "ERR STATUS length\r\n");
 }
 
 /* --------------------------------------------------------------------------
@@ -461,9 +368,9 @@ static uint32_t s_motor_hold_ms = MOTOR_PULSE_MS;
 static void comm_command(const char *text)
 {
     if (strcmp(text, "GET") == 0) {
-        comm_report(0U);
+        comm_report();          /* GET 与 STATUS 等价，只保留单行格式 */
     } else if (strcmp(text, "STATUS") == 0) {
-        comm_report(1U);
+        comm_report();
     } else if (strcmp(text, "PID") == 0) {
         comm_pid_report();
     } else if (strcmp(text, "E") == 0 || strcmp(text, "ENABLE") == 0) {
