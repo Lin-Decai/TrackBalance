@@ -30,6 +30,9 @@ MDK-ARM/DebugConfig/
 MDK-ARM/RTE/
 *.code-workspace
 
+# ---------- 上位机采集日志（tools/BalanceCarControl 生成的 CSV / log）----------
+tools/logs/
+
 # ---------- 调试器 ----------
 *.svd
 *.launch

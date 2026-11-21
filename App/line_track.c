@@ -105,6 +105,7 @@ void Line_Reset(void)
     s_d_f = 0.0f;
     s_err_prev = 0.0f;
     s_steer_prev = 0.0f;
+    s_yaw_dps = 0.0f;            /* 清掉上一轮残留的角速度，否则复位后阻尼项会跳一下 */
     s_last_valid_mask = 0U;      /* 0 = 还没有历史，全白按真丢线处理 */
 
     s_lost_ms = 0U;

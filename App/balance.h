@@ -21,6 +21,22 @@ typedef struct {
     int16_t right;     /* 右轮占空比 */
 } BalanceOutput;
 
+/* PID 可视化用：每个控制环「本拍实际使用的」目标值和实际值成对返回。
+ * 由 comm.c 的 PID 命令打包成一行发给 PC 端 tools/BalanceCarControl。 */
+typedef struct {
+    float target;
+    float actual;
+} BalancePidReading;
+
+typedef struct {
+    BalancePidReading angle;
+    BalancePidReading speed;
+    BalancePidReading turn;
+    uint32_t angle_ms;   /* 角度环最后一次更新的时刻 */
+    uint32_t speed_ms;   /* 速度环和转向环最后一次更新的时刻 */
+    uint8_t valid;       /* bit0 角度、bit1 速度、bit2 转向 */
+} BalancePidStatus;
+
 /* 最近一次退出平衡的原因，用于现场诊断。 */
 #define BAL_WHY_NONE    0U   /* 还在平衡 / 从未关闭 */
 #define BAL_WHY_USER    1U   /* DISABLE 命令 */
@@ -60,5 +76,6 @@ void Balance_AngleStep(float pitch_deg);
 void Balance_SpeedStep(float speed_l, float speed_r);
 
 const BalanceOutput *Balance_Get(void);
+BalancePidStatus Balance_GetPidStatus(void);
 
 #endif /* BALANCE_H */

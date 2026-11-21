@@ -12,6 +12,9 @@ static BalanceOutput s_out;
 static uint8_t s_enabled;
 static uint8_t s_why = BAL_WHY_NONE;
 
+/* PID 可视化用：记录各环最后一次实际更新的时刻（ms）。 */
+static uint32_t s_angle_ms, s_speed_ms;
+
 /* 短时测试：到时自动失效，回到正常目标。 */
 static uint8_t  s_speed_test_active;
 static uint32_t s_speed_test_end;
@@ -98,6 +101,13 @@ void Balance_Enable(void)
     Pid_Reset(&s_turn_pid);
     s_speed_test_active = 0U;
     s_turn_test_active = 0U;
+    /* 重新使能时把上一轮的输出清干净，避免 PID 曲线出现上一次运行的残值。 */
+    s_out.angle_out = 0.0f;
+    s_out.angle_raw = 0.0f;
+    s_out.speed_out = 0.0f;
+    s_out.turn_out = 0.0f;
+    s_out.left = 0;
+    s_out.right = 0;
     s_why = BAL_WHY_NONE;
     s_enabled = 1U;
 }
@@ -178,8 +188,12 @@ void Balance_AngleStep(float pitch_deg)
         return;
     }
 
+    /* 角度环目标来自速度环输出；在角度环这里赋值，
+     * 让 PID 可视化看到的是「这一拍真正在用的目标」。 */
+    s_angle_pid.Target = s_out.speed_out;
     s_angle_pid.Actual = pitch_deg;
     Pid_Update(&s_angle_pid);
+    s_angle_ms = HAL_GetTick();
 
     /* 参考程序写的是 AvePWM = -AnglePID.Out，因为他的俯仰角
      * (AngleAcc = -atan2(AX,AZ)) 与本站约定相反。本工程实测标定为
@@ -218,7 +232,6 @@ void Balance_SpeedStep(float speed_l, float speed_r)
     if (s_enabled == 0U) {
         s_out.speed_out = 0.0f;
         s_out.turn_out = 0.0f;
-        s_angle_pid.Target = 0.0f;
         return;
     }
 
@@ -240,10 +253,8 @@ void Balance_SpeedStep(float speed_l, float speed_r)
     s_speed_pid.Actual = ave_speed;
     Pid_Update(&s_speed_pid);
     s_out.speed_out = s_speed_pid.Out;
-    s_angle_pid.Target = s_out.speed_out;
 
-    /* 转向环（差速闭环）：正常循迹时目标为 0，仅 TURN 测试会注入非零目标。
-     * 循迹的差速在 AngleStep 里直接叠加，不占用这条 20Hz 通路。 */
+    /* 转向环（差速闭环）：循迹模式使用目标速差，TURN 测试注入差速目标。 */
     float bias = 0.0f;
     if (s_turn_test_active != 0U) {
         if ((int32_t)(HAL_GetTick() - s_turn_test_end) >= 0) {
@@ -256,12 +267,38 @@ void Balance_SpeedStep(float speed_l, float speed_r)
     /* 循迹模式下，TurnPID 的目标是「左右轮目标速差」（counts/10ms）；
      * 非循迹模式仍用光电偏差作为目标（直行保持）。 */
     s_turn_pid.Target = (s_line_mode != 0U) ? s_line_steer : bias;
+    /* 循迹时目标速差回到 0（车已回正）就清掉转向积分。
+     * 否则积分会记住刚才"一直差一点"的累积量，车回正后仍然保留差速输出，
+     * 表现为回到中心线还要往原方向偏一点。 */
+    if (s_line_mode != 0U && s_line_steer == 0.0f) {
+        s_turn_pid.ErrorInt = 0.0f;
+    }
     s_turn_pid.Actual = dif_speed;
     Pid_Update(&s_turn_pid);
     s_out.turn_out = s_turn_pid.Out;
+    s_speed_ms = HAL_GetTick();
 }
 
 const BalanceOutput *Balance_Get(void)
 {
     return &s_out;
+}
+
+/* PID 可视化接口：返回三个环「本拍实际使用的」目标 / 实际值。
+ * 未使能时 valid = 0，PC 端据此提示"当前固件没有 PID 反馈数据"。 */
+BalancePidStatus Balance_GetPidStatus(void)
+{
+    BalancePidStatus status = {0};
+    if (s_enabled == 0U) {
+        return status;
+    }
+    status.angle = (BalancePidReading){s_angle_pid.Target, s_angle_pid.Actual};
+    status.speed = (BalancePidReading){s_speed_pid.Target, s_speed_pid.Actual};
+    status.turn = (BalancePidReading){s_turn_pid.Target, s_turn_pid.Actual};
+    status.angle_ms = s_angle_ms;
+    status.speed_ms = s_speed_ms;
+    status.valid = (uint8_t)(s_angle_pid.primed |
+                             (s_speed_pid.primed << 1U) |
+                             (s_turn_pid.primed << 2U));
+    return status;
 }

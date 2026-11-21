@@ -145,16 +145,18 @@ void App_Poll(void)
             const BalanceOutput *out = Balance_Get();
 
 #if APP_STALL_PROTECT
-            /* 堵转判定：输出够大但两轮都不转 = 卡住/顶死。
-             * 本板没有电流采样，这是唯一能软件实现的过载保护。 */
+            /* 堵转判定：任一侧输出够大但对应车轮不转 = 卡住/顶死。
+             * 本板没有电流采样，这是唯一能软件实现的过载保护。
+             * 判「任一侧」而不是「两侧都不转」：车斜顶在墙角时往往只有
+             * 一侧被顶死，另一侧还在打滑，用旧逻辑永远不报堵转。 */
             int32_t duty_l = (out->left < 0) ? -(int32_t)out->left : (int32_t)out->left;
             int32_t duty_r = (out->right < 0) ? -(int32_t)out->right : (int32_t)out->right;
             int32_t spd_l = (enc->speed_l < 0) ? -(int32_t)enc->speed_l : (int32_t)enc->speed_l;
             int32_t spd_r = (enc->speed_r < 0) ? -(int32_t)enc->speed_r : (int32_t)enc->speed_r;
 
-            if ((duty_l >= MOTOR_STALL_DUTY || duty_r >= MOTOR_STALL_DUTY) &&
-                spd_l <= MOTOR_STALL_SPEED && spd_r <= MOTOR_STALL_SPEED) {
-                s_stall_ms += g_params.control_period_ms;
+            if ((duty_l >= MOTOR_STALL_DUTY && spd_l <= MOTOR_STALL_SPEED) ||
+                (duty_r >= MOTOR_STALL_DUTY && spd_r <= MOTOR_STALL_SPEED)) {
+                s_stall_ms += elapsed;
             } else {
                 s_stall_ms = 0U;
             }

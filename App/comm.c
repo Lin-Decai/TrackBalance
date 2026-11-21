@@ -9,6 +9,7 @@
 #include "param.h"
 #include "photoelectric.h"
 #include "usart.h"
+#include <math.h>
 #include <stdio.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -70,7 +71,7 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *uart)
     s_tx_busy = 0U;
 }
 
-static void comm_report(void)
+static void comm_report(uint8_t compact)
 {
     const PhotoState *p = Photo_Get();
     const Attitude *a = Attitude_Get();
@@ -80,6 +81,23 @@ static void comm_report(void)
     const BalanceOutput *o = Balance_Get();
     uint32_t c1 = 0U, c2 = 0U, c3 = 0U, c4 = 0U;
     char message[200];
+
+    /* 紧凑回执：VG6328A 串口单包最多 255 字节，状态轮询用这一条。
+     * PC 端 tools/BalanceCarControl 就是按 STATUS 前缀解析的。 */
+    if (compact != 0U) {
+        const LineStatus *l = Line_Get();
+        int len = snprintf(message, sizeof(message),
+                           "STATUS EN=%u WHY=%u P=%.1f W=%.1f SL=%d SR=%d L=%ld R=%ld "
+                           "PL=%d PR=%d IMU=%d RDY=%u RUN=%u STA=%u B=%02X POS=%d SP=%.1f STEER=%.1f\r\n",
+                           (unsigned)Balance_IsEnabled(), (unsigned)Balance_GetDisableReason(),
+                           (double)a->pitch_deg, (double)a->pitch_rate_dps,
+                           (int)e->speed_l, (int)e->speed_r, (long)e->count_l, (long)e->count_r,
+                           (int)o->left, (int)o->right, st->init_code, (unsigned)imu->ready,
+                           (unsigned)l->run_state, (unsigned)l->state, (unsigned)p->mask,
+                           (int)l->pos, (double)l->speed, (double)l->steer);
+        Comm_SendText(len >= 0 && (size_t)len < sizeof(message) ? message : "ERR STATUS length\r\n");
+        return;
+    }
 
     (void)snprintf(message, sizeof(message),
                    "PHOTO RAW=%u M=%02X A=%u P=%d LOST=%u S=%lu B=%u%u%u%u%u\r\n",
@@ -221,7 +239,13 @@ static float lp_get(const LpDef *d)
 {
     const uint8_t *base = (const uint8_t *)Line_GetParams();
     switch (d->type) {
-    case LP_F32: return *(const float *)(base + d->off);
+    /* 用 memcpy 而不是指针强转：避免严格别名规则下的未定义行为，
+     * -O2/-flto 时指针强转读 float 有被优化出错的风险。 */
+    case LP_F32: {
+        float value;
+        memcpy(&value, base + d->off, sizeof(value));
+        return value;
+    }
     case LP_U16: return (float)*(const uint16_t *)(base + d->off);
     case LP_U32: return (float)*(const uint32_t *)(base + d->off);
     case LP_U8:  return (float)*(const uint8_t *)(base + d->off);
@@ -238,7 +262,7 @@ static uint8_t lp_set(const LpDef *d, float v)
     }
     uint8_t *base = (uint8_t *)Line_GetParams();
     switch (d->type) {
-    case LP_F32: *(float *)(base + d->off) = v; break;
+    case LP_F32: memcpy(base + d->off, &v, sizeof(v)); break;
     case LP_U16: *(uint16_t *)(base + d->off) = (uint16_t)v; break;
     case LP_U32: *(uint32_t *)(base + d->off) = (uint32_t)v; break;
     case LP_U8:  *(uint8_t *)(base + d->off) = (uint8_t)v; break;
@@ -313,7 +337,9 @@ static void comm_set(const char *arg)
 
     char *end = 0;
     float v = strtod(p, &end);
-    if (p == end || *end != '\0') {
+    /* isfinite：拒绝 nan / inf。nan 能通过所有 < > 比较，
+     * 直接塞进 PID 参数会让整个控制环变成 nan 而车还在跑。 */
+    if (p == end || *end != '\0' || !isfinite(v)) {
         Comm_SendText("ERR SET KEY VALUE\r\n");
         return;
     }
@@ -371,6 +397,28 @@ static void comm_set(const char *arg)
     Comm_SendText("OK SET\r\n");
 }
 
+/* PID 可视化回执（PC 端 tools/BalanceCarControl 的「PID 曲线」页用）。
+ * T  = 回执时刻
+ * V  = 各环是否已开始计算（bit0 角度 / bit1 速度 / bit2 转向）
+ * A  = 角度环 目标,实际
+ * S  = 速度环 目标,实际
+ * D  = 转向环 目标,实际
+ * AT = 角度环最后一次更新时刻，ST = 速度环/转向环最后一次更新时刻
+ * 时间戳都在同一毫秒基准上，PC 端可以据此把三条曲线对齐。 */
+static void comm_pid_report(void)
+{
+    const BalancePidStatus status = Balance_GetPidStatus();
+    char message[144];
+    int len = snprintf(message, sizeof(message),
+                       "PID T=%lu V=%u A=%.6g,%.6g S=%.6g,%.6g D=%.6g,%.6g AT=%lu ST=%lu\r\n",
+                       (unsigned long)HAL_GetTick(), (unsigned)status.valid,
+                       (double)status.angle.target, (double)status.angle.actual,
+                       (double)status.speed.target, (double)status.speed.actual,
+                       (double)status.turn.target, (double)status.turn.actual,
+                       (unsigned long)status.angle_ms, (unsigned long)status.speed_ms);
+    Comm_SendText(len >= 0 && (size_t)len < sizeof(message) ? message : "ERR PID length\r\n");
+}
+
 static uint8_t  s_log_on;
 static uint32_t s_log_tick;
 
@@ -381,7 +429,11 @@ static uint32_t s_motor_hold_ms = MOTOR_PULSE_MS;
 static void comm_command(const char *text)
 {
     if (strcmp(text, "GET") == 0) {
-        comm_report();
+        comm_report(0U);
+    } else if (strcmp(text, "STATUS") == 0) {
+        comm_report(1U);
+    } else if (strcmp(text, "PID") == 0) {
+        comm_pid_report();
     } else if (strcmp(text, "E") == 0 || strcmp(text, "ENABLE") == 0) {
         if (Imu_GetStatus()->init_code < 0 || Imu_Get()->ready == 0U) {
             Comm_SendText("ERR IMU no data, send RECOVER\r\n");
@@ -434,7 +486,8 @@ static void comm_command(const char *text)
         long ms = (end != p) ? strtol(end, &end, 10) : 0;
         if (Line_IsEnabled() != 0U) {
             Comm_SendText("ERR LINE ON, send LINE OFF first\r\n");
-        } else if (end != p && *end == '\0' && ms > 0 && ms <= 10000) {
+        } else if (end != p && *end == '\0' && isfinite(bias) &&
+                   ms > 0 && ms <= 10000) {
             Balance_StartTurnTest(bias, (uint32_t)ms);
             Comm_SendText("OK TURN\r\n");
         } else {
@@ -556,7 +609,7 @@ static void comm_command(const char *text)
                        (double)l->steer, (double)l->speed);
         Comm_SendText(ack);
     } else {
-        Comm_SendText("HELP: GET|E(nable)|D(isable)|START|STOP|ESTOP|ZERO|CALGYRO|"
+        Comm_SendText("HELP: GET|STATUS|PID|E(nable)|D(isable)|START|STOP|ESTOP|ZERO|CALGYRO|"
                       "RECOVER|SET KEY VAL|LINE ON|OFF|RESET|P|"
                       "GO ms|TURN bias ms|MOTOR=L|R|B:duty[:ms]\r\n");
     }
