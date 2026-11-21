@@ -15,8 +15,6 @@ static int16_t wrap_delta(uint16_t now, uint16_t last)
 
 void Encoder_Init(void)
 {
-    s_state.count_l = 0;
-    s_state.count_r = 0;
     s_state.speed_l = 0;
     s_state.speed_r = 0;
     s_last_l = 0U;
@@ -46,9 +44,6 @@ void Encoder_Update(void)
     int16_t dr = wrap_delta(now_r, s_last_r);
     s_last_l = now_l;
     s_last_r = now_r;
-
-    s_state.count_l += dl;
-    s_state.count_r += dr;
 
     /* 前进为正。2026-11-16 测：前进时左计数增加、右计数减少（右编码器镜像），
      * 所以左取 +dl、右取 -dr，两路才能同号相加，avg_speed 不会互相抵消。 */

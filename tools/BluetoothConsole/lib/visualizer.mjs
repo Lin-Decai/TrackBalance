@@ -1,5 +1,6 @@
 import { connectDevice } from "./transport.mjs";
-import { Capture, chartsFor, drawPlot, formatValue, frameIndexAt } from "./telemetry.mjs";
+import { Capture, chartFor, drawPlot, formatValue, frameIndexAt } from "./telemetry.mjs";
+import { consoleView, controlView, dataView, definition, panelsFor, statusView } from "./modules.mjs";
 
 const dashboard = `
   <header class="topbar">
@@ -9,7 +10,7 @@ const dashboard = `
     </div>
   </header>
   <div class="dashboard">
-    <aside class="sidebar" aria-label="连接与控制">
+    <aside class="sidebar" aria-label="连接与侧栏">
       <section class="panel setup">
         <h2>连接设备</h2>
         <label>项目适配器<select data-ui="adapter"></select></label>
@@ -17,16 +18,13 @@ const dashboard = `
         <button type="button" class="primary" data-ui="connect"></button>
         <p class="help" data-ui="notice" role="status"></p>
       </section>
-      <section class="panel" data-ui="actions-panel" hidden>
-        <h2>设备控制</h2>
-        <div class="actions" data-ui="actions"></div>
-      </section>
+      <div class="registered-panels" data-ui="sidebar-panels"></div>
     </aside>
     <div class="main-column">
       <section class="chart-panel">
         <div class="panel-heading">
           <div>
-            <h2 data-ui="capture-title"></h2>
+            <h2>采集记录</h2>
             <div class="capture-meta">
               <span data-ui="capture-status" aria-live="polite"></span>
               <div class="log-links" data-ui="log-links"></div>
@@ -34,10 +32,8 @@ const dashboard = `
           </div>
           <button type="button" class="primary" data-ui="capture">开始采集</button>
         </div>
+        <div class="panel-tabs" data-ui="panel-tabs" role="group" aria-label="项目面板" hidden></div>
         <div class="chart-controls" data-ui="chart-controls" hidden>
-          <label class="chart-picker" data-ui="chart-picker" hidden>
-            显示曲线<select data-ui="chart-select"></select>
-          </label>
           <div class="time-controls">
             <div class="timeline">
               <div class="timeline-label"><span>采集时间</span><output data-ui="time-readout"></output></div>
@@ -46,40 +42,20 @@ const dashboard = `
             <button type="button" data-ui="follow">暂停画面</button>
           </div>
         </div>
-        <div class="charts" data-ui="charts"></div>
+        <div class="registered-panels" data-ui="main-panels"></div>
+        <div class="registered-panels" data-ui="footer-panels"></div>
       </section>
-      <section class="panel status-panel" data-ui="status-panel" hidden>
-        <div class="panel-heading"><h2>设备状态</h2><span data-ui="status-time"></span></div>
-        <dl data-ui="overview" class="overview"></dl>
-      </section>
-      <details class="panel console" data-ui="console">
-        <summary>原始报文</summary>
-        <pre data-ui="messages" aria-label="最近收发报文"></pre>
-        <form data-ui="command-form" hidden>
-          <input data-ui="command" aria-label="设备命令" placeholder="输入一条设备命令"
-            autocomplete="off" spellcheck="false" required>
-          <button data-ui="send">发送</button>
-        </form>
-      </details>
     </div>
   </div>`;
 
 const transportLabels = { serial: "蓝牙 SPP / COM 串口" };
 const clock = () => new Date().toLocaleTimeString("zh-CN", { hour12: false });
 const chartLabel = ({ label, unit }) => unit ? label + "（" + unit + "）" : label;
-
-function definition(document, label, value) {
-  const cell = document.createElement("div");
-  const term = document.createElement("dt");
-  const description = document.createElement("dd");
-  term.textContent = label;
-  description.textContent = value;
-  cell.append(term, description);
-  return cell;
-}
+const dataTypes = new Set(["value", "bar", "table"]);
 
 function chartView(document, chart) {
   const node = document.createElement("article");
+  node.className = "curve-module";
   node.innerHTML = `
     <div class="plot-toolbar">
       <div class="plot-heading"><h3></h3><span class="window"></span></div>
@@ -131,9 +107,12 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
   let captureState = "idle";
   let sampleMessage = "";
   let plotFrame = 0;
-  let charts = [];
-  let plots = [];
-  let actionButtons = [];
+  const charts = [];
+  const chartIndices = new Map();
+  const panels = [];
+  const controls = [];
+  const statuses = [];
+  const consoles = [];
   const observer = new view.ResizeObserver(renderPlots);
 
   function notice(text, error = false) {
@@ -146,26 +125,38 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
     ui["capture-status"].dataset.error = error;
   }
 
+  function enabledByAdapter(session, action) {
+    return !action.enabledWhen || Boolean(action.enabledWhen(session.values));
+  }
+
+  function canRun(session, action) {
+    if (!session?.ready || !enabledByAdapter(session, action)) return false;
+    const kind = session.job?.kind;
+    if (action.stop) return kind !== "stop" && !session.queue.some(({ action }) => action.stop);
+    return !session.queue.length && !session.held.has(action) && kind !== "control" && kind !== "stop";
+  }
+
   function updateControls() {
     const ready = Boolean(connected?.ready);
     const job = connected?.job?.kind;
     const busy = job === "control" || job === "stop";
-    const queued = connected?.queued;
+    const queued = connected?.queue.length;
     ui.adapter.disabled = Boolean(connected) || captureState !== "idle";
     ui.transport.disabled = Boolean(connected);
     const kind = ui.transport.value;
     const connectLabel = kind === "serial" ? "选择并连接串口" : "连接设备";
     ui.connect.textContent = connected ? (ready ? "断开连接" : connected.closing ? "正在断开…" : "连接中…") : connectLabel;
-    ui.connect.disabled = connected ? !ready || connected.mayRun || busy || Boolean(queued) : !kind;
+    ui.connect.disabled = connected ? !ready || connected.mayRun || busy || Boolean(queued || connected.held.size) : !kind;
     ui.connection.textContent = ready ? "已连接 · " + connected.wire.name : connected ?
       ui.connect.textContent : "未连接";
     ui.connection.dataset.online = ready;
     ui.capture.textContent = ({ idle: "开始采集", recording: "停止采集", saving: "正在保存…", unsaved: "重试保存" })[captureState];
     ui.capture.disabled = captureState === "saving" || (captureState === "idle" && !ready);
-    ui.command.disabled = ui.send.disabled = !ready || busy || Boolean(queued);
-    for (const [button, action] of actionButtons) {
-      button.disabled = !ready || (action.stop ? job === "stop" || Boolean(queued?.stop) : busy || Boolean(queued));
+    for (const { enable } of consoles) enable(ready && !busy && !queued);
+    for (const { action, update } of controls) {
+      update(connected?.values[action.key], canRun(connected, action), connected?.held.has(action));
     }
+    if (panels.some(({ node, data }) => !node.hidden && data.length)) renderPlots();
   }
 
   function clearDownloads() {
@@ -179,8 +170,6 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
     review = undefined;
     sampleMessage = "";
     messages.length = 0;
-    ui.messages.textContent = "";
-    ui.command.value = "";
     clearDownloads();
     captureNotice("连接设备后可开始采集。");
     notice("");
@@ -188,53 +177,146 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
     for (const [kind, config] of Object.entries(selected.transports ?? {})) {
       option(ui.transport, kind, config.label ?? transportLabels[kind] ?? kind);
     }
-    ui.actions.replaceChildren();
-    actionButtons = (selected.actions ?? []).map((action) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = action.label;
-      button.classList.toggle("stop", Boolean(action.stop));
-      button.classList.toggle("wide", Boolean(action.wide));
-      button.addEventListener("click", () => requestControl(action));
-      ui.actions.append(button);
-      return [button, action];
-    });
-    ui["actions-panel"].hidden = !actionButtons.length;
-    ui["status-panel"].hidden = !selected.status;
-    ui["status-time"].textContent = "等待连接";
-    ui.overview.replaceChildren();
-    ui.console.hidden = selected.console === false;
-    ui["command-form"].hidden = !selected.command;
-
-    charts = chartsFor(selected);
-    const pickChart = charts.length > 1;
-    ui["capture-title"].textContent = charts.length ? "PID 曲线" : "采集记录";
-    ui["chart-controls"].hidden = !charts.length;
-    ui["chart-picker"].hidden = !pickChart;
-    ui["chart-select"].replaceChildren();
-    if (pickChart) {
-      option(ui["chart-select"], "", "全部曲线");
-      charts.forEach((chart, index) => option(ui["chart-select"], index, chartLabel(chart)));
-      if (selected.chartMode === "select") ui["chart-select"].value = "0";
-    }
-    plots = charts.map((chart) => chartView(document, chart));
-    observer.disconnect();
-    ui.charts.replaceChildren(...plots.map(({ node }) => node));
-    plots.forEach(({ canvas }, index) => {
-      bindPlotNavigation(canvas, charts[index].windowMs);
-      observer.observe(canvas);
-    });
-    showPlots();
+    mountPanels();
     updateControls();
   }
 
-  function showPlots() {
-    const choice = ui["chart-select"].value;
-    plots.forEach(({ node }, index) => {
-      node.hidden = choice !== "" && index !== Number(choice);
-    });
-    ui.charts.dataset.single = charts.length === 1 || choice !== "";
+  function mountPanels() {
+    observer.disconnect();
+    charts.length = panels.length = controls.length = statuses.length = consoles.length = 0;
+    chartIndices.clear();
+    const targets = { sidebar: ui["sidebar-panels"], main: ui["main-panels"], footer: ui["footer-panels"] };
+    for (const target of Object.values(targets)) target.replaceChildren();
+
+    const main = [];
+    for (const { label, position = "main", columns = 1, modules } of panelsFor(selected)) {
+      const entries = Object.entries(modules ?? {});
+      if (!entries.length) continue;
+      if (!Object.hasOwn(targets, position) || !Number.isInteger(columns) || columns < 1) {
+        throw new Error("面板 " + (label ?? "") + " 的位置或列数无效。");
+      }
+      const node = document.createElement("section");
+      node.className = position === "sidebar" ? "registered-panel panel" : "registered-panel";
+      const heading = document.createElement("h2");
+      const name = label ?? "面板 " + (panels.length + 1);
+      if (label) {
+        heading.textContent = label;
+        node.setAttribute("aria-label", label);
+        node.append(heading);
+      }
+      const grid = document.createElement("div");
+      grid.className = "module-grid";
+      grid.style.setProperty("--columns", columns);
+      const panel = { node, heading, name, plots: [], data: [], controls: [], usesTimeline: false };
+      for (const [id, spec] of entries) {
+        const widget = mountModule(panel, id, spec);
+        if (spec.span !== undefined) {
+          if (!Number.isInteger(spec.span) || spec.span < 1) throw new Error("模块 " + id + " 的跨度无效。");
+          widget.classList.remove("wide");
+          widget.style.setProperty("--span", Math.min(spec.span, columns));
+        }
+        grid.append(widget);
+      }
+      addCurvePicker(panel);
+      node.append(grid);
+      targets[position].append(node);
+      panels.push(panel);
+      if (position === "main") main.push(panel);
+    }
+    ui["panel-tabs"].replaceChildren();
+    const useTabs = selected.panelMode !== "stack" && main.length > 1;
+    ui["panel-tabs"].hidden = !useTabs;
+    if (useTabs) {
+      for (const panel of main) {
+        panel.heading.hidden = true;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = panel.name;
+        button.addEventListener("click", () => showPanel(main, panel));
+        panel.tab = button;
+        ui["panel-tabs"].append(button);
+      }
+      showPanel(main, main[0]);
+    } else updateTimeline();
+  }
+
+  function mountModule(panel, id, spec) {
+    let widget;
+    if (spec.type === "curve") {
+      if (chartIndices.has(id)) throw new Error("曲线 ID 重复 " + id);
+      const chart = chartFor(id, spec, selected.intervalMs);
+      widget = chartView(document, chart);
+      panel.plots.push({ ...widget, chart, index: charts.length });
+      panel.usesTimeline = true;
+      chartIndices.set(id, charts.length);
+      charts.push(chart);
+      bindPlotNavigation(widget.canvas, chart.windowMs);
+      observer.observe(widget.canvas);
+      widget.node.classList.toggle("wide", spec.wide ?? true);
+    } else if (spec.type === "status") {
+      widget = statusView(document, spec);
+      widget.update([], "等待连接");
+      statuses.push(widget);
+      widget.node.classList.toggle("wide", spec.wide ?? true);
+    } else if (spec.type === "console") {
+      const send = selected.command && ((text) =>
+        requestControl({ label: "发送命令", run: (api) => selected.command(api, text) }));
+      widget = consoleView(document, spec, send);
+      widget.node.addEventListener("toggle", refreshConsole);
+      consoles.push(widget);
+      widget.node.classList.toggle("wide", spec.wide ?? true);
+    } else if (dataTypes.has(spec.type)) {
+      widget = dataView(document, id, spec);
+      panel.data.push(widget);
+      panel.usesTimeline ||= Boolean(spec.source?.curve || spec.rows?.some(({ source }) => source?.curve));
+    } else {
+      widget = controlView(document, id, spec, requestControl);
+      panel.controls.push(widget);
+      controls.push(widget);
+    }
+    widget.node.dataset.module = id;
+    return widget.node;
+  }
+
+  function showPanel(main, active) {
+    for (const panel of main) {
+      const visible = panel === active;
+      if (!visible && !panel.node.hidden) {
+        for (const { release } of panel.controls) release?.();
+      }
+      panel.node.hidden = !visible;
+      panel.tab.setAttribute("aria-pressed", String(visible));
+    }
+    updateTimeline();
+  }
+
+  function updateTimeline() {
+    ui["chart-controls"].hidden = !panels.some(({ node, usesTimeline }) => !node.hidden && usesTimeline);
     renderPlots();
+  }
+
+  function addCurvePicker({ node, plots }) {
+    if (plots.length < 2) {
+      if (plots.length) plots[0].node.dataset.single = "true";
+      return;
+    }
+    const label = document.createElement("label");
+    const select = document.createElement("select");
+    label.className = "chart-picker";
+    label.append("显示曲线", select);
+    option(select, "", "全部曲线");
+    for (const { chart } of plots) option(select, chart.id, chartLabel(chart));
+    if (selected.chartMode === "select") select.value = plots[0].chart.id;
+    function showPlots() {
+      for (const plot of plots) {
+        plot.node.hidden = select.value !== "" && plot.chart.id !== select.value;
+        plot.node.dataset.single = String(select.value !== "");
+      }
+      renderPlots();
+    }
+    select.addEventListener("change", showPlots);
+    node.append(label);
+    showPlots();
   }
 
   function seekTime(time) {
@@ -277,11 +359,13 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
     if (plotFrame || lifetime.signal.aborted) return;
     plotFrame = view.requestAnimationFrame(() => {
       plotFrame = 0;
-      if (!plots.length) return;
       const frames = history?.frames ?? [];
       const first = frames[0]?.timelineMs ?? 0;
       const latest = frames.at(-1)?.timelineMs ?? 0;
       const range = review ?? { time: latest, frameIndex: frames.length - 1 };
+      const frame = frames[range.frameIndex];
+      const read = (source) => typeof source === "string" ? connected?.values[source] :
+        frame?.points[chartIndices.get(source?.curve)]?.values[source?.series];
       const slider = ui["time-slider"];
       slider.min = first;
       slider.max = latest;
@@ -293,24 +377,26 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
       const recording = captureState === "recording";
       ui.follow.textContent = recording ? (review ? "回到实时" : "暂停画面") : "跳到末尾";
       ui.follow.disabled = !frames.length || (!recording && !review);
-      ui.charts.dataset.hasHistory = Boolean(frames.length);
+      root.dataset.pidHistory = Boolean(frames.length);
 
-      plots.forEach(({ node, canvas, values, error, message }, index) => {
-        if (node.hidden) return;
-        const point = frames[range.frameIndex]?.points[index];
-        for (const [key, field] of values) field.textContent = formatValue(point?.values[key]);
-        if (error) error.textContent = formatValue(point ? point.values.target - point.values.actual : NaN);
-        message.hidden = drawPlot(canvas, frames, charts[index], index, range);
-        message.textContent = frames.length ? "这段时间暂无有效采样" :
-          sampleMessage || (recording ? "等待采样数据" : "等待采集");
-      });
+      for (const panel of panels) {
+        if (panel.node.hidden) continue;
+        for (const { update } of panel.data) update(read);
+        for (const { node, canvas, values, error, message, chart, index } of panel.plots) {
+          if (node.hidden) continue;
+          const point = frame?.points[index];
+          for (const [key, field] of values) field.textContent = formatValue(point?.values[key]);
+          if (error) error.textContent = formatValue(point ? point.values.target - point.values.actual : NaN);
+          message.hidden = drawPlot(canvas, frames, chart, index, range);
+          message.textContent = frames.length ? "这段时间暂无有效采样" :
+            sampleMessage || (recording ? "等待采样数据" : "等待采集");
+        }
+      }
     });
   }
 
   function refreshConsole() {
-    if (!ui.console.open) return;
-    ui.messages.textContent = messages.join("\n");
-    ui.messages.scrollTop = ui.messages.scrollHeight;
+    for (const { update } of consoles) update(messages);
   }
 
   function record(mark, text) {
@@ -326,6 +412,12 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
     return {
       signal,
       memory: session.memory,
+      values: session.values,
+      publish(values) {
+        signal.throwIfAborted();
+        Object.assign(session.values, values);
+        updateControls();
+      },
       ask: (command, accept, timeout) => wire.ask(command, accept, signal, timeout),
       send(command) {
         signal.throwIfAborted();
@@ -348,11 +440,14 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
   }
 
   function showStatus(session, report) {
-    const rows = report.rows.map(([label, value]) => definition(document, label, value ?? "—"));
+    Object.assign(session.values, report.values);
     if (report.running !== undefined) session.mayRun = Boolean(report.running);
-    ui["status-panel"].hidden = false;
-    ui["status-time"].textContent = "更新于 " + clock();
-    ui.overview.replaceChildren(...rows);
+    const time = "更新于 " + clock();
+    for (const { update } of statuses) update(report.rows ?? [], time);
+  }
+
+  function statusTime(text) {
+    for (const { time } of statuses) time.textContent = text;
   }
 
   function addSample(sample) {
@@ -375,8 +470,9 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
     if (!session.adapter.onFrame) return;
     try {
       const report = session.adapter.onFrame(frame, session.memory);
-      if (report?.status) {
-        showStatus(session, report.status);
+      if (report?.status || report?.values) {
+        if (report.status) showStatus(session, report.status);
+        Object.assign(session.values, report.values);
         updateControls();
       }
       if (report?.sample) addSample(report.sample);
@@ -389,7 +485,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
   async function toggleConnection() {
     if (connected) {
       const session = connected;
-      if (!session.ready || session.mayRun) return;
+      if (!session.ready || session.mayRun || session.held.size) return;
       session.ready = false;
       session.closing = true;
       session.opening.abort();
@@ -398,19 +494,20 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
       const [closed] = await Promise.allSettled([session.wire.close(), saveCapture()]);
       if (connected !== session) return;
       connected = undefined;
-      ui["status-time"].textContent = "连接已断开";
+      statusTime("连接已断开");
       notice(closed.status === "fulfilled" ? "设备连接已断开。" : closed.reason.message, closed.status !== "fulfilled");
       updateControls();
       return;
     }
 
     const kind = ui.transport.value;
-    const session = { id: ui.adapter.value, adapter: selected, memory: {}, nextStatus: Infinity, nextSample: 0,
-      opening: new AbortController() };
+    const session = {
+      id: ui.adapter.value, adapter: selected, memory: {}, values: Object.create(null),
+      nextStatus: Infinity, nextSample: 0, opening: new AbortController(), queue: [], held: new Map(),
+    };
     connected = session;
     const signal = session.opening.signal;
-    ui.overview.replaceChildren();
-    ui["status-time"].textContent = "等待设备状态";
+    for (const { update } of statuses) update([], "等待设备状态");
     updateControls();
     notice("");
     try {
@@ -422,7 +519,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
           session.opening.abort();
           session.job?.controller.abort();
           connected = undefined;
-          ui["status-time"].textContent = "连接已断开";
+          statusTime("连接已断开");
           notice(session.mayRun ? reason + " 设备状态待确认。" : reason, true);
           void saveCapture();
           updateControls();
@@ -439,7 +536,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
       await session.wire?.close().catch(() => {});
       if (connected === session) {
         connected = undefined;
-        ui["status-time"].textContent = "等待连接";
+        statusTime("等待连接");
         const canceled = error.name === "AbortError";
         notice(canceled ? "连接已取消。" : error.message, !canceled);
       }
@@ -456,38 +553,66 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
       await task(context(session, controller.signal));
     } catch (error) {
       if (connected === session && !controller.signal.aborted) {
-        if (kind === "status") ui["status-time"].textContent = "状态回执待确认";
+        if (kind === "status") statusTime("状态回执待确认");
         else if (kind === "sample") sampleError(error);
         else notice(error.message, true);
       }
     } finally {
       session.job = undefined;
-      if (connected === session && session.ready && session.queued) {
-        const action = session.queued;
-        session.queued = undefined;
-        requestControl(action);
-      } else updateControls();
+      runQueuedControl(session);
     }
   }
 
-  function requestControl(action) {
+  function requestControl(action, value, release = false) {
     const session = connected;
-    if (!session?.ready) return;
-    if (session.job) {
-      const kind = session.job.kind;
-      if ((action.stop && kind !== "stop") || (!session.queued && (kind === "status" || kind === "sample"))) {
-        session.queued = action;
-        session.job.controller.abort();
-        updateControls();
+    if (!session?.ready) return false;
+    let contact;
+    if (release) {
+      contact = session.held.get(action);
+      if (!contact) return false;
+      session.held.delete(action);
+    } else {
+      if (!canRun(session, action)) return false;
+      if (action.hold) {
+        contact = { started: false };
+        session.held.set(action, contact);
       }
-      return;
     }
+    if (action.stop) {
+      session.queue.length = 0;
+      session.held.clear();
+    }
+    session.queue.push({ action, value, contact, release });
+    const job = session.job;
+    if (action.stop || job?.kind === "status" || job?.kind === "sample") job?.controller.abort();
+    runQueuedControl(session);
+    return true;
+  }
+
+  function runQueuedControl(session) {
+    if (connected === session && session.ready && !session.job) {
+      while (session.queue.length) {
+        const command = session.queue.shift();
+        const { action, contact, release } = command;
+        if (release ? contact.started : enabledByAdapter(session, action)) {
+          if (contact) contact.started = true;
+          runControl(session, command);
+          return;
+        }
+        if (contact && session.held.get(action) === contact) session.held.delete(action);
+      }
+    }
+    updateControls();
+  }
+
+  function runControl(session, { action, value }) {
     void perform(session, action.stop ? "stop" : "control", async (api) => {
       try {
         notice("正在" + action.label + "…");
         if (action.motion) session.mayRun = true;
-        const result = await action.run(api);
+        const result = await action.run(api, value);
         api.signal.throwIfAborted();
+        if (action.key !== undefined) session.values[action.key] = value;
         if (action.stop) session.mayRun = false;
         const autoRecord = typeof action.record === "function" ? action.record(result) : action.record;
         if (autoRecord) startCapture();
@@ -601,7 +726,6 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
   for (const [key, adapter] of entries) option(ui.adapter, key, adapter.label);
   ui.adapter.addEventListener("change", selectAdapter);
   ui.transport.addEventListener("change", updateControls);
-  ui["chart-select"].addEventListener("change", showPlots);
   ui["time-slider"].addEventListener("input", (event) => seekTime(event.target.valueAsNumber));
   ui.follow.addEventListener("click", () => {
     const latest = history?.frames.at(-1);
@@ -618,19 +742,14 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
     if (captureState === "idle") startCapture();
     else void saveCapture();
   });
-  ui.console.addEventListener("toggle", refreshConsole);
-  ui["command-form"].addEventListener("submit", (event) => {
-    event.preventDefault();
-    const text = ui.command.value.trim();
-    if (text && selected.command) requestControl({ label: "发送命令", run: (api) => selected.command(api, text) });
-  });
   view.addEventListener("beforeunload", (event) => {
-    if (captureState !== "idle" || connected?.mayRun) event.preventDefault();
+    if (captureState !== "idle" || connected?.mayRun || connected?.held.size) event.preventDefault();
   }, { signal: lifetime.signal });
   selectAdapter();
 
   return async function unmount() {
     if (lifetime.signal.aborted) return;
+    if (connected?.held.size) throw new Error("请先松开按键。");
     if (connected?.mayRun) throw new Error("请先停止设备。");
     const session = connected;
     connected = undefined;
@@ -642,6 +761,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
     observer.disconnect();
     clearDownloads();
     root.classList.remove("pid-visualizer");
+    delete root.dataset.pidHistory;
     root.replaceChildren();
     await session?.wire?.close();
     return history?.files();

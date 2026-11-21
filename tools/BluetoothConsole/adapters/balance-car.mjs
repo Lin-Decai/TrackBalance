@@ -1,19 +1,23 @@
 import { advertised, carDefaults, expect, fields, help, literal, withoutComments } from "./car-protocol.mjs";
 
 function balanceReport(data) {
-  return { running: data.EN === "1" || data.RUN !== "0", rows: [
-    ["工作状态", data.EN === "1" ? "平衡已开启" : "平衡已停止"],
-    ["循迹状态", ({ 0: "关闭", 1: "起步", 2: data.STA === "1" ? "丢线" : "循迹中", 3: "停止" })[data.RUN]],
-    ["倾角", data.P && data.P + "°"],
-    ["左右轮速", data.SL != null && data.SR != null ? data.SL + " / " + data.SR + " 计数/10 ms" : undefined],
-    ["速度目标", data.SP && data.SP + " 计数/10 ms"],
-    ["探头位图", data.B && "0x" + data.B],
-    ["电机输出", data.PL != null && data.PR != null ? data.PL + " / " + data.PR + " %" : undefined],
-    ["停机原因", ({ 0: "—", 1: "手动停止", 2: "倾角超限", 3: "IMU 失联", 4: "电机堵转" })[data.WHY] ?? data.WHY],
-  ] };
+  return {
+    running: data.EN === "1" || data.RUN !== "0",
+    values: { leftMotor: Number(data.PL), rightMotor: Number(data.PR) },
+    rows: [
+      ["工作状态", data.EN === "1" ? "平衡已开启" : "平衡已停止"],
+      ["循迹状态", ({ 0: "关闭", 1: "起步", 2: data.STA === "1" ? "丢线" : "循迹中", 3: "停止" })[data.RUN]],
+      ["倾角", data.P && data.P + "°"],
+      ["左右轮速", data.SL != null && data.SR != null ? data.SL + " / " + data.SR + " 计数/10 ms" : undefined],
+      ["速度目标", data.SP && data.SP + " 计数/10 ms"],
+      ["探头位图", data.B && "0x" + data.B],
+      ["电机输出", data.PL != null && data.PR != null ? data.PL + " / " + data.PR + " %" : undefined],
+      ["停机原因", ({ 0: "—", 1: "手动停止", 2: "倾角超限", 3: "IMU 失联", 4: "电机堵转" })[data.WHY] ?? data.WHY],
+    ],
+  };
 }
 
-async function balanceStatus({ ask, memory }) {
+async function queryBalanceStatus({ ask, memory }) {
   for (let attempt = 0; attempt < 2 && !memory.legacyStatus; attempt++) {
     const line = await ask("STATUS", (reply) => {
       if (help(reply)) return reply;
@@ -41,6 +45,25 @@ async function balanceStatus({ ask, memory }) {
   });
 }
 
+async function balanceStatus(api) {
+  const report = await queryBalanceStatus(api);
+  if (!api.memory.checkedLineBase) {
+    try {
+      const lineBase = await api.ask("LINE P", (line) => {
+        if (help(line)) return null;
+        if (!line.startsWith("LP ")) return;
+        const value = Number(fields(line).L_BASE);
+        if (Number.isFinite(value)) return value;
+      }, 500);
+      if (lineBase !== null) report.values.lineBase = lineBase;
+    } catch {
+      api.signal.throwIfAborted();
+    }
+    api.memory.checkedLineBase = true;
+  }
+  return report;
+}
+
 const balanceKeys = {
   A_KP: "angle_kp", A_KI: "angle_ki", A_KD: "angle_kd", A_IMAX: "angle_integral_max",
   A_OFFSET: "angle_out_offset", A_SOFT: "angle_out_soft_zone",
@@ -63,37 +86,68 @@ function setCommands(text, prefix, keys) {
   });
 }
 
+async function applyConfig(api) {
+  const data = await api.sources();
+  const commands = [...setCommands(data.params, "g_params", balanceKeys),
+    ...setCommands(data.tracking, "s_p", trackingKeys)];
+  let applied = 0;
+  try {
+    for (const command of commands) {
+      api.progress("正在下发配置 " + (applied + 1) + " / " + commands.length);
+      await expect(api, command, "OK SET");
+      applied++;
+      const [, key, value] = command.split(" ");
+      if (key === "L_BASE") api.publish({ lineBase: Number(value) });
+    }
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    throw new Error("已确认 " + applied + " 项。 " + error.message);
+  }
+  return "已确认 " + applied + " 项配置。";
+}
+
 export const balance = {
   ...carDefaults,
   label: "BalanceCar",
-  charts: {
-    angle: { label: "角度环", unit: "°" },
-    speed: { label: "速度环", unit: "计数/10 ms" },
-    steering: { label: "转向环", unit: "计数/10 ms" },
-  },
   files: { params: "../../App/param.c", tracking: "../../App/line_track.c" },
   status: balanceStatus,
-  actions: [
-    { label: "开启平衡", motion: true, run: (api) => expect(api, "ENABLE", "OK ENABLE") },
-    { label: "停止平衡", stop: true, run: (api) => expect(api, "\r\nDISABLE", "OK DISABLE") },
-    { label: "开始循迹", motion: true, record: true, run: (api) => expect(api, "START", "OK START") },
-    { label: "停止循迹", run: (api) => expect(api, "STOP", "OK STOP ", true) },
-    { label: "下发配置", wide: true, async run(api) {
-      const data = await api.sources();
-      const commands = [...setCommands(data.params, "g_params", balanceKeys),
-        ...setCommands(data.tracking, "s_p", trackingKeys)];
-      let applied = 0;
-      try {
-        for (const command of commands) {
-          api.progress("正在下发配置 " + (applied + 1) + " / " + commands.length);
-          await expect(api, command, "OK SET");
-          applied++;
-        }
-      } catch (error) {
-        if (error.name === "AbortError") throw error;
-        throw new Error("已确认 " + applied + " 项。 " + error.message);
-      }
-      return "已确认 " + applied + " 项配置。";
-    } },
+  panels: [
+    {
+      label: "运行控制", position: "sidebar", columns: 2,
+      modules: {
+        enable: { label: "开启平衡", motion: true, run: (api) => expect(api, "ENABLE", "OK ENABLE") },
+        disable: { label: "停止平衡", stop: true, run: (api) => expect(api, "\r\nDISABLE", "OK DISABLE") },
+        startLine: { label: "开始循迹", motion: true, record: true, run: (api) => expect(api, "START", "OK START") },
+        stopLine: { label: "停止循迹", run: (api) => expect(api, "STOP", "OK STOP ", true) },
+        config: { label: "下发配置", wide: true, run: applyConfig },
+        save: { label: "保存参数", wide: true, run: (api) => expect(api, "SAVE", "OK SAVE") },
+      },
+    },
+    {
+      label: "循迹调试", columns: 2,
+      modules: {
+        lineBase: {
+          type: "slider", orientation: "vertical", label: "循迹基础速度",
+          min: 0, max: 60, step: 0.5, unit: "计数/10 ms",
+          run: (api, value) => expect(api, "SET L_BASE " + value, "OK SET"),
+        },
+        speedSample: { type: "table", label: "速度环采样", span: 1, rows: [
+          { label: "目标", source: { curve: "speed", series: "target" }, unit: "计数/10 ms" },
+          { label: "实测", source: { curve: "speed", series: "actual" }, unit: "计数/10 ms" },
+        ] },
+        angle: { type: "curve", label: "角度环", unit: "°" },
+        speed: { type: "curve", label: "速度环", unit: "计数/10 ms" },
+        steering: { type: "curve", label: "转向环", unit: "计数/10 ms" },
+      },
+    },
+    {
+      label: "设备监控", columns: 2,
+      modules: {
+        leftMotor: { type: "bar", label: "左电机输出", source: "leftMotor", min: -100, max: 100, unit: "%" },
+        rightMotor: { type: "bar", label: "右电机输出", source: "rightMotor", min: -100, max: 100, unit: "%" },
+        status: { type: "status" },
+        console: { type: "console" },
+      },
+    },
   ],
 };

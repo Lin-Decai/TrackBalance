@@ -13,8 +13,6 @@
  *
  * 与参考实现的差异只来自硬件，代码里逐条注明。 */
 typedef struct {
-    float angle_out;   /* 角度环输出（PWM 基础量 AvePWM） */
-    float angle_raw;   /* 静摩擦补偿/限幅之前的角度 PID 输出 */
     float speed_out;   /* 速度环输出 = 目标倾角 */
     float turn_out;    /* 转向差速闭环输出 = DifPWM */
     int16_t left;      /* 左轮占空比 */
@@ -56,11 +54,11 @@ void Balance_StartSpeedTest(float speed, uint32_t ms);
 void Balance_StartTurnTest(float bias, uint32_t ms);
 
 /* ---- 循迹模式接口（由 line_track 驱动） ----
- * 循迹转向不经过 20Hz 的 TurnPID，而是把差速量直接叠加到 100Hz 角度环，
- * 否则转向指令的更新率(20Hz)跟不上偏差变化，直道会画龙。
+ * 循迹层输出目标速度和目标速差。目标速差作为 TurnPID 的输入，由 20Hz 的
+ * 转向环闭环成 DifPWM；不直接叠加占空比，避免单轮掉到静摩擦门槛以下。
  *
  * line_speed 覆盖 g_params.target_speed；单位 counts/10ms。
- * line_steer 为差速 PWM（右正），与 TurnPID 输出叠加后限幅。 */
+ * line_steer 为目标速差（counts/10ms，右转为正），由 TurnPID 执行。 */
 void Balance_SetLineMode(uint8_t on);
 void Balance_SetLineSteer(float dif_pwm);
 void Balance_SetLineSpeed(float speed);
@@ -72,7 +70,7 @@ void Balance_AngleStep(float pitch_deg);
 
 /* 速度环（对应江协 Count1>=50 那一段，20Hz）：
  * SpeedPID → AnglePID.Target；TurnPID（差速）→ DifPWM。
- * speed_l/r 为本窗口内的平均速度（前进为正，单位 counts/角度环周期）。 */
+ * speed_l/r 为本窗口内的平均速度（前进为正，单位 counts/10ms）。 */
 void Balance_SpeedStep(float speed_l, float speed_r);
 
 const BalanceOutput *Balance_Get(void);

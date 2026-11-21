@@ -64,11 +64,8 @@ void Settings_Init(void)
     memcpy(&s_rec, r, sizeof(s_rec));
     g_params = s_rec.app;
     *Line_GetParams() = s_rec.line;
-}
-
-uint8_t Settings_HasSaved(void)
-{
-    return settings_valid((const SettingsRecord *)SETTINGS_ADDR);
+    /* 速度目标是运行期状态，不能跟着参数一起恢复，否则上电 ENABLE 就会自己跑。 */
+    g_params.target_speed = 0.0f;
 }
 
 uint8_t Settings_Save(void)
@@ -107,25 +104,6 @@ uint8_t Settings_Save(void)
 
     HAL_FLASH_Lock();
     return (settings_valid((const SettingsRecord *)SETTINGS_ADDR) != 0U) ? 1U : 0U;
-}
-
-uint8_t Settings_Erase(void)
-{
-    FLASH_EraseInitTypeDef erase;
-    uint32_t page_error = 0U;
-
-    HAL_FLASH_Unlock();
-    __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_EOP | FLASH_FLAG_PGERR | FLASH_FLAG_WRPERR);
-    memset(&erase, 0, sizeof(erase));
-    erase.TypeErase = FLASH_TYPEERASE_PAGES;
-    erase.PageAddress = SETTINGS_ADDR;
-    erase.NbPages = 1U;
-    if (HAL_FLASHEx_Erase(&erase, &page_error) != HAL_OK) {
-        HAL_FLASH_Lock();
-        return 0U;
-    }
-    HAL_FLASH_Lock();
-    return 1U;
 }
 
 void Settings_Poll(void)

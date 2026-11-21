@@ -27,8 +27,7 @@ static volatile uint16_t s_rx_tail;
 static char s_line[COMM_LINE_CAPACITY];
 static uint32_t s_line_len;
 
-/* 发送走环形缓冲 + 中断：一次 GET 约 350 字节，阻塞发送会把 5ms
- * 控制周期卡 30ms 以上，足以让平衡车摔车。 */
+/* 发送走环形缓冲 + 中断：一帧 STATUS 约 230 字节，阻塞发送会卡住控制周期。 */
 static uint8_t s_tx_buf[COMM_TX_CAPACITY];
 static volatile uint16_t s_tx_head;
 static volatile uint16_t s_tx_tail;
@@ -38,11 +37,15 @@ static volatile uint8_t s_tx_busy;
 void Comm_SendText(const char *text)
 {
     uint32_t len = strlen(text);
+    uint16_t used = (s_tx_head >= s_tx_tail)
+                  ? (uint16_t)(s_tx_head - s_tx_tail)
+                  : (uint16_t)(COMM_TX_CAPACITY - s_tx_tail + s_tx_head);
+    /* 缓冲不够就整行丢弃，避免把一行截成两半。 */
+    if (len > (uint32_t)(COMM_TX_CAPACITY - 1U - used)) {
+        return;
+    }
     for (uint32_t i = 0U; i < len; ++i) {
         uint16_t next = (uint16_t)((s_tx_head + 1U) % COMM_TX_CAPACITY);
-        if (next == s_tx_tail) {
-            return;   /* 缓冲满就丢，绝不阻塞控制循环 */
-        }
         s_tx_buf[s_tx_head] = (uint8_t)text[i];
         s_tx_head = next;
     }
@@ -73,22 +76,7 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *uart)
 }
 
 /* --------------------------------------------------------------------------
- * 状态回执：单行紧凑格式，给 tools/BalanceCarControl 轮询用。
- *
- * 旧的多行 GET 回执是给别的串口工具看的，现已删除，GET / STATUS 输出同一行。
- *
- * 字段按诊断顺序分组：
- *   状态   EN WHY RUN STA
- *   感知   B LV GP LM POS SP
- *   控制   STEER ER PP PD PY PH
- *   姿态   GZ HD P
- *   执行   TUR SL SR PL PR
- *   其他   RC OF IMU CFG
- *
- *   PP+PD+PY+PH = 限幅前的 STEER；和 STEER 的差就是被限幅/斜坡削掉的部分。
- *   RC = 找回线后「朝向优先」剩余时间，>0 时 P 项被压到 25%。
- *   OF = 连续处于 |pos|>=75 的时间，>400 时启用过弯加码。
- * ------------------------------------------------------------------------ */
+ * 状态回执：单行紧凑格式，给上位机轮询。 */
 static void comm_report(void)
 {
     const PhotoState *p = Photo_Get();
@@ -133,9 +121,6 @@ static void comm_report(void)
 typedef enum {
     LP_F32 = 0,
     LP_U16,
-    LP_U32,
-    LP_U8,
-    LP_I8,
     LP_I16
 } LpType;
 
@@ -187,9 +172,6 @@ static float lp_get(const LpDef *d)
         return value;
     }
     case LP_U16: return (float)*(const uint16_t *)(base + d->off);
-    case LP_U32: return (float)*(const uint32_t *)(base + d->off);
-    case LP_U8:  return (float)*(const uint8_t *)(base + d->off);
-    case LP_I8:  return (float)*(const int8_t *)(base + d->off);
     case LP_I16: return (float)*(const int16_t *)(base + d->off);
     default:     return 0.0f;
     }
@@ -200,13 +182,13 @@ static uint8_t lp_set(const LpDef *d, float v)
     if (v < d->lo || v > d->hi) {
         return 0U;
     }
+    if (d->type != LP_F32 && v != (float)(int32_t)v) {
+        return 0U;
+    }
     uint8_t *base = (uint8_t *)Line_GetParams();
     switch (d->type) {
     case LP_F32: memcpy(base + d->off, &v, sizeof(v)); break;
     case LP_U16: *(uint16_t *)(base + d->off) = (uint16_t)v; break;
-    case LP_U32: *(uint32_t *)(base + d->off) = (uint32_t)v; break;
-    case LP_U8:  *(uint8_t *)(base + d->off) = (uint8_t)v; break;
-    case LP_I8:  *(int8_t *)(base + d->off) = (int8_t)v; break;
     case LP_I16: *(int16_t *)(base + d->off) = (int16_t)v; break;
     default: return 0U;
     }
@@ -266,6 +248,10 @@ static void comm_set(const char *arg)
     const char *p = arg;
     uint32_t n = 0U;
 
+    while (*p == ' ') {
+        ++p;
+    }
+
     /* newlib-nano 不支持浮点 sscanf，这里用 strtod 手动解析。 */
     while (*p != '\0' && *p != ' ' && n < sizeof(key) - 1U) {
         key[n++] = *p++;
@@ -281,6 +267,22 @@ static void comm_set(const char *arg)
      * 直接塞进 PID 参数会让整个控制环变成 nan 而车还在跑。 */
     if (p == end || *end != '\0' || !isfinite(v)) {
         Comm_SendText("ERR SET KEY VALUE\r\n");
+        return;
+    }
+
+    /* IMU 安装零点和轴向标定不能在不平衡时改。 */
+    if (Balance_IsEnabled() != 0U &&
+        (strcmp(key, "PZERO") == 0 || strcmp(key, "PSIGN") == 0 ||
+         strcmp(key, "PAXIS") == 0)) {
+        Comm_SendText("ERR DISABLE first\r\n");
+        return;
+    }
+
+    /* 三环增益只接受有限的正值，避免负 Kp 把直立环变成正反馈。 */
+    if ((strncmp(key, "A_", 2U) == 0 || strncmp(key, "S_", 2U) == 0 ||
+         strncmp(key, "T_", 2U) == 0 || strcmp(key, "TURN") == 0) &&
+        (v < 0.0f || v > 1000.0f)) {
+        Comm_SendText("ERR gain range\r\n");
         return;
     }
 
@@ -378,20 +380,22 @@ static void comm_command(const char *text)
             Comm_SendText("OK ENABLE\r\n");
         }
     } else if (strcmp(text, "D") == 0 || strcmp(text, "DISABLE") == 0) {
-        Line_SetEnabled(0U);
+        Line_Disable();
         Balance_SetLineMode(0U);
         Balance_Disable();
         Motor_Stop();
         Comm_SendText("OK DISABLE\r\n");
     } else if (strcmp(text, "ZERO") == 0) {
-        if (Attitude_Get()->valid == 0U) {
+        if (Balance_IsEnabled() != 0U) {
+            Comm_SendText("ERR DISABLE first\r\n");
+        } else if (Attitude_Get()->valid == 0U) {
             Comm_SendText("ERR no IMU data\r\n");
         } else {
             Attitude_SetZeroFromNow();
             Comm_SendText("OK ZERO\r\n");
         }
     } else if (strcmp(text, "CALGYRO") == 0) {
-        /* 陀螺零偏自校准：车必须静止，约 1 秒后自动完成，结果可用 GET 的 GB= 查看。 */
+        /* 陀螺零偏自校准：车必须静止，约 1 秒后自动完成。 */
         if (Attitude_Get()->valid == 0U) {
             Comm_SendText("ERR no IMU data\r\n");
         } else if (Balance_IsEnabled() != 0U) {
@@ -401,8 +405,12 @@ static void comm_command(const char *text)
             Comm_SendText("OK CALGYRO keep still 1s\r\n");
         }
     } else if (strcmp(text, "RECOVER") == 0) {
-        Imu_RequestReinit();
-        Comm_SendText("OK RECOVER\r\n");
+        if (Balance_IsEnabled() != 0U) {
+            Comm_SendText("ERR DISABLE first\r\n");
+        } else {
+            Imu_RequestReinit();
+            Comm_SendText("OK RECOVER\r\n");
+        }
     } else if (strcmp(text, "SAVE") == 0) {
         /* 擦写一页会阻塞 30~50ms，平衡中绝对不允许。 */
         if (Balance_IsEnabled() != 0U || Line_IsRunning() != 0U) {
@@ -437,12 +445,12 @@ static void comm_command(const char *text)
             Comm_SendText("OK STOP ramping, balance keeps running\r\n");
         } else {
             Balance_SetLineMode(0U);
-            Line_SetEnabled(0U);
+            Line_Disable();
             Comm_SendText("OK STOP balancing\r\n");
         }
     } else if (strcmp(text, "ESTOP") == 0) {
         /* 紧急停：立即断输出并退出平衡，车会倒，仅用于危险时刻。 */
-        Line_SetEnabled(0U);
+        Line_Disable();
         Balance_SetLineMode(0U);
         Balance_Disable();
         Motor_Stop();
@@ -461,7 +469,7 @@ static void comm_command(const char *text)
             Comm_SendText("OK LINE OFF ramping\r\n");
         } else {
             Balance_SetLineMode(0U);
-            Line_SetEnabled(0U);
+            Line_Disable();
             Comm_SendText("OK LINE OFF\r\n");
         }
     } else if (strcmp(text, "LINE RESET") == 0) {
@@ -476,7 +484,7 @@ static void comm_command(const char *text)
     } else if (strcmp(text, "LOG ON") == 0) {
         s_log_on = 1U;
         s_log_tick = HAL_GetTick();
-        Comm_SendText("OK LOG ON 20Hz L,pos,steer,speed,A\r\n");
+        Comm_SendText("OK LOG ON 20Hz L,pos_raw,pos,steer,speed,A,SL,SR,TUR\r\n");
     } else if (strcmp(text, "LOG OFF") == 0) {
         s_log_on = 0U;
         Comm_SendText("OK LOG OFF\r\n");
@@ -492,8 +500,7 @@ static void comm_command(const char *text)
         Comm_SendText(ack);
     } else {
         Comm_SendText("HELP: GET|STATUS|PID|SAVE|E(nable)|D(isable)|START|STOP|ESTOP|ZERO|CALGYRO|"
-                      "RECOVER|SET KEY VAL|LINE ON|OFF|RESET|P|"
-                      "GO ms|TURN bias ms|MOTOR=L|R|B:duty[:ms]\r\n");
+                      "RECOVER|SET KEY VAL|LINE ON|OFF|RESET|P\r\n");
     }
 }
 

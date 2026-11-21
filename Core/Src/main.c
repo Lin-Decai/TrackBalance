@@ -144,8 +144,7 @@ void SystemClock_Config(void)
 
   if (osc_status != HAL_OK)
   {
-    /* HSE 实在起不来：改用 HSI/2 x16 = 64 MHz。
-     * 功能不变，UART 波特率和 PWM 频率都按实际时钟重算。 */
+    /* HSE 实在起不来：改用 HSI/2 x16 = 64 MHz，功能不变。 */
     RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
     RCC_OscInitStruct.HSIState = RCC_HSI_ON;
     RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;

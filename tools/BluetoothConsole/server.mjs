@@ -11,12 +11,13 @@ const defaultPort = 8765;
 let port = Number(configuredPort ?? defaultPort);
 let address = "http://127.0.0.1:" + port;
 const logsDir = process.env.BLUETOOTH_CONSOLE_LOGS ?? join(root, "logs");
-const serverVersion = "2";
+const serverVersion = "3";
 const moduleType = "text/javascript; charset=utf-8";
 const staticFiles = {
   "index.html": "text/html; charset=utf-8",
   "lib/style.css": "text/css; charset=utf-8",
   "lib/visualizer.mjs": moduleType,
+  "lib/modules.mjs": moduleType,
   "lib/transport.mjs": moduleType,
   "lib/telemetry.mjs": moduleType,
 };
@@ -122,7 +123,7 @@ server.on("error", async (error) => {
       if (shouldOpen) openBrowser();
       return;
     }
-    if (version === "1" && configuredPort === undefined && port === defaultPort) {
+    if (["1", "2"].includes(version) && configuredPort === undefined && port === defaultPort) {
       port++;
       address = "http://127.0.0.1:" + port;
       server.listen(port, "127.0.0.1");

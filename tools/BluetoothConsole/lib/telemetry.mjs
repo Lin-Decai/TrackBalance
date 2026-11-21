@@ -5,24 +5,22 @@ const pidSeries = {
 const palette = ["#61dfc4", "#f7bd73", "#8ac4ff", "#f59cbf", "#c2a9ff", "#d3df85"];
 const uint32 = (value) => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 
-export function chartsFor(adapter) {
-  return Object.entries(adapter.charts ?? {}).map(([id, spec]) => {
-    const series = Object.entries(spec.series ?? pidSeries).map(([key, line], index) => ({
-      key,
-      label: line.label ?? key,
-      color: line.color ?? palette[index % palette.length],
-      stepped: Boolean(line.stepped),
-    }));
-    return {
-      id,
-      label: spec.label ?? id,
-      unit: spec.unit ?? "",
-      windowMs: Number.isFinite(spec.windowMs) && spec.windowMs >= 1 ? spec.windowMs : 10000,
-      gapMs: spec.gapMs ?? Math.max(500, 3 * (adapter.intervalMs ?? 50)),
-      series,
-      showError: series.some(({ key }) => key === "target") && series.some(({ key }) => key === "actual"),
-    };
-  });
+export function chartFor(id, spec, intervalMs = 50) {
+  const series = Object.entries(spec.series ?? pidSeries).map(([key, line], index) => ({
+    key,
+    label: line.label ?? key,
+    color: line.color ?? palette[index % palette.length],
+    stepped: Boolean(line.stepped),
+  }));
+  return {
+    id,
+    label: spec.label ?? id,
+    unit: spec.unit ?? "",
+    windowMs: Number.isFinite(spec.windowMs) && spec.windowMs >= 1 ? spec.windowMs : 10000,
+    gapMs: spec.gapMs ?? Math.max(500, 3 * intervalMs),
+    series,
+    showError: series.some(({ key }) => key === "target") && series.some(({ key }) => key === "actual"),
+  };
 }
 
 function csvField(value) {

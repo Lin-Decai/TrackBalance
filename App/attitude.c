@@ -22,11 +22,6 @@ void Attitude_StartGyroCal(void)
     s_cal_active = 1U;
 }
 
-uint8_t Attitude_GyroCalBusy(void)
-{
-    return s_cal_active;
-}
-
 static float wrap180(float deg)
 {
     while (deg > 180.0f) {
@@ -41,11 +36,9 @@ static float wrap180(float deg)
 void Attitude_Init(void)
 {
     s_att.pitch_deg = 0.0f;
-    s_att.pitch_rate_dps = 0.0f;
     s_att.acc_x_deg = 0.0f;
     s_att.acc_y_deg = 0.0f;
     s_att.valid = 0U;
-    s_att.updates = 0U;
 }
 
 void Attitude_Update(const ImuRaw *imu, float dt_s)
@@ -93,12 +86,10 @@ void Attitude_Update(const ImuRaw *imu, float dt_s)
     /* 右手系下 d(atan2(ax,az))/dt = -ω_y；角度方向翻转时角速度必须同号翻转，
      * 否则陀螺项和加速度计项互相打架。 */
     float rate = -s * rate_dps;
-    s_att.pitch_rate_dps = rate;
 
     s_att.pitch_deg = wrap180(COMP_ALPHA * (s_att.pitch_deg + rate * dt_s)
                             + (1.0f - COMP_ALPHA) * target);
     s_att.valid = 1U;
-    s_att.updates++;
 }
 
 const Attitude *Attitude_Get(void)

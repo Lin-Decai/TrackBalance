@@ -74,14 +74,10 @@ void Photo_Init(void)
     s_hist[2] = 0U;
     s_hist_idx = 0U;
 
-    s_state.raw = 0U;
     s_state.mask = 0U;
     s_state.active = 0U;
     s_state.pos = 0;
     s_state.lost = 1U;
-    s_state.left_edge = 0U;
-    s_state.right_edge = 0U;
-    s_state.stamp_ms = 0U;
     s_state.samples = 0U;
 
     s_last_sample_ms = 0U;
@@ -115,14 +111,10 @@ void Photo_Update(uint32_t now_ms)
 #endif
     uint8_t active = bit_count(mask);
 
-    s_state.raw = raw;
     s_state.mask = mask;
     s_state.active = active;
     s_state.pos = centroid_pos(mask);
     s_state.lost = (active == 0U) ? 1U : 0U;
-    s_state.left_edge = (uint8_t)(mask & 0x01U);
-    s_state.right_edge = (uint8_t)((mask & 0x10U) >> 4U);
-    s_state.stamp_ms = now_ms;
     s_state.samples++;
 }
 

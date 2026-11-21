@@ -12,7 +12,6 @@ void Pid_Init(Pid *pid)
     pid->OutRaw = 0.0f;
     pid->OutSoftZone = 0.0f;
     pid->Error0 = 0.0f;
-    pid->Error1 = 0.0f;
     pid->ErrorInt = 0.0f;
     pid->primed = 0U;
 }
@@ -25,7 +24,6 @@ void Pid_Reset(Pid *pid)
     pid->Out = 0.0f;
     pid->OutRaw = 0.0f;
     pid->Error0 = 0.0f;
-    pid->Error1 = 0.0f;
     pid->ErrorInt = 0.0f;
     pid->primed = 0U;
 }
@@ -36,7 +34,6 @@ void Pid_Update(Pid *pid)
         return;
     }
 
-    pid->Error1 = pid->Error0;
     pid->Error0 = pid->Target - pid->Actual;
 
     /* 微分作用在测量值的变化上（江协 06 的做法）：目标突变不会造成微分冲击。 */
