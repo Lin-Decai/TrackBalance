@@ -39,12 +39,21 @@ static uint16_t s_off_ms;
 /* 刚找回线后的剩余「朝向优先」时间（ms）。 */
 static uint16_t s_recover_ms;
 
+/* 本次丢线搜索是否已经"掉头"（一次性锁存，找到线后复位）。 */
+static uint8_t  s_search_flip;
+
 /* 每 1 度朝向误差折算成多少目标速差。 */
 #define LINE_HEAD_GAIN   0.15f
 /* 线居中时每个控制拍的泄漏系数，0.995@10ms 约等于 2 秒时间常数。 */
 #define LINE_HEAD_LEAK   0.995f
-/* 朝向积分上限，防止长时间偏差把积分撑爆。 */
-#define LINE_HEAD_MAX    90.0f
+/* 朝向积分上限。原来 90° 会在直角弯里提前饱和，
+ * "转过 135° 就掉头"永远触发不了；放开到 180°。 */
+#define LINE_HEAD_MAX    180.0f
+
+/* 搜索时转过这么多度还没找到线，就掉头向来时的方向找。 */
+/* 2026-11-21 实测三轮：135° / 110° / 125°。
+ * 110° 太早（还没扫到就掉头），125° 与 135° 差别不大，回到 135° 作为基线。 */
+#define LINE_SEARCH_FLIP_DEG  135.0f
 /* 过弯时朝向项的衰减系数（每 10ms），0.95 约等于 200ms 时间常数。 */
 #define LINE_HEAD_CURVE_DECAY  0.95f
 
@@ -56,6 +65,18 @@ static uint16_t s_recover_ms;
  * —— 瓶颈在 P 项本身；POS=100 时 PP=16 被 1.9×5.5=10.45 卡住 —— 瓶颈在限幅。
  * 所以两处一起加：P 项 ×2，差速比值 1.9 → 2.3（内轮可短暂反转，靠原地转把角度转够）。 */
 #define LINE_CURVE_GAIN        2.0f
+/* 急弯（90°）判据：三路连续压在车头同一侧。
+ * 11100 = 0x07、00111 = 0x1C。这种掩码的质心只到 ±50，
+ * 够不着 |pos|>=75 的过弯判据，但它比普通 ±50 急得多，
+ * 实测 PP 只有 -8（120° 弯里是 -16~-32），所以单独加码。 */
+#define LINE_SHARP_GAIN        2.0f
+
+/* 车头歪到多少度以上就认为"位置信息不可信、先转向"。
+ * 实测直角弯：搜索时 HD 从 +90 甩到 -76，找回线后 `PP=+8` 和 `PH=-8.56`
+ * 正好抵消，输出 -0.3，车停在原地僵持。
+ * 直道上 HD 只有 ±1~15°，不受影响。 */
+#define LINE_HEAD_DOMINATE_DEG 45.0f
+#define LINE_HEAD_DOMINATE_PGAIN 0.20f
 #define LINE_CURVE_DIFF_RATIO  3.0f
 
 /* 重新找回线后的「朝向优先」窗口（ms）。窗口内 P 项压到 25%，
@@ -65,6 +86,12 @@ static uint16_t s_recover_ms;
  * 600ms 覆盖完整的扫掠过程。 */
 #define LINE_RECOVER_MS        900U
 #define LINE_RECOVER_PGAIN     0.15f
+
+/* 宽掩码（4 路以上同时压线）时朝向项的放大倍数。
+ * 车头几乎垂直于黑带时五路全压线，加权质心算出来正好是 0，
+ * 控制器误以为"居中"，PP=0 撒手，车靠惯性转过去又丢线。
+ * 这时位置不可信，只能靠陀螺把车头拧正，所以把朝向项放大。 */
+#define LINE_WIDE_HEAD_GAIN    3.0f
 
 /* ---- 弯道减速（参考 TAOtao main.c:247、:27~29 的做法）----
  * 参考：slowdown = |e| × 15/100，基础 PWM 62，最大偏差时降到 32（52%）；
@@ -159,8 +186,10 @@ static void load_default_params(void)
      * 弯道扫回线和 00100 反转都需要更快，放到 12（37ms）。 */
     s_p.steer_ramp = 12.0f;
 
+    /* 2026-11-21 晚：统一回到 8，先保证"速度 8 下能跑完全部元素"，
+     * 再谈提速。搜索速度 = 1.0×base，所以也会同步变成 8。 */
     s_p.speed_base = 8.0f;
-    s_p.speed_straight = 8.0f;   /* 先用同一速度：直道自动提速会破坏稳定 */
+    s_p.speed_straight = 8.0f;
     s_p.straight_ms = 150U;
 
     /* 2026-11-21：间隙走 LV 内三路那条路，不累计丢线计时，
@@ -194,6 +223,7 @@ void Line_Reset(void)
     s_slowdown = 0.0f;
     s_off_ms = 0U;
     s_recover_ms = 0U;
+    s_search_flip = 0U;
     s_yaw_dps = 0.0f;            /* 清掉上一轮残留的角速度，否则复位后阻尼项会跳一下 */
     s_last_valid_mask = 0U;      /* 0 = 还没有历史，全白按真丢线处理 */
 
@@ -496,6 +526,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
             /* 刚扫回线的瞬间，位置是扫掠过程的瞬时值（会从 -100 甩到 +100），
              * 不可信；朝向才是真实的。接下来 300ms 内让朝向项主导。 */
             s_recover_ms = LINE_RECOVER_MS;
+            s_search_flip = 0U;
         }
     }
 
@@ -521,6 +552,17 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
             if (s_off_ms > 400U) {
                 kp_eff *= LINE_CURVE_GAIN;      /* 确认在过弯，再放大一倍 */
             }
+            if (((photo->mask & 0x07U) == 0x07U) ||
+                ((photo->mask & 0x1CU) == 0x1CU)) {
+                kp_eff *= LINE_SHARP_GAIN;      /* 三路连压同侧 = 急弯 */
+            }
+            {
+                /* 车头歪太多：位置不可信，让朝向项主导，避免 PP/PH 对冲僵持。 */
+                float hd = (s_head < 0.0f) ? -s_head : s_head;
+                if (hd > LINE_HEAD_DOMINATE_DEG) {
+                    kp_eff *= LINE_HEAD_DOMINATE_PGAIN;
+                }
+            }
             if (s_recover_ms > 0U) {
                 /* 窗口内 P 项从 0.15 线性回到 1.0。
                  * 原来是恒 0.15、到期一步跳回 1.0，那一下突跳会把车踢到对面，
@@ -537,6 +579,10 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
          * 位置项在中心本来就是 0，这一项是唯一能在 00100 出力的，
          * 也就是用户要的「到中心就反转回正」。 */
         s_st.h_term = LINE_HEAD_GAIN * s_head;
+        if (photo->active >= 4U) {
+            /* 宽掩码：位置读数不可信（11111 算出来是 0），加大朝向项。 */
+            s_st.h_term *= LINE_WIDE_HEAD_GAIN;
+        }
         steer = s_st.p_term + s_st.d_term + s_st.y_term + s_st.h_term;
 
         /* 弯道减速：与参考一致 —— 目标减速量与 |pos| 成正比（连续，不分档），
@@ -582,6 +628,16 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         int8_t dir = (s_pos_before_lost > 10)
                    ? 1
                    : ((s_pos_before_lost < -10) ? -1 : 1);
+        /* 转过 135° 还没找到线 = 明显过冲，掉头向来时的方向扫（一次性锁存）。 */
+        {
+            float hd = (s_head < 0.0f) ? -s_head : s_head;
+            if (hd >= LINE_SEARCH_FLIP_DEG) {
+                s_search_flip = 1U;
+            }
+        }
+        if (s_search_flip != 0U) {
+            dir = (int8_t)(-dir);
+        }
         if (elapsed(now_ms, s_state_ms, s_p.search_timeout_ms) != 0U) {
             steer = 0.0f;
             speed = 0.0f;                 /* 停车原地平衡，等人工干预 */
@@ -615,7 +671,9 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     if (speed > 0.0f) {
         /* 弯道里允许更大的差速：内轮可以短暂反转，靠"原地转"把角度转够。 */
         /* 丢线搜索时也用大比值：那是原地转，内轮可以反转。 */
-        float ratio = ((s_off_ms > 400U) || (s_st.state == TRACK_ST_LOST))
+        uint8_t sharp = (((photo->mask & 0x07U) == 0x07U) ||
+                         ((photo->mask & 0x1CU) == 0x1CU)) ? 1U : 0U;
+        float ratio = ((s_off_ms > 400U) || (s_st.state == TRACK_ST_LOST) || (sharp != 0U))
                     ? LINE_CURVE_DIFF_RATIO : 1.9f;
         float lim = speed * ratio;
         steer = clampf(steer, -lim, lim);
