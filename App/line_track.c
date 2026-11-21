@@ -30,12 +30,29 @@ static float    s_steer_prev;
  * 线居中时缓慢泄漏，避免在弯道上把转角一直记住。 */
 static float    s_head;
 
+/* 当前弯道减速量（速度单位）。加深立即生效，释放按 LINE_SLOWDOWN_RELEASE 逐步放。 */
+static float    s_slowdown;
+
 /* 每 1 度朝向误差折算成多少目标速差。 */
 #define LINE_HEAD_GAIN   0.15f
 /* 线居中时每个控制拍的泄漏系数，0.995@10ms 约等于 2 秒时间常数。 */
 #define LINE_HEAD_LEAK   0.995f
 /* 朝向积分上限，防止长时间偏差把积分撑爆。 */
 #define LINE_HEAD_MAX    90.0f
+
+/* ---- 弯道减速（参考 TAOtao main.c:247、:27~29 的做法）----
+ * 参考：slowdown = |e| × 15/100，基础 PWM 62，最大偏差时降到 32（52%）；
+ *       加深立即生效，释放每周期只放 2/62 ≈ 3%。
+ * 这里换成速度单位：|pos|=100 时减掉基础速度的 45%（剩 55%），
+ * 释放每 10ms 只放 0.30 个速度单位（基础 10 的 3%）。 */
+#define LINE_SLOWDOWN_MAX      0.45f
+#define LINE_SLOWDOWN_RELEASE  0.30f
+
+/* ---- 粗档增益（参考 TAOtao main.c:19~20）----
+ * 参考：|e| <= 50 用细档 Kp=0.10，否则粗档 Kp=0.20（2 倍）。
+ * 参考偏差量纲是每探头 100，我们是 50，所以边界折半为 25。 */
+#define LINE_COARSE_POS   25.0f
+#define LINE_COARSE_GAIN  2.0f
 
 /* 最近一次有效（非全白）的五路位图。
  * 用来区分「探头间隙的假丢线」和「真的跑出视野」，见 Line_Step 第 2 节。 */
@@ -138,6 +155,7 @@ void Line_Reset(void)
     s_err_prev = 0.0f;
     s_steer_prev = 0.0f;
     s_head = 0.0f;
+    s_slowdown = 0.0f;
     s_yaw_dps = 0.0f;            /* 清掉上一轮残留的角速度，否则复位后阻尼项会跳一下 */
     s_last_valid_mask = 0U;      /* 0 = 还没有历史，全白按真丢线处理 */
 
@@ -423,7 +441,10 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
          * 「PWM = Kp×偏差 + Kd×陀螺仪 Z 轴角速度」，是为平衡车加的。
          * 不想要它就把 L_KDYAW 设成 0，剩下的结构就和参考一致了。 */
         s_st.err = err;
-        s_st.p_term = s_p.kp * err;
+        /* 粗档增益：偏差大时 Kp 翻倍（参考 main.c:19~20 的分段比例系数）。 */
+        s_st.p_term = ((mag > LINE_COARSE_POS)
+                       ? (s_p.kp * LINE_COARSE_GAIN)
+                       : s_p.kp) * err;
         s_st.d_term = s_p.kd * s_d_f;
         s_st.y_term = s_p.kd_yaw * s_yaw_dps;
         /* 朝向项：把「为了追线攒下的转角」在回正时还回去。
@@ -432,15 +453,29 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         s_st.h_term = LINE_HEAD_GAIN * s_head;
         steer = s_st.p_term + s_st.d_term + s_st.y_term + s_st.h_term;
 
-        /* 弯道减速：偏差越大越慢，给纠偏争取时间 */
-        if (mag >= 60.0f) {
-            speed = s_p.speed_base * 0.70f;
-        } else if (mag >= 30.0f) {
-            speed = s_p.speed_base * 0.85f;
-        } else if (s_straight_ms >= s_p.straight_ms) {
-            speed = s_p.speed_straight;
-        } else {
-            speed = s_p.speed_base;
+        /* 弯道减速：与参考一致 —— 目标减速量与 |pos| 成正比（连续，不分档），
+         * 加深立即生效、释放每拍只放一小步，避免出弯时速度突然跳变。 */
+        {
+            float mag_c = (mag > 100.0f) ? 100.0f : mag;
+            float slow_target = s_p.speed_base * LINE_SLOWDOWN_MAX * (mag_c / 100.0f);
+
+            if (slow_target > s_slowdown) {
+                s_slowdown = slow_target;          /* 进弯：立刻减到位 */
+            } else {
+                s_slowdown -= LINE_SLOWDOWN_RELEASE;
+                if (s_slowdown < slow_target) {
+                    s_slowdown = slow_target;
+                }
+                if (s_slowdown < 0.0f) {
+                    s_slowdown = 0.0f;
+                }
+            }
+            speed = s_p.speed_base - s_slowdown;
+
+            /* 完全在线上且减速已放完，才用直道速度。 */
+            if (mag < 1.0f && s_slowdown <= 0.0f) {
+                speed = s_p.speed_straight;
+            }
         }
     } else {
         /* 丢线状态不跑 PD，三份出力都记 0。 */
