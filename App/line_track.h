@@ -73,9 +73,17 @@ typedef struct {
     uint8_t       active;     /* 压线路数，0 = 丢线 */
     int16_t       pos_raw;    /* 光电层原始位置 */
     int16_t       pos;        /* 滤波后位置 */
-    float         steer;      /* 目标速差输出 */
+    float         steer;      /* 目标速差输出（已限幅、已斜坡） */
     float         speed;      /* 目标速度输出 */
     uint8_t       lost;
+
+    /* ---- 诊断用（给蓝牙 STATUS 输出，便于 PC 端拆解 steer 的来历）---- */
+    float         err;        /* 死区处理后的偏差 */
+    float         p_term;     /* kp * err */
+    float         d_term;     /* kd * d_f */
+    float         y_term;     /* kd_yaw * 偏航角速度 */
+    uint8_t       gap;        /* 1 = 当前处于探头间隙（未计入丢线） */
+    uint16_t      lost_ms;    /* 当前累计丢线时间 */
 } LineStatus;
 
 void Line_Init(void);

@@ -80,21 +80,51 @@ static void comm_report(uint8_t compact)
     const ImuStatus *st = Imu_GetStatus();
     const BalanceOutput *o = Balance_Get();
     uint32_t c1 = 0U, c2 = 0U, c3 = 0U, c4 = 0U;
-    char message[200];
+    char message[256];
 
     /* 紧凑回执：VG6328A 串口单包最多 255 字节，状态轮询用这一条。
-     * PC 端 tools/BalanceCarControl 就是按 STATUS 前缀解析的。 */
+     * PC 端 tools/BalanceCarControl 就是按 STATUS 前缀解析的（键值对，多几个字段不影响）。
+     *
+     * 字段说明：
+     *   EN/WHY     平衡使能 / 退出原因
+     *   P/W/GZ     俯仰角(°) / 俯仰角速度(°/s) / 偏航角速度(°/s)
+     *   SL/SR      左右轮瞬时速度（counts/10ms）
+     *   PL/PR      左右轮输出占空比(%)
+     *   IMU/RDY    IMU 初始化码 / 数据就绪
+     *   RUN/STA    循迹运行状态(0关 1起步 2运行 3停止) / 循迹状态机(0正常 1丢线)
+     *   B/POS/SP   光电原始位图 / 滤波后位置 / 目标速度
+     *   STEER      循迹层最终输出（已限幅、已斜坡）
+     *   ER         死区处理后的偏差
+     *   PP/PD/PY   kp·err / kd·d / kd_yaw·yaw 三份出力，PP+PD+PY = 限幅前的 STEER
+     *   GP         1 = 当前处于探头间隙（不计丢线）
+     *   LM         当前累计丢线时间(ms)
+     *   TUR        转向环输出（差速占空比%）
+     *   CFG        当前生效的 kp,kd,kd_yaw,pos_dead（核对"下发配置"是否成功）
+     *
+     * 为了把单包压在 255 字节以内，这里不输出编码器累计计数 L/R（GET 命令里有）。 */
     if (compact != 0U) {
         const LineStatus *l = Line_Get();
+        const LineParams *lp = Line_GetParams();
         int len = snprintf(message, sizeof(message),
-                           "STATUS EN=%u WHY=%u P=%.1f W=%.1f SL=%d SR=%d L=%ld R=%ld "
-                           "PL=%d PR=%d IMU=%d RDY=%u RUN=%u STA=%u B=%02X POS=%d SP=%.1f STEER=%.1f\r\n",
+                           "STATUS EN=%u WHY=%u P=%.1f W=%.1f GZ=%.1f SL=%d SR=%d "
+                           "PL=%d PR=%d IMU=%d RDY=%u RUN=%u STA=%u B=%02X POS=%d SP=%.1f STEER=%.1f "
+                           "ER=%.1f PP=%.2f PD=%.2f PY=%.2f GP=%u LM=%u TUR=%.1f "
+                           "CFG=%.3g,%.3g,%.3g,%d\r\n",
                            (unsigned)Balance_IsEnabled(), (unsigned)Balance_GetDisableReason(),
                            (double)a->pitch_deg, (double)a->pitch_rate_dps,
-                           (int)e->speed_l, (int)e->speed_r, (long)e->count_l, (long)e->count_r,
+                           /* GZ 与送进循迹层的是同一个值（app_main 里 Line_SetYawRate 的入参），
+                            * 用来核对 PY = kd_yaw × GZ。 */
+                           (double)Imu_GyrToDps(imu->gz),
+                           (int)e->speed_l, (int)e->speed_r,
                            (int)o->left, (int)o->right, st->init_code, (unsigned)imu->ready,
                            (unsigned)l->run_state, (unsigned)l->state, (unsigned)p->mask,
-                           (int)l->pos, (double)l->speed, (double)l->steer);
+                           (int)l->pos, (double)l->speed, (double)l->steer,
+                           (double)l->err,
+                           (double)l->p_term, (double)l->d_term, (double)l->y_term,
+                           (unsigned)l->gap, (unsigned)l->lost_ms,
+                           (double)o->turn_out,
+                           (double)lp->kp, (double)lp->kd, (double)lp->kd_yaw,
+                           (int)lp->pos_dead);
         Comm_SendText(len >= 0 && (size_t)len < sizeof(message) ? message : "ERR STATUS length\r\n");
         return;
     }

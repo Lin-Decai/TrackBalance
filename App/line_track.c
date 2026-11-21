@@ -23,8 +23,15 @@ static float    s_steer_prev;
  * 用来区分「探头间隙的假丢线」和「真的跑出视野」，见 Line_Step 第 2 节。 */
 static uint8_t  s_last_valid_mask;
 
+/* 探头间隙的最长容忍时间。
+ * 2026-11-21 实测：车在 01000 之后全白持续 2.6~2.7 秒，期间完全看不见线
+ * 却仍在以全速前进 —— 那早就不再是"相邻两个探头之间"了。
+ * 600ms 大约是正常过间隙时间（50~150ms）的 4~12 倍，足够保守。 */
+#define LINE_GAP_MAX_MS  600U
+
 /* 计时器（ms） */
 static uint16_t s_lost_ms;
+static uint16_t s_gap_ms;      /* 本次间隙已经持续多久 */
 static uint16_t s_straight_ms;
 
 /* 丢线前的最后位置，用于决定找回方向 */
@@ -68,7 +75,15 @@ static void load_default_params(void)
     /* 循迹 PD：steer 是「目标速差 counts/10ms」，不是占空比。
      * pos=100 希望差速约 8，所以 kp 取 0.08；kd 按循环差分给 0.15。 */
     s_p.kp = 0.08f;
-    s_p.kd = 0.10f;          /* 位置微分，先放小 */
+    /* 位置微分。
+     *
+     * 2026-11-21 实测结论：五路光电的 pos 是五级量化（0/±25/±50/±75/±100），
+     * 所以 d 不是连续值，而是每个传感器跳变瞬间的一个脉冲：
+     *   跳变 25~50 -> 经 d_alpha=0.35 滤波后 d≈8.75 -> ×kd
+     * kd=1.5 时 PD≈13，是 PP 的两倍多，输出总和到 ±19，
+     * 远超 0.8×speed 的限幅，整段被削掉，等于白加。
+     * 所以合理范围是 0.2~0.5，不是越大越好。 */
+    s_p.kd = 0.5f;
     s_p.kd_yaw = 0.06f;      /* 陀螺阻尼：车头一转就反向出力 */
     s_p.pos_alpha = 0.65f;
     s_p.d_alpha = 0.35f;
@@ -109,6 +124,7 @@ void Line_Reset(void)
     s_last_valid_mask = 0U;      /* 0 = 还没有历史，全白按真丢线处理 */
 
     s_lost_ms = 0U;
+    s_gap_ms = 0U;
     s_straight_ms = 0U;
     s_pos_before_lost = 0;
 
@@ -127,6 +143,12 @@ void Line_Reset(void)
     s_st.steer = 0.0f;
     s_st.speed = 0.0f;
     s_st.lost = 1U;
+    s_st.err = 0.0f;
+    s_st.p_term = 0.0f;
+    s_st.d_term = 0.0f;
+    s_st.y_term = 0.0f;
+    s_st.gap = 0U;
+    s_st.lost_ms = 0U;
 }
 
 void Line_SetEnabled(uint8_t enable)
@@ -219,6 +241,12 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         s_st.steer = 0.0f;
         s_st.speed = 0.0f;
         s_st.state = TRACK_ST_NORMAL;
+        s_st.err = 0.0f;
+        s_st.p_term = 0.0f;
+        s_st.d_term = 0.0f;
+        s_st.y_term = 0.0f;
+        s_st.gap = 0U;
+        s_st.lost_ms = 0U;
         return;
     }
 
@@ -304,18 +332,27 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     s_d_f += s_p.d_alpha * (d_raw - s_d_f);
     s_err_prev = err;
 
-    /* ---------- 6. 丢线计时：只有真丢线才累计 ---------- */
+    /* ---------- 6. 丢线计时 ---------- */
     if (photo->lost != 0U) {
+        if (gap != 0U) {
+            /* 探头间隙：先不判丢线，但间隙本身也要计时。
+             * 超过 LINE_GAP_MAX_MS 说明车其实已经跑出去了，升级成真丢线。 */
+            if (s_gap_ms < 60000U) {
+                s_gap_ms = (uint16_t)(s_gap_ms + dt);
+            }
+            if (s_gap_ms < LINE_GAP_MAX_MS) {
+                s_lost_ms = 0U;
+            } else {
+                gap = 0U;      /* 不再当作间隙，下面按真丢线累计 */
+            }
+        }
         if (gap == 0U) {
             if (s_lost_ms < 60000U) {
                 s_lost_ms = (uint16_t)(s_lost_ms + dt);
             }
         }
-        /* gap==1：探头间隙，永远不判丢线，计时清零 */
-        else {
-            s_lost_ms = 0U;
-        }
     } else {
+        s_gap_ms = 0U;
         s_lost_ms = 0U;
     }
 
@@ -356,9 +393,11 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
          * 比例项 + 偏差差分。陀螺项来自平衡车转向环参考
          * 「PWM = Kp×偏差 + Kd×陀螺仪 Z 轴角速度」，是为平衡车加的。
          * 不想要它就把 L_KDYAW 设成 0，剩下的结构就和参考一致了。 */
-        steer = s_p.kp * err
-              + s_p.kd * s_d_f
-              + s_p.kd_yaw * s_yaw_dps;
+        s_st.err = err;
+        s_st.p_term = s_p.kp * err;
+        s_st.d_term = s_p.kd * s_d_f;
+        s_st.y_term = s_p.kd_yaw * s_yaw_dps;
+        steer = s_st.p_term + s_st.d_term + s_st.y_term;
 
         /* 弯道减速：偏差越大越慢，给纠偏争取时间 */
         if (mag >= 60.0f) {
@@ -371,6 +410,11 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
             speed = s_p.speed_base;
         }
     } else {
+        /* 丢线状态不跑 PD，三份出力都记 0。 */
+        s_st.err = 0.0f;
+        s_st.p_term = 0.0f;
+        s_st.d_term = 0.0f;
+        s_st.y_term = 0.0f;
         /* 丢线：沿最后一次偏移方向搜索；超时就不转，只保持平衡 */
         int8_t dir = (s_pos_before_lost > 10)
                    ? 1
@@ -388,11 +432,19 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     steer *= s_run_scale;
 
     /* 关键：差速必须小于目标速度，保证两个轮子都还在前进方向。
-     * 参考 B站的 S×(2-T) / S×T 分配方式（T 在 0.5~1.5），
      * 加法叠加时如果不约束，「ave - dif/2」会把一个轮子推成反转，
-     * 实测表现就是「一轮后转、另一轮不动，车原地拧」。 */
+     * 实测表现就是「一轮后转、另一轮不动，车原地拧」。
+     *
+     * 比值决定内轮还能剩多少速度：内轮 = ave×(1 − 比值/2)。
+     *   0.8 -> 内轮 0.6×ave（原值，太保守）
+     *   1.4 -> 内轮 0.3×ave（仍然正转，安全）
+     *   2.0 -> 内轮 0，是理论极限
+     *
+     * 2026-11-21 实测：赛道边缘 |pos|=100 时 PP 已经到 ±8，
+     * 而 0.8×speed 只给 4.5，44% 的转向力被扔掉，
+     * 而整次采集有 77% 的时间待在 |pos|=100。所以放到 1.4。 */
     if (speed > 0.0f) {
-        float lim = speed * 0.8f;
+        float lim = speed * 1.4f;
         steer = clampf(steer, -lim, lim);
     }
 
@@ -411,6 +463,8 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     s_st.pos = (int16_t)s_pos_f;
     s_st.steer = steer;
     s_st.speed = speed;
+    s_st.gap = gap;
+    s_st.lost_ms = s_lost_ms;
 }
 
 const LineStatus *Line_Get(void)
