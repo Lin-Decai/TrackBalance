@@ -107,7 +107,7 @@ static void comm_report(void)
         "STEER=%.1f ER=%.1f PP=%.2f PD=%.2f PY=%.2f PH=%.2f "
         "GZ=%.1f HD=%.1f P=%.1f "
         "TUR=%.1f SL=%d SR=%d PL=%d PR=%d "
-        "RC=%u OF=%u IMU=%d CFG=%.3g,%.3g,%.3g,%d\r\n",
+        "RC=%u OF=%u RG=%u IMU=%d CFG=%.3g,%.3g,%.3g,%d\r\n",
         (unsigned)Balance_IsEnabled(), (unsigned)Balance_GetDisableReason(),
         (unsigned)l->run_state, (unsigned)l->state,
         (unsigned)p->mask, (unsigned)l->last_valid_mask,
@@ -119,7 +119,7 @@ static void comm_report(void)
         (double)Imu_GyrToDps(imu->gz), (double)l->head_deg, (double)a->pitch_deg,
         (double)o->turn_out,
         (int)e->speed_l, (int)e->speed_r, (int)o->left, (int)o->right,
-        (unsigned)l->recover_ms, (unsigned)l->off_ms,
+        (unsigned)l->recover_ms, (unsigned)l->off_ms, (unsigned)l->ring,
         st->init_code,
         (double)lp->kp, (double)lp->kd, (double)lp->kd_yaw, (int)lp->pos_dead);
     Comm_SendText(len >= 0 && (size_t)len < sizeof(message)
@@ -362,10 +362,6 @@ static void comm_pid_report(void)
 static uint8_t  s_log_on;
 static uint32_t s_log_tick;
 
-static uint8_t s_motor_active;
-static uint32_t s_motor_start;
-static uint32_t s_motor_hold_ms = MOTOR_PULSE_MS;
-
 static void comm_command(const char *text)
 {
     if (strcmp(text, "GET") == 0) {
@@ -418,69 +414,6 @@ static void comm_command(const char *text)
         }
     } else if (strncmp(text, "SET ", 4U) == 0) {
         comm_set(text + 4);
-    } else if (strncmp(text, "GO ", 3U) == 0) {
-        long ms = strtol(text + 3, NULL, 10);
-        if (Line_IsEnabled() != 0U) {
-            Comm_SendText("ERR LINE ON, send LINE OFF first\r\n");
-        } else if (ms > 0 && ms <= 10000) {
-            Balance_StartSpeedTest(g_params.test_speed, (uint32_t)ms);
-            Comm_SendText("OK GO\r\n");
-        } else {
-            Comm_SendText("ERR GO ms=1..10000\r\n");
-        }
-    } else if (strncmp(text, "TURN ", 5U) == 0) {
-        const char *p = text + 5;
-        char *end = 0;
-        float bias = strtod(p, &end);
-        long ms = (end != p) ? strtol(end, &end, 10) : 0;
-        if (Line_IsEnabled() != 0U) {
-            Comm_SendText("ERR LINE ON, send LINE OFF first\r\n");
-        } else if (end != p && *end == '\0' && isfinite(bias) &&
-                   ms > 0 && ms <= 10000) {
-            Balance_StartTurnTest(bias, (uint32_t)ms);
-            Comm_SendText("OK TURN\r\n");
-        } else {
-            Comm_SendText("ERR TURN bias ms\r\n");
-        }
-    } else if (strncmp(text, "MOTOR=", 6U) == 0) {
-        const char *p = text + 6;
-        int which = (*p == 'L') ? 0 : (*p == 'R') ? 1 : (*p == 'B') ? 2 : -1;
-        if (which < 0 || p[1] != ':') {
-            Comm_SendText("ERR MOTOR=L|R|B:<duty -60..60>[:ms 1..10000]\r\n");
-            return;
-        }
-        char *end = 0;
-        long v = strtol(p + 2, &end, 10);
-        if (end == p + 2 || (*end != '\0' && *end != ':') ||
-            v < -MOTOR_DUTY_MAX || v > MOTOR_DUTY_MAX) {
-            Comm_SendText("ERR duty -60..60\r\n");
-            return;
-        }
-        long ms = (long)MOTOR_PULSE_MS;
-        if (*end == ':') {
-            char *end2 = 0;
-            ms = strtol(end + 1, &end2, 10);
-            if (end2 == end + 1 || *end2 != '\0' ||
-                ms < 1 || ms > (long)MOTOR_PULSE_MAX_MS) {
-                Comm_SendText("ERR ms 1..10000\r\n");
-                return;
-            }
-        }
-        /* 平衡环使能时每 5ms 会覆盖电机输出，测试前必须先退出，
-         * 否则这条命令发出去立刻被冲掉。循迹同理。 */
-        Line_SetEnabled(0U);
-        Balance_SetLineMode(0U);
-        Balance_Disable();
-        s_motor_hold_ms = (uint32_t)ms;
-        Motor_Set((which != 1) ? (int16_t)v : 0, (which != 0) ? (int16_t)v : 0);
-        s_motor_active = 1U;
-        s_motor_start = HAL_GetTick();
-        char ack[64];
-        (void)snprintf(ack, sizeof(ack), "OK MOTOR %s %s %ld%% %ldms\r\n",
-                       (which == 0) ? "L" : (which == 1) ? "R" : "B",
-                       (v < 0) ? "FWD" : "REV",
-                       (long)((v < 0) ? -v : v), ms);
-        Comm_SendText(ack);
     } else if (strcmp(text, "START") == 0 || strcmp(text, "RUN") == 0) {
         /* 一条命令完成“使能平衡 + 软起步循迹”，适合比赛发车。 */
         if (Imu_GetStatus()->init_code < 0 || Imu_Get()->ready == 0U) {
@@ -594,13 +527,6 @@ void Comm_Poll(void)
                        (int)e->speed_l, (int)e->speed_r,
                        (double)(Balance_Get()->turn_out));
         Comm_SendText(msg);
-    }
-
-    /* MOTOR= 测试脉冲到点自动停。 */
-    if (s_motor_active != 0U &&
-        (uint32_t)(HAL_GetTick() - s_motor_start) >= s_motor_hold_ms) {
-        s_motor_active = 0U;
-        Motor_Stop();
     }
 
     while (s_rx_tail != s_rx_head) {

@@ -42,6 +42,14 @@ static uint16_t s_recover_ms;
 /* 本次丢线搜索是否已经"掉头"（一次性锁存，找到线后复位）。 */
 static uint8_t  s_search_flip;
 
+/* 进弯前是否见过三路连压（0x07/0x1C）—— 用来区分直角弯和缓弯。 */
+static uint8_t  s_corner_sharp;
+
+/* 环岛：进场已走的里程 / 冷却里程 / 分支方向（-1 左，+1 右）。 */
+static uint16_t s_ring_dist;
+static uint16_t s_ring_cool;
+static int8_t   s_ring_side;
+
 /* 每 1 度朝向误差折算成多少目标速差。 */
 #define LINE_HEAD_GAIN   0.15f
 /* 线居中时每个控制拍的泄漏系数，0.995@10ms 约等于 2 秒时间常数。 */
@@ -53,7 +61,30 @@ static uint8_t  s_search_flip;
 /* 搜索时转过这么多度还没找到线，就掉头向来时的方向找。 */
 /* 2026-11-21 实测三轮：135° / 110° / 125°。
  * 110° 太早（还没扫到就掉头），125° 与 135° 差别不大，回到 135° 作为基线。 */
-#define LINE_SEARCH_FLIP_DEG  135.0f
+/* 掉头阈值分两档，按"进弯前见过什么"自动选：
+ *   90° 直角弯：进弯前一定出现过三路连压（0x07/0x1C），阈值 135°
+ *               （实测 110 太早、135 刚好，车在 ~123° 扫到线）
+ *   120° 弯   ：进弯前只有最外侧单路（0x01/0x10），转 90° 就该掉头，
+ *               否则会一路转到 135° 以上，扫到线时车头已经太偏
+ * 用一次性锁存，找到线后复位。 */
+#define LINE_SEARCH_FLIP_DEG_SHARP   135.0f
+/* 2026-11-21 实测：120° 弯 90° 太晚、45°/65° 偏早，取 80°。 */
+#define LINE_SEARCH_FLIP_DEG_GENTLE  80.0f
+
+/* ================= 环岛（Y 字入口） =================
+ * 环岛入口的位图特征是"两段线、中间有洞"（例如 0x05 = 最左 + 中心、
+ * 0x09 = 最左 + 右内侧）。但加权质心会把两段平均掉（0x05 算出来 pos=-50），
+ * 控制器只当"线偏左一点"，力度和方向都不足以拐进去 —— 这就是之前
+ * 车直接绕过环岛的原因。
+ *
+ * 所以环岛不复用 PD：一旦识别到"有洞"，立刻朝分支方向闭眼强转一段里程，
+ * 走完再交还给正常循迹。里程用"目标速度 × 拍数"折算成编码器计数，
+ * 不用时间 —— 弯道里本来就在减速，时间会随速度变。
+ */
+#define LINE_RING_STEER   18.0f    /* 进场强制转向量（目标速差） */
+#define LINE_RING_SPEED_K 0.60f    /* 进场速度系数 */
+#define LINE_RING_HOLD    400U     /* 强制转向的里程（编码器计数，约 0.8s） */
+#define LINE_RING_COOL    800U     /* 退出后的冷却里程，防止重复触发 */
 /* 过弯时朝向项的衰减系数（每 10ms），0.95 约等于 200ms 时间常数。 */
 #define LINE_HEAD_CURVE_DECAY  0.95f
 
@@ -70,6 +101,12 @@ static uint8_t  s_search_flip;
  * 够不着 |pos|>=75 的过弯判据，但它比普通 ±50 急得多，
  * 实测 PP 只有 -8（120° 弯里是 -16~-32），所以单独加码。 */
 #define LINE_SHARP_GAIN        2.0f
+
+/* 120° 缓弯判据：两路连压，且偏离中心 1.5 个间距 —— 11000(0x03) / 00011(0x18)。
+ * 这类弯进弯前最多只能偏到 pos=±75，而"过弯加码"要求 |pos|>=75 持续 400ms，
+ * 120° 弯撑不到 400ms 就丢线了，所以过弯加码从来没触发过。
+ * 01100(0x06) / 00110(0x0C) 是线骑在中间两路之间，正常循迹也会出现，不能算。 */
+#define LINE_MID_CURVE_GAIN    2.0f
 
 /* 车头歪到多少度以上就认为"位置信息不可信、先转向"。
  * 实测直角弯：搜索时 HD 从 +90 甩到 -76，找回线后 `PP=+8` 和 `PH=-8.56`
@@ -224,6 +261,10 @@ void Line_Reset(void)
     s_off_ms = 0U;
     s_recover_ms = 0U;
     s_search_flip = 0U;
+    s_corner_sharp = 0U;
+    s_ring_dist = 0U;
+    s_ring_cool = 0U;
+    s_ring_side = 0;
     s_yaw_dps = 0.0f;            /* 清掉上一轮残留的角速度，否则复位后阻尼项会跳一下 */
     s_last_valid_mask = 0U;      /* 0 = 还没有历史，全白按真丢线处理 */
 
@@ -359,6 +400,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         s_st.head_deg = s_head;
         s_st.recover_ms = s_recover_ms;
         s_st.off_ms = s_off_ms;
+        s_st.ring = 0U;
         return;
     }
 
@@ -527,6 +569,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
              * 不可信；朝向才是真实的。接下来 300ms 内让朝向项主导。 */
             s_recover_ms = LINE_RECOVER_MS;
             s_search_flip = 0U;
+            s_corner_sharp = 0U;
         }
     }
 
@@ -534,7 +577,48 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     float steer = 0.0f;
     float speed = s_p.speed_base;
 
-    if (s_st.state == TRACK_ST_NORMAL) {
+    /* ---------- 8.0 环岛识别：位图里有没有"洞" ---------- */
+    {
+        uint8_t m = photo->mask;
+        uint8_t lo = 0xFFU, hi = 0U, cnt = 0U;
+        for (uint8_t i = 0U; i < 5U; ++i) {
+            if ((m & (uint8_t)(1U << i)) != 0U) {
+                if (lo == 0xFFU) {
+                    lo = i;
+                }
+                hi = i;
+                ++cnt;
+            }
+        }
+        /* 跨度 > 亮的位数 说明中间有断开 = 两段线。 */
+        uint8_t two_group = (cnt >= 2U && (uint8_t)(hi - lo + 1U) > cnt) ? 1U : 0U;
+        int8_t side = ((m & 0x01U) != 0U) ? (int8_t)-1
+                    : (((m & 0x10U) != 0U) ? (int8_t)1 : (int8_t)0);
+
+        if (s_ring_dist == 0U && s_ring_cool == 0U &&
+            s_st.state == TRACK_ST_NORMAL && two_group != 0U && side != 0) {
+            s_ring_side = side;
+            s_ring_dist = 1U;
+            s_head = 0.0f;      /* 进场后重新计朝向，避免旧积分干扰 */
+        }
+    }
+
+    if (s_ring_dist != 0U) {
+        /* 环岛进场：闭眼强转，不走 PD。 */
+        uint16_t step;
+        steer = (float)s_ring_side * LINE_RING_STEER;
+        speed = s_p.speed_base * LINE_RING_SPEED_K;
+        step = (uint16_t)(speed * ((float)dt / 10.0f));
+        if (step == 0U) {
+            step = 1U;
+        }
+        s_ring_dist = (uint16_t)(s_ring_dist + step);
+        if (s_ring_dist >= LINE_RING_HOLD) {
+            s_ring_dist = 0U;
+            s_ring_cool = LINE_RING_COOL;
+            s_head = 0.0f;      /* 出环岛也重新计朝向 */
+        }
+    } else if (s_st.state == TRACK_ST_NORMAL) {
         float mag = (err < 0.0f) ? -err : err;
 
         /* 与参考对齐：P 和 D 都用「死区后的偏差」（见第 4/5 步）。
@@ -554,7 +638,11 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
             }
             if (((photo->mask & 0x07U) == 0x07U) ||
                 ((photo->mask & 0x1CU) == 0x1CU)) {
-                kp_eff *= LINE_SHARP_GAIN;      /* 三路连压同侧 = 急弯 */
+                kp_eff *= LINE_SHARP_GAIN;      /* 三路连压同侧 = 90° 直角弯 */
+                s_corner_sharp = 1U;            /* 记下来，掉头阈值用 135° */
+            } else if (((photo->mask & 0x1FU) == 0x03U) ||
+                       ((photo->mask & 0x1FU) == 0x18U)) {
+                kp_eff *= LINE_MID_CURVE_GAIN;  /* 两路连压偏 1.5 间距 = 120° 弯 */
             }
             {
                 /* 车头歪太多：位置不可信，让朝向项主导，避免 PP/PH 对冲僵持。 */
@@ -609,6 +697,13 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
                 speed = s_p.speed_straight;
             }
         }
+
+        /* 环岛冷却里程递减（按实际目标速度折算）。 */
+        if (s_ring_cool > 0U) {
+            uint16_t step = (uint16_t)(speed * ((float)dt / 10.0f));
+            s_ring_cool = (step >= s_ring_cool) ? 0U
+                                               : (uint16_t)(s_ring_cool - step);
+        }
     } else {
         /* 丢线状态不跑 PD，三份出力都记 0。 */
         s_st.err = 0.0f;
@@ -631,7 +726,9 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         /* 转过 135° 还没找到线 = 明显过冲，掉头向来时的方向扫（一次性锁存）。 */
         {
             float hd = (s_head < 0.0f) ? -s_head : s_head;
-            if (hd >= LINE_SEARCH_FLIP_DEG) {
+            float flip = (s_corner_sharp != 0U) ? LINE_SEARCH_FLIP_DEG_SHARP
+                                               : LINE_SEARCH_FLIP_DEG_GENTLE;
+            if (hd >= flip) {
                 s_search_flip = 1U;
             }
         }
@@ -672,8 +769,11 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         /* 弯道里允许更大的差速：内轮可以短暂反转，靠"原地转"把角度转够。 */
         /* 丢线搜索时也用大比值：那是原地转，内轮可以反转。 */
         uint8_t sharp = (((photo->mask & 0x07U) == 0x07U) ||
-                         ((photo->mask & 0x1CU) == 0x1CU)) ? 1U : 0U;
-        float ratio = ((s_off_ms > 400U) || (s_st.state == TRACK_ST_LOST) || (sharp != 0U))
+                         ((photo->mask & 0x1CU) == 0x1CU) ||
+                         ((photo->mask & 0x1FU) == 0x03U) ||
+                         ((photo->mask & 0x1FU) == 0x18U)) ? 1U : 0U;
+        float ratio = ((s_off_ms > 400U) || (s_st.state == TRACK_ST_LOST) ||
+                       (sharp != 0U) || (s_ring_dist != 0U) || (s_ring_cool > 0U))
                     ? LINE_CURVE_DIFF_RATIO : 1.9f;
         float lim = speed * ratio;
         steer = clampf(steer, -lim, lim);
@@ -699,6 +799,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     s_st.head_deg = s_head;
     s_st.recover_ms = s_recover_ms;
     s_st.off_ms = s_off_ms;
+    s_st.ring = (s_ring_dist != 0U) ? 1U : ((s_ring_cool > 0U) ? 2U : 0U);
 }
 
 const LineStatus *Line_Get(void)
