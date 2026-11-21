@@ -82,7 +82,9 @@ typedef struct {
     float         p_term;     /* kp * err */
     float         d_term;     /* kd * d_f */
     float         y_term;     /* kd_yaw * 偏航角速度 */
+    float         h_term;     /* K_HEAD * 车头朝向积分（度） */
     uint8_t       gap;        /* 1 = 当前处于探头间隙（未计入丢线） */
+    uint8_t       last_valid_mask; /* 最近一次有效位图，丢线判定的依据 */
     uint16_t      lost_ms;    /* 当前累计丢线时间 */
 } LineStatus;
 

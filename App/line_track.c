@@ -19,19 +19,30 @@ static float    s_err_prev;      /* 上一拍的「死区后偏差」，D 项差
 static float    s_yaw_dps;
 static float    s_steer_prev;
 
+/* 车头朝向积分（单位：度）。
+ *
+ * 为什么需要它：pos / d / 偏航角速度 三个量描述的都是「线在车的哪一侧」，
+ * 没有任何一个知道「车头现在歪了多少度」。所以车纠偏到 00100 的那一刻，
+ * 位置误差为 0，控制器就撒手了，车头还是歪的，只能继续漂到另一侧。
+ *
+ * 这里对偏航角速度积分，得到「为了追这条线，车头累计转了多少度」；
+ * 线回到中心附近后，用这一项把累计的转角还回去 —— 就是「到 00100 反转回正」。
+ * 线居中时缓慢泄漏，避免在弯道上把转角一直记住。 */
+static float    s_head;
+
+/* 每 1 度朝向误差折算成多少目标速差。 */
+#define LINE_HEAD_GAIN   0.15f
+/* 线居中时每个控制拍的泄漏系数，0.995@10ms 约等于 2 秒时间常数。 */
+#define LINE_HEAD_LEAK   0.995f
+/* 朝向积分上限，防止长时间偏差把积分撑爆。 */
+#define LINE_HEAD_MAX    90.0f
+
 /* 最近一次有效（非全白）的五路位图。
  * 用来区分「探头间隙的假丢线」和「真的跑出视野」，见 Line_Step 第 2 节。 */
 static uint8_t  s_last_valid_mask;
 
-/* 探头间隙的最长容忍时间。
- * 2026-11-21 实测：车在 01000 之后全白持续 2.6~2.7 秒，期间完全看不见线
- * 却仍在以全速前进 —— 那早就不再是"相邻两个探头之间"了。
- * 600ms 大约是正常过间隙时间（50~150ms）的 4~12 倍，足够保守。 */
-#define LINE_GAP_MAX_MS  600U
-
 /* 计时器（ms） */
 static uint16_t s_lost_ms;
-static uint16_t s_gap_ms;      /* 本次间隙已经持续多久 */
 static uint16_t s_straight_ms;
 
 /* 丢线前的最后位置，用于决定找回方向 */
@@ -77,16 +88,22 @@ static void load_default_params(void)
     s_p.kp = 0.08f;
     /* 位置微分。
      *
-     * 2026-11-21 实测结论：五路光电的 pos 是五级量化（0/±25/±50/±75/±100），
-     * 所以 d 不是连续值，而是每个传感器跳变瞬间的一个脉冲：
-     *   跳变 25~50 -> 经 d_alpha=0.35 滤波后 d≈8.75 -> ×kd
-     * kd=1.5 时 PD≈13，是 PP 的两倍多，输出总和到 ±19，
-     * 远超 0.8×speed 的限幅，整段被削掉，等于白加。
-     * 所以合理范围是 0.2~0.5，不是越大越好。 */
-    s_p.kd = 0.5f;
+     * 五路光电的 pos 是五级量化（0/±25/±50/±75/±100），d 是跳变脉冲。
+     * 关键在 d_alpha 定多长的尾巴：
+     *   0.35 -> 时间常数 23ms ，跳一下 30ms 就没了，车走到中心时 D 已归零
+     *   0.05 -> 时间常数 195ms，能横跨一次完整的位置过渡
+     * 尾巴拉长后单次峰值变小（25×0.05=1.25），所以 kd 相应加大到 2.0，
+     * 使单次峰值 ≈ 2.5，而中心处的残余仍有 1~2 的量级。 */
+    s_p.kd = 2.0f;
     s_p.kd_yaw = 0.06f;      /* 陀螺阻尼：车头一转就反向出力 */
     s_p.pos_alpha = 0.65f;
-    s_p.d_alpha = 0.35f;
+    /* D 项滤波。0.35 的时间常数只有 23ms（10ms/ln(1/0.65)），
+     * 而 pos 是阶跃跳变，D 就是"跳一下、30ms 内衰减到 0" ——
+     * 车从 -50 走到 0 要 800ms，等走到中心 D 早没了，
+     * 于是中心处三项全 0，只能等下一次跳变（01000）才反转。
+     * 2026-11-21 实测：POS=0 时 PD=-0.00，POS=32 时 PD=5.69。
+     * 0.05 的时间常数约 195ms，能横跨一次位置过渡。 */
+    s_p.d_alpha = 0.05f;
     /* 中心死区：与参考对齐。参考 TAOtao 的偏差量纲是每探头 100、死区 20，
      * 我们的量纲是每探头 50，换算是 20 × (50/100) = 10。 */
     s_p.pos_dead = 10;
@@ -94,8 +111,8 @@ static void load_default_params(void)
     s_p.steer_max = 12.0f;   /* 目标速差限幅 counts/10ms */
     s_p.steer_ramp = 4.0f;   /* 每 10ms 速差最大变化 */
 
-    s_p.speed_base = 8.0f;
-    s_p.speed_straight = 8.0f;   /* 先用同一速度：直道自动提速会破坏稳定 */
+    s_p.speed_base = 10.0f;
+    s_p.speed_straight = 10.0f;   /* 先用同一速度：直道自动提速会破坏稳定 */
     s_p.straight_ms = 150U;
 
     s_p.lost_ms = 250U;          /* 一个传感器间隙不会触发 */
@@ -120,11 +137,11 @@ void Line_Reset(void)
     s_d_f = 0.0f;
     s_err_prev = 0.0f;
     s_steer_prev = 0.0f;
+    s_head = 0.0f;
     s_yaw_dps = 0.0f;            /* 清掉上一轮残留的角速度，否则复位后阻尼项会跳一下 */
     s_last_valid_mask = 0U;      /* 0 = 还没有历史，全白按真丢线处理 */
 
     s_lost_ms = 0U;
-    s_gap_ms = 0U;
     s_straight_ms = 0U;
     s_pos_before_lost = 0;
 
@@ -147,6 +164,8 @@ void Line_Reset(void)
     s_st.p_term = 0.0f;
     s_st.d_term = 0.0f;
     s_st.y_term = 0.0f;
+    s_st.h_term = 0.0f;
+    s_st.last_valid_mask = 0U;
     s_st.gap = 0U;
     s_st.lost_ms = 0U;
 }
@@ -245,6 +264,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         s_st.p_term = 0.0f;
         s_st.d_term = 0.0f;
         s_st.y_term = 0.0f;
+        s_st.h_term = 0.0f;
         s_st.gap = 0U;
         s_st.lost_ms = 0U;
         return;
@@ -295,6 +315,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     if (photo->lost == 0U) {
         s_last_valid_mask = photo->mask;
     }
+    s_st.last_valid_mask = s_last_valid_mask;
 
     /* ---------- 2. 区分「间隙假丢线」和「真丢线」 ----------
      *
@@ -332,27 +353,35 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     s_d_f += s_p.d_alpha * (d_raw - s_d_f);
     s_err_prev = err;
 
-    /* ---------- 6. 丢线计时 ---------- */
-    if (photo->lost != 0U) {
-        if (gap != 0U) {
-            /* 探头间隙：先不判丢线，但间隙本身也要计时。
-             * 超过 LINE_GAP_MAX_MS 说明车其实已经跑出去了，升级成真丢线。 */
-            if (s_gap_ms < 60000U) {
-                s_gap_ms = (uint16_t)(s_gap_ms + dt);
-            }
-            if (s_gap_ms < LINE_GAP_MAX_MS) {
-                s_lost_ms = 0U;
-            } else {
-                gap = 0U;      /* 不再当作间隙，下面按真丢线累计 */
-            }
+    /* ---------- 5.5 车头朝向积分 ----------
+     * 对偏航角速度积分 = 这次纠偏一共把车头转了多少度。
+     * 线回到中心附近时缓慢泄漏，把"为了追线而攒下的转角"忘掉。 */
+    s_head += s_yaw_dps * ((float)dt * 0.001f);
+    if (s_head > LINE_HEAD_MAX) {
+        s_head = LINE_HEAD_MAX;
+    } else if (s_head < -LINE_HEAD_MAX) {
+        s_head = -LINE_HEAD_MAX;
+    }
+    {
+        float magp = (s_pos_f < 0.0f) ? -s_pos_f : s_pos_f;
+        if (magp < (float)s_p.pos_dead) {
+            s_head *= LINE_HEAD_LEAK;
         }
+    }
+
+    /* ---------- 6. 丢线计时：只有真丢线才累计 ----------
+     * gap==1（上次见到内三路）时计时清零，不设时间上限：
+     * 用户 2026-11-21 确认「内三路上下文下盲开几秒、靠冻结位置纠偏找到线」是可接受的。
+     * 上下文本身是否判对，用 STATUS 里的 LV 字段核对。 */
+    if (photo->lost != 0U) {
         if (gap == 0U) {
             if (s_lost_ms < 60000U) {
                 s_lost_ms = (uint16_t)(s_lost_ms + dt);
             }
+        } else {
+            s_lost_ms = 0U;
         }
     } else {
-        s_gap_ms = 0U;
         s_lost_ms = 0U;
     }
 
@@ -397,7 +426,11 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         s_st.p_term = s_p.kp * err;
         s_st.d_term = s_p.kd * s_d_f;
         s_st.y_term = s_p.kd_yaw * s_yaw_dps;
-        steer = s_st.p_term + s_st.d_term + s_st.y_term;
+        /* 朝向项：把「为了追线攒下的转角」在回正时还回去。
+         * 位置项在中心本来就是 0，这一项是唯一能在 00100 出力的，
+         * 也就是用户要的「到中心就反转回正」。 */
+        s_st.h_term = LINE_HEAD_GAIN * s_head;
+        steer = s_st.p_term + s_st.d_term + s_st.y_term + s_st.h_term;
 
         /* 弯道减速：偏差越大越慢，给纠偏争取时间 */
         if (mag >= 60.0f) {
@@ -415,6 +448,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         s_st.p_term = 0.0f;
         s_st.d_term = 0.0f;
         s_st.y_term = 0.0f;
+        s_st.h_term = 0.0f;
         /* 丢线：沿最后一次偏移方向搜索；超时就不转，只保持平衡 */
         int8_t dir = (s_pos_before_lost > 10)
                    ? 1

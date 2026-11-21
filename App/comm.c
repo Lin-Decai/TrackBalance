@@ -108,7 +108,7 @@ static void comm_report(uint8_t compact)
         int len = snprintf(message, sizeof(message),
                            "STATUS EN=%u WHY=%u P=%.1f W=%.1f GZ=%.1f SL=%d SR=%d "
                            "PL=%d PR=%d IMU=%d RDY=%u RUN=%u STA=%u B=%02X POS=%d SP=%.1f STEER=%.1f "
-                           "ER=%.1f PP=%.2f PD=%.2f PY=%.2f GP=%u LM=%u TUR=%.1f "
+                           "ER=%.1f PP=%.2f PD=%.2f PY=%.2f PH=%.2f GP=%u LV=%02X LM=%u TUR=%.1f "
                            "CFG=%.3g,%.3g,%.3g,%d\r\n",
                            (unsigned)Balance_IsEnabled(), (unsigned)Balance_GetDisableReason(),
                            (double)a->pitch_deg, (double)a->pitch_rate_dps,
@@ -121,7 +121,9 @@ static void comm_report(uint8_t compact)
                            (int)l->pos, (double)l->speed, (double)l->steer,
                            (double)l->err,
                            (double)l->p_term, (double)l->d_term, (double)l->y_term,
-                           (unsigned)l->gap, (unsigned)l->lost_ms,
+                           (double)l->h_term,
+                           (unsigned)l->gap, (unsigned)l->last_valid_mask,
+                           (unsigned)l->lost_ms,
                            (double)o->turn_out,
                            (double)lp->kp, (double)lp->kd, (double)lp->kd_yaw,
                            (int)lp->pos_dead);
