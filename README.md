@@ -129,11 +129,13 @@ USART1，115200 8N1，命令以 `\r\n` 结尾，ASCII。上电先 `GET` 看 IMU 
 
 ## 上位机
 
-`tools/BalanceCarControl.exe` 通过蓝牙连 VG6328A，可以开关平衡和循迹、看状态、画三环曲线。源码 `BalanceCarControl.cs` 在同目录。
+`tools/BluetoothConsole` 是网页版调参台。双击 `start.cmd`，用桌面版 Chrome 或 Edge 打开终端地址，选 VG6328A 的 SPP 串口即可。可以开关平衡和循迹、看状态、画三环曲线、记录 CSV，也能读取 `App/param.c` 和 `App/line_track.c` 后下发参数。用法见 `tools/BluetoothConsole/README.md`。
+
+`tools/BalanceCarControl.exe` 是旧的 C# 上位机，保留作备用。
 
 取状态时轮询两条命令：`STATUS` 拿单行状态，`PID` 拿三环目标 / 实际值和时间戳。`STATUS` 里带 `ER`、`PP`、`PD`、`PY`、`PH`、`GZ`、`GP`、`LV`、`LM`、`TUR`、`CFG`，用来拆解转向输出、核对上下文判定和当前参数。控制按钮发的是 `ENABLE`、`START`、`STOP`、`DISABLE` 和 `SET`。回执字段见 `comm.c`。未使能平衡时 `PID` 的 `V=0`，上位机会提示没有 PID 数据。
 
-调参的推荐流程：改 `App/param.c` 或 `App/line_track.c` 里的数值，点「下发配置」，上位机会读这两个文件并逐条发 `SET`，不用重刷固件、也不用串口助手。**注意 `L_KDYAW` 不在「下发配置」的字段表里，要单独发 `SET`。**
+调参的推荐流程：改 `App/param.c` 或 `App/line_track.c` 里的数值，点「下发配置」，上位机会读这两个文件并逐条发 `SET`，共 33 项（含 `L_KDYAW`），不用重刷固件、也不用串口助手。
 
 `STATUS` 各字段的含义（`|` 分隔只是排版，实际是一行）：
 
@@ -198,7 +200,7 @@ USART1，115200 8N1，命令以 `\r\n` 结尾，ASCII。上电先 `GET` 看 IMU 
     Drivers/         STM32F1 HAL 和 CMSIS
     cmake/           工具链文件和 CubeMX 源文件清单
     tests/           主机侧单元测试
-    tools/           蓝牙调参上位机（C# 源码和预编译 exe）
+    tools/           上位机：BluetoothConsole 网页版、BalanceCarControl C# 版
 
 ## 其他
 
