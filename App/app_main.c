@@ -22,6 +22,7 @@ static uint8_t s_auto_started;
 #endif
 #if APP_STALL_PROTECT
 static uint32_t s_stall_ms;
+static uint32_t s_enc_ms;   /* 单侧轮速长时间为 0 的累计时间（编码器失效/单侧堵转） */
 #endif
 
 /* 速度环窗口累积：角度环每个周期都累加，攒够 SPEED_LOOP_DIVIDER 个再平均一次，
@@ -184,6 +185,19 @@ void App_Poll(void)
             } else {
                 s_stall_ms = 0U;
             }
+
+            /* 单侧完全不转的检测：一侧有明确转速、另一侧长时间为 0，
+             * 且两侧都在出力（说明不是正常转弯）。
+             * 2026-11-22 实测：右编码器间歇失效时 SR 恒为 0，转向环据此
+             * 一路加大右轮输出，车最终原地转了 180 度；而堵转保护门槛是
+             * 85% 占空比，58% 时永远不触发。
+             * 编码器坏了和轮子堵死对上层是同一现象，统一按堵转处理。 */
+            if (((spd_l >= 5 && spd_r <= 1) || (spd_r >= 5 && spd_l <= 1)) &&
+                (duty_l >= 40 || duty_r >= 40)) {
+                s_enc_ms += elapsed;
+            } else {
+                s_enc_ms = 0U;
+            }
 #endif
 
             /* IMU 掉线、倾角超限、堵转：立即退出平衡并停机。 */
@@ -205,6 +219,18 @@ void App_Poll(void)
                 Balance_DisableWithReason(BAL_WHY_STALL);
                 Line_Disable();
                 Motor_Stop();
+                s_stall_ms = 0U;
+                s_enc_ms = 0U;
+            }
+#endif
+#if APP_STALL_PROTECT
+            else if (s_enc_ms >= 600U) {
+                /* 600ms 内一侧始终为 0、另一侧在转：编码器失效或单侧堵转。
+                 * 不停车的话转向环会把这当成"车在偏"，越纠越偏直到原地打转。 */
+                Balance_DisableWithReason(BAL_WHY_STALL);
+                Line_Disable();
+                Motor_Stop();
+                s_enc_ms = 0U;
                 s_stall_ms = 0U;
             }
 #endif
