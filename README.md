@@ -45,7 +45,7 @@ BalanceCar/
 │   └── stubs/                  主机侧的 HAL/GPIO 桩
 │
 └── tools/                      上位机（PC 端）
-    ├── BluetoothConsole/       ★网页版调参台（同学维护）：赛道可视化、参数下发、PID 曲线
+    ├── BluetoothConsole/       ★网页版控制台（同学维护）：调参、发车、赛道可视化、串口助手
     │   ├── index.html / server.mjs / start.cmd
     │   ├── adapters/           本项目协议与面板：BalanceCar 适配器、赛道中心线
     │   ├── lib/                串口传输、遥测绘图、样式
@@ -193,9 +193,9 @@ USART1，115200 8N1，命令以 `\r\n` 结尾，ASCII。上电先 `GET` 看 IMU 
 
 ## 上位机
 
-`tools/BluetoothConsole` 是网页版调参台。双击 `start.cmd`，用桌面版 Chrome 或 Edge 打开终端地址，选 VG6328A 的 SPP 串口即可。
+`tools/BluetoothConsole` 是网页版控制台，顶栏分「调参」和「串口」两个视图。双击 `start.cmd`，用桌面版 Chrome 或 Edge 打开终端地址，选 VG6328A 的 SPP 串口即可。
 
-可以开关平衡和循迹、看状态、画三环曲线、记录 CSV、在赛道图上点选起点。改完 `App/param.c` 或 `App/line_track.c` 后点「下发配置」，会读这两个文件并逐条发 `SET`。只写 RAM，从平衡状态停止时固件自动写 Flash。用法见 `tools/BluetoothConsole/README.md`。
+调参视图能开关平衡和循迹、发车与急停、切光电／地图／混合模式、看状态和三条控制环曲线、记录 CSV、在赛道图上点选起点；改完 `App/param.c` 或 `App/line_track.c` 后点「下发配置」，会读这两个文件并逐条发 `SET`，只写 RAM，从平衡状态停止时固件自动写 Flash。串口视图就是普通串口助手，手动发命令、看收发和字节数。用法见 `tools/BluetoothConsole/README.md`。
 
 `tools/BalanceCarControl.exe` 是旧的 C# 上位机，保留作备用；它的参数表里没有 `L_KDYAW`，用旧版时这一项要单独发 `SET`。
 

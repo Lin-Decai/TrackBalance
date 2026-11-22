@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PID 可视化</title>
+  <title>BalanceCar 控制台</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./lib/style.css">
 </head>
@@ -11,6 +11,7 @@
   <main id="pid-visualizer" class="pid-page"></main>
   <script type="module">
     import { mountPidVisualizer } from "./lib/visualizer.mjs";
+    import { mountTerminal } from "./lib/terminal.mjs";
     import { adapters } from "./adapters/index.mjs";
 
     async function request(path, options) {
@@ -20,7 +21,8 @@
       return body;
     }
 
-    mountPidVisualizer(document.getElementById("pid-visualizer"), adapters, {
+    const root = document.getElementById("pid-visualizer");
+    mountPidVisualizer(root, adapters, {
       readSources: (id, signal) => request("/api/sources/" + encodeURIComponent(id), { signal }),
       saveLogs: (data, signal) => request("/api/logs", {
         signal,
@@ -29,6 +31,27 @@
         body: JSON.stringify(data),
       }),
     });
+
+    /* 顶栏的「调参 / 串口」切换：串口一离开就断开，免得占着 COM 口。 */
+    const terminal = mountTerminal(root.querySelector('[data-ui="terminal"]'));
+    const dashboard = root.querySelector(".dashboard");
+    const indicator = root.querySelector('[data-ui="connection"]');
+    const views = [...root.querySelectorAll("[data-view]")];
+
+    function showView(name) {
+      const serial = name === "serial";
+      dashboard.hidden = serial;
+      indicator.hidden = serial;
+      terminal.show(serial);
+      for (const button of views) {
+        button.setAttribute("aria-pressed", String(button.dataset.view === name));
+      }
+    }
+
+    for (const button of views) {
+      button.addEventListener("click", () => showView(button.dataset.view));
+    }
+    showView("tune");
   </script>
 </body>
 </html>

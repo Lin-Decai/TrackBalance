@@ -6,8 +6,12 @@ import { imageView, xyView } from "./graphics.mjs";
 const dashboard = `
   <header class="topbar">
     <div class="masthead">
-      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><h1>PID 可视化</h1></div>
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><h1>BalanceCar 控制台</h1></div>
       <div class="header-tools">
+        <div class="view-switch" role="group" aria-label="视图">
+          <button type="button" data-view="tune" aria-pressed="true">调参</button>
+          <button type="button" data-view="serial" aria-pressed="false">串口</button>
+        </div>
         <div class="connection-indicator" data-ui="connection" role="status"></div>
         <div class="theme-switch" role="group" aria-label="界面主题">
           <button type="button" data-theme-choice="light" aria-pressed="false">浅色</button>
@@ -53,7 +57,8 @@ const dashboard = `
         <div class="registered-panels" data-ui="footer-panels"></div>
       </section>
     </div>
-  </div>`;
+  </div>
+  <section class="terminal" data-ui="terminal" hidden></section>`;
 
 const transportLabels = { ble: "低功耗蓝牙（BLE）", serial: "蓝牙 SPP / COM 串口" };
 const clock = () => new Date().toLocaleTimeString("zh-CN", { hour12: false });

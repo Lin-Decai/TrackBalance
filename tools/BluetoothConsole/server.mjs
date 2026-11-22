@@ -11,7 +11,7 @@ const defaultPort = 8765;
 let port = Number(configuredPort ?? defaultPort);
 let address = "http://127.0.0.1:" + port;
 const logsDir = process.env.BLUETOOTH_CONSOLE_LOGS ?? join(root, "logs");
-const serverVersion = "4";
+const serverVersion = "5";
 const moduleType = "text/javascript; charset=utf-8";
 const staticFiles = {
   "index.html": "text/html; charset=utf-8",
@@ -21,6 +21,7 @@ const staticFiles = {
   "lib/graphics.mjs": moduleType,
   "lib/transport.mjs": moduleType,
   "lib/telemetry.mjs": moduleType,
+  "lib/terminal.mjs": moduleType,
 };
 const assetPrefix = "/adapters/assets/";
 const assetsDir = join(root, "adapters", "assets");
@@ -156,11 +157,11 @@ server.on("error", async (error) => {
     const active = await fetch(address, { signal: AbortSignal.timeout(1500) }).catch(() => null);
     const version = active?.headers.get("x-bluetooth-console");
     if (version === serverVersion) {
-      console.log("PID 可视化已运行  " + address);
+      console.log("BalanceCar 控制台已运行  " + address);
       if (shouldOpen) openBrowser();
       return;
     }
-    if (["1", "2", "3"].includes(version) && configuredPort === undefined && port === defaultPort) {
+    if (["1", "2", "3", "4"].includes(version) && configuredPort === undefined && port === defaultPort) {
       port++;
       address = "http://127.0.0.1:" + port;
       server.listen(port, "127.0.0.1");
@@ -171,7 +172,7 @@ server.on("error", async (error) => {
   process.exitCode = 1;
 });
 server.on("listening", () => {
-  console.log("PID 可视化已启动  " + address);
+  console.log("BalanceCar 控制台已启动  " + address);
   if (shouldOpen) openBrowser();
 });
 server.listen(port, "127.0.0.1");

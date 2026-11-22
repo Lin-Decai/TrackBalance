@@ -123,19 +123,38 @@
 .pid-visualizer .connection-indicator::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
 .pid-visualizer .connection-indicator[data-online="true"] { color: var(--online-ink); }
 .pid-visualizer .header-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 12px; min-width: 0; }
-.pid-visualizer .theme-switch {
-  display: flex; flex: none; gap: 2px; padding-inline-start: 10px; border-inline-start: 1px solid var(--line);
-}
-.pid-visualizer .theme-switch button {
+.pid-visualizer :is(.view-switch, .theme-switch) { display: flex; flex: none; gap: 2px; }
+.pid-visualizer .view-switch { padding-inline-end: 10px; border-inline-end: 1px solid var(--line); }
+.pid-visualizer .theme-switch { padding-inline-start: 10px; border-inline-start: 1px solid var(--line); }
+.pid-visualizer :is(.view-switch, .theme-switch) button {
   min-height: 30px; padding: 3px 9px; border: 0;
   color: var(--muted); background: transparent; font-size: 12px; white-space: nowrap;
 }
-.pid-visualizer .theme-switch button[aria-pressed="true"] {
+.pid-visualizer :is(.view-switch, .theme-switch) button[aria-pressed="true"] {
   color: var(--ink); background: var(--surface-sunken);
 }
 
 .pid-visualizer .dashboard { padding: 24px 0 48px; display: grid; grid-template-columns: 256px minmax(0, 1fr); align-items: start; gap: 24px; }
 .pid-visualizer :where(.sidebar, .main-column) { display: grid; gap: 16px; min-width: 0; }
+
+/* 串口视图：占满顶栏以下的整屏，日志区自己滚动。 */
+.pid-visualizer .terminal {
+  width: min(1380px, calc(100% - 64px)); margin: 0 auto; padding: 20px 0 28px;
+  height: calc(100vh - 61px); display: grid; gap: 12px;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.pid-visualizer :where(.terminal-bar, .terminal-send) { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.pid-visualizer :where(.terminal-bar, .terminal-send) label { display: inline-flex; align-items: center; gap: 6px; }
+.pid-visualizer .terminal-state[data-open="true"] { color: var(--online-ink); }
+.pid-visualizer .terminal-count { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.pid-visualizer .terminal-log {
+  overflow: auto; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+  color: var(--ink); background: var(--surface); border: 1px solid var(--line);
+  font: 13px/1.6 var(--mono);
+}
+.pid-visualizer .terminal-log .tx { color: var(--plot-blue); }
+.pid-visualizer .terminal-log .error { color: var(--danger); }
+.pid-visualizer .terminal-send input[type="text"] { flex: 1; min-width: 220px; font-family: var(--mono); }
 .pid-visualizer :is(.panel, .curve-module, .data-module) {
   background: var(--surface); border: 1px solid var(--line); box-shadow: var(--card-shadow);
 }
