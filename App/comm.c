@@ -321,6 +321,15 @@ static void comm_set(const char *arg)
         g_params.speed_ki = v;
     } else if (strcmp(key, "S_KD") == 0) {
         g_params.speed_kd = v;
+    } else if (strcmp(key, "S_MAX") == 0) {
+        /* 速度环输出（目标倾角）限幅。±20 度对这台车太大：
+         * 一点速度误差就让车前后甩 15 度以上，实测会失控。
+         * 8~10 度足够加速，也留得住平衡。 */
+        if (v < 1.0f || v > 30.0f) {
+            Comm_SendText("ERR S_MAX 1..30\r\n");
+            return;
+        }
+        g_params.speed_out_max = v;
     } else if (strcmp(key, "S_IMAX") == 0) {
         g_params.speed_integral_max = v;
     } else if (strcmp(key, "TURN") == 0) {
