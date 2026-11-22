@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""把预建图中心线的尖角改成圆角，生成两份产物：
+
+  1. BalanceCar/App/track_path.h                 固件内置路径表（mm，int16）
+  2. tools/BluetoothConsole/adapters/track.mjs   上位机赛道图 + 圆角段标记
+
+用法（在 BalanceCar 目录）：
+    python tools/track/round_corners.py
+    python tools/track/round_corners.py --sigma 150 --spacing 50
+
+为什么需要圆角化：
+    实车最小转弯半径 = 轮距 / 差速限幅比 = 195 / 0.8 = 244mm。
+    track.json 是点选得到的折线，节点间距 200~1400mm、转角 40~90 度，
+    顶点处曲率是无穷大 —— pure-pursuit 在这些点上曲率恒饱和，车必然切内道。
+
+算法：密采样 + 高斯平滑（不是几何切角）
+    早期用"顶点做圆角弧"的做法，在锯齿段（相邻拐角只隔 200~250mm）会切出
+    30mm 半径的小碎弧、还会和相邻弧端点重合产生重复点，实测最大曲率
+    反而到 33 /m。改成先按 20mm 密采样、再用 1/4-1/2-1/4 卷积迭代平滑：
+    直道经平滑不变形，拐角自然变成半径约等于 sigma 的圆弧，也不会出现
+    短于间距的碎段。
+
+圆角段标记：平滑后相对原始折线的偏离超过 8mm 的位置，就是被"改圆"的部分，
+上位机把这些折线用浅灰色叠一层显示。
+"""
+import argparse
+import io
+import json
+import math
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BALANCE = os.path.dirname(os.path.dirname(HERE))
+TRACK_JSON = os.path.join(HERE, "track.json")
+C_HEADER = os.path.join(BALANCE, "App", "track_path.h")
+JS_TRACK = os.path.join(BALANCE, "tools", "BluetoothConsole", "adapters", "track.mjs")
+
+IDS = [("main", "kMain"), ("left", "kLeft"), ("right", "kRight")]
+
+
+def resample_closed(core, step):
+    """闭合折线按固定弧长重新采样；返回不含重复尾点的点列。"""
+    pts = list(core) + [core[0]]
+    total = sum(math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1])
+                for i in range(len(pts) - 1))
+    count = max(8, int(round(total / step)))
+    out = []
+    seg = 0
+    seg_start = 0.0
+    seg_len = math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1])
+    for k in range(count):
+        target = total * k / count
+        while seg + 1 < len(pts) - 1 and seg_start + seg_len < target:
+            seg_start += seg_len
+            seg += 1
+            seg_len = math.hypot(pts[seg + 1][0] - pts[seg][0], pts[seg + 1][1] - pts[seg][1])
+        f = 0.0 if seg_len < 1e-9 else (target - seg_start) / seg_len
+        f = min(1.0, max(0.0, f))
+        out.append((pts[seg][0] + f * (pts[seg + 1][0] - pts[seg][0]),
+                    pts[seg][1] + f * (pts[seg + 1][1] - pts[seg][1])))
+    return out
+
+
+def smooth_closed(pts, iterations):
+    """1/4-1/2-1/4 卷积，闭环。直道不变形，拐角被抹成圆弧。"""
+    n = len(pts)
+    cur = list(pts)
+    for _ in range(iterations):
+        nxt = []
+        for i in range(n):
+            a = cur[(i - 1) % n]
+            b = cur[i]
+            c = cur[(i + 1) % n]
+            nxt.append((0.25 * a[0] + 0.5 * b[0] + 0.25 * c[0],
+                        0.25 * a[1] + 0.5 * b[1] + 0.25 * c[1]))
+        cur = nxt
+    return cur
+
+
+def distance_to_polyline(p, poly):
+    best = 1e18
+    for i in range(len(poly) - 1):
+        ax, ay = poly[i]
+        bx, by = poly[i + 1]
+        ex, ey = bx - ax, by - ay
+        den = ex * ex + ey * ey
+        t = 0.0 if den < 1e-9 else ((p[0] - ax) * ex + (p[1] - ay) * ey) / den
+        t = min(1.0, max(0.0, t))
+        d = math.hypot(p[0] - ax - t * ex, p[1] - ay - t * ey)
+        if d < best:
+            best = d
+    return best
+
+
+def polyline_length(points):
+    return sum(math.hypot(points[i + 1][0] - points[i][0],
+                          points[i + 1][1] - points[i][1])
+               for i in range(len(points) - 1))
+
+
+def build_loop(core, sigma, spacing):
+    dense = resample_closed(core, 20.0)
+    # sigma 与迭代次数的关系：1/4-1/2-1/4 卷积 n 次 ≈ 方差 n/2 个采样格
+    iterations = max(1, int(round(2.0 * (sigma / 20.0) ** 2)))
+    smoothed = smooth_closed(dense, iterations)
+    pts = resample_closed(smoothed, spacing)
+
+    closed_raw = list(core) + [core[0]]
+    rounded = [distance_to_polyline(p, closed_raw) > 8.0 for p in pts]
+
+    arcs = []
+    start = None
+    for i, flag in enumerate(rounded + [False]):
+        if flag and start is None:
+            start = i
+        elif not flag and start is not None:
+            arcs.append((start - 1 if start > 0 else 0, i))
+            start = None
+
+    out = list(pts) + [pts[0]]
+    return out, arcs
+
+
+def emit_c_header(loops):
+    out = ["/* 由 tools/track/round_corners.py 自动生成，不要手改。",
+           " * 源数据 tools/track/track.json，单位 mm。尖角已平滑成圆弧，",
+           " * 原因见脚本头注释：原始折线在顶点处曲率无穷大，本车过不去。 */",
+           "#ifndef TRACK_PATH_H",
+           "#define TRACK_PATH_H",
+           "",
+           "#include <stdint.h>",
+           ""]
+    for lp in loops:
+        pts = lp["points"]
+        out.append("/* loop %s: %d pts (closed), length %.3f m */" %
+                   (lp["label"], len(pts), polyline_length(pts) / 1000.0))
+        out.append("static const int16_t %s[%d][2] = {" % (lp["c_name"], len(pts)))
+        for x, y in pts:
+            out.append("    {%5d,%5d}," % (int(round(x)), int(round(y))))
+        out.append("};")
+        out.append("")
+    out.append("#endif /* TRACK_PATH_H */")
+    return "\n".join(out) + "\n"
+
+
+def emit_js(loops):
+    out = ["/* 赛道中心线，由 tools/track/round_corners.py 从 track.json 生成，单位 m。",
+           " * 尖角已平滑成圆弧；arcs 标记被改动过的弧段范围（可视化里画成浅灰），",
+           " * 闭环首尾重合。 */",
+           "export const loops = ["]
+    for lp in loops:
+        pts = ", ".join("[%.4f, %.4f]" % (x / 1000.0, y / 1000.0) for x, y in lp["points"])
+        arcs = ", ".join("[%d, %d]" % (s, e) for s, e in lp["arcs"])
+        out.append("  {")
+        out.append('    id: "%s", label: "%s",' % (lp["id"], lp["label"]))
+        out.append("    points: [%s]," % pts)
+        out.append("    arcs: [%s]," % arcs)
+        out.append("  },")
+    out.append("];")
+    return "\n".join(out) + "\n"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--sigma", type=float, default=150.0, help="平滑半径 mm（≈圆角半径）")
+    ap.add_argument("--spacing", type=float, default=50.0, help="输出点间距 mm")
+    args = ap.parse_args()
+
+    with io.open(TRACK_JSON, encoding="utf-8") as f:
+        data = json.load(f)
+    nodes = data["nodes"]
+
+    loops = []
+    for index, lp in enumerate(data["loops"]):
+        core = [(nodes[n][0] * 1000.0, nodes[n][1] * 1000.0) for n in lp["nodes"]]
+        if math.hypot(core[0][0] - core[-1][0], core[0][1] - core[-1][1]) < 1e-6:
+            core = core[:-1]
+        pts, arcs = build_loop(core, args.sigma, args.spacing)
+        ident, c_name = IDS[index] if index < len(IDS) else ("loop%d" % index, "kLoop%d" % index)
+        loops.append({"id": ident, "label": lp["name"], "c_name": c_name,
+                      "points": pts, "arcs": arcs,
+                      "raw_len": polyline_length(core + [core[0]])})
+
+    with io.open(C_HEADER, "w", encoding="utf-8", newline="\n") as f:
+        f.write(emit_c_header(loops))
+    with io.open(JS_TRACK, "w", encoding="utf-8", newline="\n") as f:
+        f.write(emit_js(loops))
+
+    for lp in loops:
+        new_len = polyline_length(lp["points"])
+        kmax = 0.0
+        p = lp["points"]
+        for i in range(1, len(p) - 1):
+            a, b, c = p[i - 1], p[i], p[i + 1]
+            d1 = math.atan2(b[1] - a[1], b[0] - a[0])
+            d2 = math.atan2(c[1] - b[1], c[0] - b[0])
+            da = abs(((d2 - d1 + math.pi) % (2 * math.pi)) - math.pi)
+            step = (math.hypot(b[0] - a[0], b[1] - a[1]) + math.hypot(c[0] - b[0], c[1] - b[1])) / 2
+            if step > 5.0:
+                kmax = max(kmax, da / step)
+        print("%-8s %3d 点，圆角段 %2d 处，长度 %.3f -> %.3f m，最大曲率 %.2f /m（半径 %.0f mm）" %
+              (lp["label"], len(lp["points"]), len(lp["arcs"]),
+               lp["raw_len"] / 1000.0, new_len / 1000.0, kmax * 1000, 1000.0 / kmax if kmax else 0))
+    print("已写入：\n  " + C_HEADER + "\n  " + JS_TRACK)
+
+
+if __name__ == "__main__":
+    main()

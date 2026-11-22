@@ -91,70 +91,7 @@ static float cos_deg(float d)
  * 而本车物理最小半径就是 轮距/0.8 ≈ 244mm，算得再大也做不到，所以直接截断。 */
 #define MAP_KAPPA_MAX (1.0f / 250.0f)
 
-/* loop Main: 37 pts (closed), length 14.803 m */
-static const int16_t kMain[37][2] = {
-    { 1414, 2134},   /* J1 */
-    { 1175, 2408},   /* M01 */
-    {  108, 1483},   /* M02 */
-    {   64, 1062},   /* M03 */
-    {  212,  901},   /* M04 */
-    {   36,  732},   /* M05 */
-    {  198,  554},   /* M06 */
-    {   17,  393},   /* M07 */
-    {    0,   94},   /* M08 */
-    {  612,   62},   /* M09 */
-    {  867,  331},   /* M10 */
-    {  697,  514},   /* M11 */
-    {  884,  683},   /* M12 */
-    {  718,  861},   /* M13 */
-    {  737, 1206},   /* M14 */
-    { 1309, 1196},   /* M15 */
-    { 1288,  850},   /* M16 */
-    { 1718,  836},   /* M17 */
-    { 1702,  443},   /* M18 */
-    { 1261,  463},   /* M19 */
-    { 1243,  163},   /* M20 */
-    { 1436,    0},   /* M21 */
-    { 1632,  153},   /* M22 */
-    { 1846,   13},   /* M23 */
-    { 2035,  144},   /* M24 */
-    { 2246,   17},   /* M25 */
-    { 2914,   13},   /* M26 */
-    { 2923,  543},   /* M27 */
-    { 2331,  556},   /* M28 */
-    { 2181,  693},   /* M29 */
-    { 2180, 1042},   /* M30 */
-    { 2566, 1510},   /* J2 */
-    { 2968, 1969},   /* M32 */
-    { 2946, 2297},   /* M33 */
-    { 2814, 2421},   /* M34 */
-    { 1719, 2400},   /* M35 */
-    { 1414, 2134},   /* J1 (closed) */
-};
-
-/* loop Left: 7 pts (closed), length 1.924 m */
-/* loop Left: 已反转成逆时针，与上位机 tools/BluetoothConsole/adapters/track.mjs
- * 一致（上位机把负面积的环统一 reverse 后显示/点选）。 */
-static const int16_t kLeft[7][2] = {
-    { 1134, 1902},
-    { 1109, 1612},
-    { 1371, 1439},
-    { 1640, 1586},
-    { 1668, 1857},
-    { 1414, 2134},
-    { 1134, 1902},
-};
-
-/* loop Right: 7 pts (closed), length 1.989 m */
-static const int16_t kRight[7][2] = {
-    { 2566, 1510},   /* J2 */
-    { 2585, 1828},   /* R01 */
-    { 2356, 2071},   /* R02 */
-    { 2053, 1948},   /* R03 */
-    { 1986, 1627},   /* R04 */
-    { 2236, 1404},   /* R05 */
-    { 2566, 1510},   /* J2 (closed) */
-};
+#include "track_path.h"   /* 圆角化后的三条环线，由 tools/track/round_corners.py 生成 */
 
 typedef struct {
     const char *name;
@@ -187,7 +124,9 @@ static float s_x;
 static float s_y;
 static float s_hd;
 static float s_odo;
-static float s_cnt;      /* 原始计数累计，标定用 */
+static float s_cnt;      /* 原始计数累计（两轮平均），标定用 */
+static float s_cnt_l;    /* 左轮计数累计（台架排查单侧编码器用） */
+static float s_cnt_r;    /* 右轮计数累计 */
 
 static float clampf(float v, float lo, float hi)
 {
@@ -432,11 +371,23 @@ void Map_ResetOdometer(void)
 {
     s_odo = 0.0f;
     s_cnt = 0.0f;
+    s_cnt_l = 0.0f;
+    s_cnt_r = 0.0f;
 }
 
 float Map_GetOdoCounts(void)
 {
     return s_cnt;
+}
+
+float Map_GetOdoCountsL(void)
+{
+    return s_cnt_l;
+}
+
+float Map_GetOdoCountsR(void)
+{
+    return s_cnt_r;
 }
 
 float Map_GetOdoMm(void)
@@ -464,6 +415,8 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
 
         s_odo += ds_mm;
         s_cnt += ds_counts;
+        s_cnt_l += (float)enc->speed_l;
+        s_cnt_r += (float)enc->speed_r;
         s_hd += yaw_dps * ((float)dt * 0.001f);
         s_x += ds_mm * cos_deg(s_hd);
         s_y += ds_mm * sin_deg(s_hd);

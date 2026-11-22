@@ -159,6 +159,9 @@ export function xyView(document, id, spec, request, canRun) {
       node.append(caption);
     }
     if (spec.color) node.style.setProperty("--xy-color", spec.color);
+    if (spec.muted) node.classList.add("xy-muted");
+    /* static 的线只用来显示（例如圆角化部分的虚线底纹），不参与点选 */
+    if (spec.static) node.style.pointerEvents = "none";
     layer.append(node);
     const action = typeof spec.run === "function" ? { label: name, run: spec.run, enabledWhen: spec.enabledWhen } : null;
     const item = { id: spec.id ?? kind + "-" + (index + 1), name, kind, spec, node, mark, hit, caption, action };

@@ -441,7 +441,16 @@ export const balance = {
           style: { height: 520 },
           x: { label: "X（m）", min: -0.2, max: 3.2 },
           y: { label: "Y（m）", min: -0.2, max: 2.7 },
-          lines: loops.map((loop) => ({ ...loop, run: setPose })),
+          /* 主线可点选（run: setPose）；圆角弧段再叠一条浅灰、不可点的线，
+           * 让人一眼看出哪些地方是把尖角改圆的。 */
+          lines: [
+            ...loops.map((loop) => ({ ...loop, run: setPose })),
+            ...loops.flatMap((loop) => loop.arcs.map(([start, end]) => ({
+              id: loop.id + "-arc-" + start,
+              points: loop.points.slice(start, end + 1),
+              muted: true, static: true,
+            }))),
+          ],
           points: [
             { id: "J1", label: "J1", x: 1.414, y: 2.134, radius: 5 },
             { id: "J2", label: "J2", x: 2.566, y: 1.510, radius: 5 },

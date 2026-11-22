@@ -82,5 +82,8 @@ void     Map_ResetOdometer(void);
 float    Map_GetOdoMm(void);
 /* 自清零以来的**原始编码器计数**（左右平均累加），不做任何换算 */
 float    Map_GetOdoCounts(void);
+/* 左右轮各自的累计计数：台架排查"单侧编码器不计数"时用 */
+float    Map_GetOdoCountsL(void);
+float    Map_GetOdoCountsR(void);
 
 #endif /* MAP_TRACK_H */
