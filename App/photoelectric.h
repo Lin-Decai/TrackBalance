@@ -29,14 +29,10 @@
 #define PHOTO_SAMPLE_MS    2U
 
 typedef struct {
-    uint8_t  raw;        /* GPIO 原始值，bit0..4 = PB11..PB15，1=地面反射，未翻转 */
     uint8_t  mask;       /* 物理左到右 bit0..4，1=黑线；翻转安装时不等于 ~raw */
     uint8_t  active;     /* 压线路数：0 = 丢线 */
     int16_t  pos;        /* 连续位置：-100(最左) .. +100(最右)，0 = 居中 */
     uint8_t  lost;       /* 1 = 当前没有任何一路压线 */
-    uint8_t  left_edge;  /* S1 压线 */
-    uint8_t  right_edge; /* S5 压线 */
-    uint32_t stamp_ms;   /* 最近一次有效采样时刻 */
     uint32_t samples;    /* 累计采样次数，用于诊断采样是否在跑 */
 } PhotoState;
 

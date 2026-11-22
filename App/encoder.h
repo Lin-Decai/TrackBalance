@@ -9,8 +9,6 @@
  * 计数单位：编码器 7 ppr、TI12 四倍频 -> 电机轴一圈 28 计数；
  * 输出轴一圈 = 28 × 减速比（减速比待实测）。 */
 typedef struct {
-    int32_t count_l;    /* 累计计数 */
-    int32_t count_r;
     int16_t speed_l;    /* 本周期速度（counts/周期，前进为正） */
     int16_t speed_r;
 } EncoderState;

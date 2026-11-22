@@ -1,9 +1,10 @@
 #include "led.h"
 #include "main.h"
 
-/* 老师板 LED1 接 PC13，经 180Ω 到 3V3，MCU 拉低点亮（低电平有效）。 */
-#define LED_PORT      GPIOC
-#define LED_PIN       GPIO_PIN_13
+/* 老师板 LED1 接 PC13，经 180Ω 到 3V3，MCU 拉低点亮（低电平有效）。
+ * 引脚定义统一用 main.h 的 LED_STATUS_*，避免和 CubeMX 配置各写一份。 */
+#define LED_PORT      LED_STATUS_GPIO_Port
+#define LED_PIN       LED_STATUS_Pin
 #define LED_ACTIVE_LOW 1
 
 /* 软件 PWM：72MHz / 7200 = 10kHz 计数，再 /100 = 100Hz PWM 周期。

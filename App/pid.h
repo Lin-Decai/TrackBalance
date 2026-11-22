@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* 位置式 PID，结构与江协科技平衡车「06-平衡车程序优化」保持一致：
- *   Error1 = Error0;  Error0 = Target - Actual;
+ *   Error0 = Target - Actual;
  *   积分累加（带限幅）
  *   Out = Kp*Error0 + Ki*ErrorInt - Kd*(Actual - Actual1)   ← 微分取自测量值
  *   叠加 OutOffset（OutSoftZone=0 时固定补偿，>0 时在零点附近渐入）
@@ -27,7 +27,6 @@ typedef struct {
     float Kd;
 
     float Error0;
-    float Error1;
     float ErrorInt;
 
     float ErrorIntMax;

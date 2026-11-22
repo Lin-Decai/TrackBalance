@@ -88,18 +88,3 @@ void Motor_Stop(void)
     __HAL_TIM_SET_COMPARE(&s_htim1, TIM_CHANNEL_3, 0U);
     __HAL_TIM_SET_COMPARE(&s_htim1, TIM_CHANNEL_4, 0U);
 }
-
-uint8_t Motor_IsActive(void)
-{
-    uint8_t cen = ((TIM1->CR1 & TIM_CR1_CEN) != 0U) ? 1U : 0U;
-    uint8_t moe = ((TIM1->BDTR & TIM_BDTR_MOE) != 0U) ? 1U : 0U;
-    return (uint8_t)(cen & moe);
-}
-
-void Motor_GetCompare(uint32_t *ch1, uint32_t *ch2, uint32_t *ch3, uint32_t *ch4)
-{
-    if (ch1 != 0) { *ch1 = __HAL_TIM_GET_COMPARE(&s_htim1, TIM_CHANNEL_1); }
-    if (ch2 != 0) { *ch2 = __HAL_TIM_GET_COMPARE(&s_htim1, TIM_CHANNEL_2); }
-    if (ch3 != 0) { *ch3 = __HAL_TIM_GET_COMPARE(&s_htim1, TIM_CHANNEL_3); }
-    if (ch4 != 0) { *ch4 = __HAL_TIM_GET_COMPARE(&s_htim1, TIM_CHANNEL_4); }
-}

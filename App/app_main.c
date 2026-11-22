@@ -48,7 +48,6 @@ void App_Init(void)
 
     s_last_control = HAL_GetTick();
     s_imu_ok_tick = s_last_control;
-    s_dt_s = (float)g_params.control_period_ms / 1000.0f;
     s_speed_div = 0U;
     s_speed_acc_l = 0.0f;
     s_speed_acc_r = 0.0f;
@@ -117,8 +116,8 @@ void App_Poll(void)
         }
 #endif
 
-        /* 陀螺 Z 轴角速度（°/s）送给循迹层做阻尼。 */
-        Line_SetYawRate(Imu_GyrToDps(Imu_Get()->gz));
+        /* 陀螺 Z 轴角速度（°/s）送给循迹层做阻尼。IMU 失效时送 0，避免继续积分旧角速度。 */
+        Line_SetYawRate(att->valid != 0U ? Imu_GyrToDps(Imu_Get()->gz) : 0.0f);
 
         /* 五路光电 -> 循迹状态机 -> 差速/速度目标。 */
         Line_Step(ph, now);
@@ -172,21 +171,21 @@ void App_Poll(void)
             /* IMU 掉线、倾角超限、堵转：立即退出平衡并停机。 */
             if ((uint32_t)(now - s_imu_ok_tick) > APP_IMU_STALL_MS) {
                 Balance_DisableWithReason(BAL_WHY_IMU);
-                Line_SetEnabled(0U);   /* 任何保护性停机都退出循迹，必须手动重新 LINE ON */
+                Line_Disable();   /* 任何保护性停机都退出循迹，必须手动重新 LINE ON */
                 Motor_Stop();
             }
 #if APP_FALL_PROTECT
             else if (att->pitch_deg > g_params.fall_angle_deg ||
                      att->pitch_deg < -g_params.fall_angle_deg) {
                 Balance_DisableWithReason(BAL_WHY_FALL);
-                Line_SetEnabled(0U);
+                Line_Disable();
                 Motor_Stop();
             }
 #endif
 #if APP_STALL_PROTECT
             else if (s_stall_ms >= MOTOR_STALL_MS) {
                 Balance_DisableWithReason(BAL_WHY_STALL);
-                Line_SetEnabled(0U);
+                Line_Disable();
                 Motor_Stop();
                 s_stall_ms = 0U;
             }

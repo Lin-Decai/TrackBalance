@@ -24,10 +24,4 @@ void Settings_Poll(void);
 /* 立即把当前参数写入 Flash。1 = 成功。约阻塞 30~50ms，禁止在平衡中调用。 */
 uint8_t Settings_Save(void);
 
-/* 擦除记录，下次上电回到固件默认值。1 = 成功。 */
-uint8_t Settings_Erase(void);
-
-/* 1 = Flash 里有有效记录。 */
-uint8_t Settings_HasSaved(void);
-
 #endif /* SETTINGS_H */

@@ -78,8 +78,6 @@ void Balance_Init(void)
 
     balance_sync_params();
 
-    s_out.angle_out = 0.0f;
-    s_out.angle_raw = 0.0f;
     s_out.speed_out = 0.0f;
     s_out.turn_out = 0.0f;
     s_out.left = 0;
@@ -102,8 +100,6 @@ void Balance_Enable(void)
     s_speed_test_active = 0U;
     s_turn_test_active = 0U;
     /* 重新使能时把上一轮的输出清干净，避免 PID 曲线出现上一次运行的残值。 */
-    s_out.angle_out = 0.0f;
-    s_out.angle_raw = 0.0f;
     s_out.speed_out = 0.0f;
     s_out.turn_out = 0.0f;
     s_out.left = 0;
@@ -159,10 +155,10 @@ void Balance_SetLineMode(uint8_t on)
 }
 
 /* 循迹差速现在是「左右轮目标速差」，单位 counts/10ms，不是占空比。
- * 限制在 ±20：本车正常车速约 8 counts/10ms，±20 已经足以原地转向。 */
+ * 限幅已经在 line_track 做过，这里不再重复钳位。 */
 void Balance_SetLineSteer(float speed_diff)
 {
-    s_line_steer = clampf(speed_diff, -20.0f, 20.0f);
+    s_line_steer = speed_diff;
 }
 
 void Balance_SetLineSpeed(float speed)
@@ -181,8 +177,6 @@ void Balance_AngleStep(float pitch_deg)
      * 注意 GET 在 EN=0 时 OUT 会显示 0，这是对齐后的预期行为
      * （要看作动时的预期输出，先 ENABLE 再 GET）。 */
     if (s_enabled == 0U) {
-        s_out.angle_out = 0.0f;
-        s_out.angle_raw = 0.0f;
         s_out.left = 0;
         s_out.right = 0;
         return;
@@ -213,8 +207,6 @@ void Balance_AngleStep(float pitch_deg)
      * 表现为车头猛烈偏转。交给速度差闭环后，掉速的一侧会被自动补偿。 */
     float dif = s_out.turn_out;
 
-    s_out.angle_out = ave;
-    s_out.angle_raw = s_angle_pid.OutRaw;
     s_out.left = (int16_t)clampf(ave - dif * 0.5f,
                                  -g_params.motor_duty_max, g_params.motor_duty_max);
     s_out.right = (int16_t)clampf(ave + dif * 0.5f,
@@ -265,7 +257,7 @@ void Balance_SpeedStep(float speed_l, float speed_r)
     }
 
     /* 循迹模式下，TurnPID 的目标是「左右轮目标速差」（counts/10ms）；
-     * 非循迹模式仍用光电偏差作为目标（直行保持）。 */
+     * 非循迹模式目标为 0，保持直行。 */
     s_turn_pid.Target = (s_line_mode != 0U) ? s_line_steer : bias;
     /* 循迹时目标速差回到 0（车已回正）就清掉转向积分。
      * 否则积分会记住刚才"一直差一点"的累积量，车回正后仍然保留差速输出，

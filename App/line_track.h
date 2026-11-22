@@ -14,9 +14,7 @@
  *   掘金《让小车沿线转得顺：循迹位置环 PID》
  *     循迹环只输出「左右轮目标速度」，由内层速度环去追
  *
- * 本模块只保留直道/弯道/丢线三种情况，删除了十字、锯齿、环岛的
- * 状态机（三份参考都没有，且实测在直道上反复误触发）、陀螺 yaw 阻尼
- * 和 trim 前馈。
+ * 本模块处理直道、弯道、丢线搜索和环岛入口。
  *
  * 约定（与 photoelectric.h / balance.h 一致）：
  *   pos   : -100 最左 .. +100 最右，0 = 居中
@@ -40,8 +38,8 @@ typedef enum {
 typedef struct {
     /* ---- 循迹 PD ---- */
     float    kp;            /* 位置 -> 目标速差 */
-    float    kd;            /* 偏差变化量 -> 目标速差（按循环差分，不除 dt） */
-    float    kd_yaw;        /* 陀螺 Z 轴角速度 -> 目标速差（duty per deg/s） */
+    float    kd;            /* 偏差变化量 -> 目标速差（按循环差分，按 dt 归一） */
+    float    kd_yaw;        /* 陀螺 Z 轴角速度 -> 目标速差 */
     float    pos_alpha;     /* 位置一阶低通 0~1，越大越跟手 */
     float    d_alpha;       /* 微分一阶低通 0~1 */
     int16_t  pos_dead;      /* 中心死区：|pos| 小于它时不纠偏 */
@@ -75,7 +73,6 @@ typedef struct {
     int16_t       pos;        /* 滤波后位置 */
     float         steer;      /* 目标速差输出（已限幅、已斜坡） */
     float         speed;      /* 目标速度输出 */
-    uint8_t       lost;
 
     /* ---- 诊断用（给蓝牙 STATUS 输出，便于 PC 端拆解 steer 的来历）---- */
     float         err;        /* 死区处理后的偏差 */
@@ -84,7 +81,7 @@ typedef struct {
     float         y_term;     /* kd_yaw * 偏航角速度 */
     float         h_term;     /* K_HEAD * 车头朝向积分（度） */
     float         head_deg;   /* 车头朝向积分本身（度），供遥测核对 */
-    uint16_t      recover_ms; /* 「朝向优先」窗口剩余时间，>0 时 P 项被压低 */
+    uint16_t      recover_ms; /* 「朝向优先」窗口剩余时间 */
     uint16_t      off_ms;     /* 连续处于 |pos|>=75 的时间，>400 启用过弯加码 */
     uint8_t       ring;       /* 0=正常 1=进场强转 2=冷却 3=环内模式 */
     uint8_t       ring_k;     /* 环内已走过的段数 0..6 */
@@ -94,10 +91,9 @@ typedef struct {
 } LineStatus;
 
 void Line_Init(void);
-void Line_Reset(void);
 
-/* 立即开关（保护停机用）：不做斜坡。 */
-void Line_SetEnabled(uint8_t enable);
+/* 立即关闭（保护停机用）：不做斜坡。 */
+void Line_Disable(void);
 uint8_t Line_IsEnabled(void);
 
 /* 蓝牙 START / STOP：带速度斜坡，STOP 结束后自动 enabled=0，
@@ -107,7 +103,6 @@ void Line_Stop(uint32_t now_ms);
 uint8_t Line_IsRunning(void);
 TrackRunState Line_GetRunState(void);
 
-/* 固定 10ms 控制拍调用。 */
 /* 每个控制周期把 IMU 偏航角速度（°/s）送进来。 */
 void Line_SetYawRate(float dps);
 
