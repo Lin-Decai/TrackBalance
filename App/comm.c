@@ -385,6 +385,13 @@ static void comm_set(const char *arg)
         }
         g_params.ring_hold = (uint32_t)v;
     } else if (strcmp(key, "R_COOL") == 0) {
+        /* 现在单位是毫秒：出环后多久才允许再次识别环岛 */
+        if (v < 0.0f || v > 120000.0f) {
+            Comm_SendText("ERR R_COOL 0..120000 ms\r\n");
+            return;
+        }
+        g_params.ring_cool_ms = (uint32_t)v;
+    } else if (strcmp(key, "R_COOL_OLD") == 0) {
         if (v < 0.0f || v > 5000.0f) {
             Comm_SendText("ERR R_COOL 0..5000\r\n");
             return;
@@ -541,7 +548,7 @@ static void comm_command(const char *text)
                        (double)g_params.ring_pos_k, (double)g_params.ring_turn_deg,
                        (double)g_params.ring_pos_trig,
                        (double)g_params.ring_speed_k,
-                       (unsigned)g_params.ring_hold, (unsigned)g_params.ring_cool,
+                       (unsigned)g_params.ring_hold, (unsigned)g_params.ring_cool_ms,
                        (unsigned)g_params.ring_timeout_ms);
         Comm_SendText(msg);
     } else if (strcmp(text, "PID") == 0) {

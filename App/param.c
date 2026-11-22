@@ -73,6 +73,8 @@ void Param_Init(void)
     /* R=300mm 时一圈约 1.88m，速度 6 计数/10ms(176mm/s) 需要约 10.7s，
      * 留一倍余量防止死区导致跑不完 */
     g_params.ring_timeout_ms = 20000U;
+    /* 出环后 30 秒内不再识别环岛：否则跑完一圈回到同一个 Y 口会立刻再进 */
+    g_params.ring_cool_ms = 30000U;
 
     /* ---- 预建图循迹（map_track）---- */
     g_params.map_cpm = 3.410f;

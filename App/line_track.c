@@ -54,7 +54,9 @@ static uint32_t s_sharp_ms;
 
 /* 环岛：进场已走的里程 / 冷却里程 / 分支方向（-1 左，+1 右）。 */
 static uint16_t s_ring_dist;
-static uint16_t s_ring_cool;
+static uint16_t s_ring_cool;      /* 旧：按里程计数的冷却（保留兼容，未使用） */
+static uint32_t s_ring_exit_ms;   /* 最近一次退出环岛的时刻 */
+static uint8_t  s_ring_exit_ok;   /* 1 = s_ring_exit_ms 有效 */
 static int8_t   s_ring_side;
 
 /* 环岛内模式：独立的航向积分（要累积到 360°，不能用 ±180 限幅的 s_head）。 */
@@ -635,7 +637,11 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
             side = 0;
         }
 
+        /* 出环后要冷却一段时间再允许重新识别：否则车刚跑完一圈回到同一个
+         * Y 口会立刻又进去。实车实测需要 30 秒量级。 */
         if (s_ring_mode == 0U && s_ring_cool == 0U &&
+            ((s_ring_exit_ok == 0U) ||
+             ((uint32_t)(now_ms - s_ring_exit_ms) >= g_params.ring_cool_ms)) &&
             s_st.state == TRACK_ST_NORMAL && two_group != 0U && side != 0) {
             s_ring_side = side;
             s_ring_mode = 1U;   /* 直接进入"纯陀螺跑圆"，不再单独做进场强转 */
@@ -665,7 +671,9 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         dif = g_params.ring_speed *
               (g_params.map_track_mm / ((g_params.ring_radius_mm > 50.0f)
                                          ? g_params.ring_radius_mm : 50.0f));
-        steer = (s_ring_side < 0) ? dif : -dif;   /* 线在左就左转 */
+        /* 方向：实车实测 side 的映射与"线在哪边"相反（传感器位序），
+         * 左环岛被跑成了右环岛，因此这里取反。 */
+        steer = (s_ring_side < 0) ? -dif : dif;
         speed = g_params.ring_speed;
 
         /* 跑满 360°（或超时）就退出，交回普通循迹重新找线 */
@@ -674,7 +682,9 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
             if ((mag >= 360.0f) ||
                 ((uint32_t)(now_ms - s_ring_ms) >= g_params.ring_timeout_ms)) {
                 s_ring_mode = 0U;
-                s_ring_cool = (uint16_t)g_params.ring_cool;
+                s_ring_cool = 0U;
+                s_ring_exit_ms = now_ms;
+                s_ring_exit_ok = 1U;
                 s_head = 0.0f;
                 s_lost_ms = 0U;
                 set_state(TRACK_ST_NORMAL, now_ms);
