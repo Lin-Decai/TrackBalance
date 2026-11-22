@@ -58,7 +58,7 @@ void Param_Init(void)
      * （标准差 0.78%，3 米赛道累积误差约 ±23mm）。中位数法得 3.411，一致。 */
     /* 环岛：六边形边长 273~376mm（取自预建图），按 3.41 counts/mm 取 1100 */
     /* 环内纯陀螺开环。半径由 速差 = v·W/R 随速度自动缩放，改速度不改轨迹。 */
-    g_params.ring_speed = 7.0f;
+    g_params.ring_speed = 6.0f;
     g_params.ring_hd_k = 0.35f;
     g_params.ring_pos_k = 0.05f;
     g_params.ring_turn_deg = 60.0f;
@@ -66,10 +66,12 @@ void Param_Init(void)
     g_params.ring_pos_trig = 40.0f;
     g_params.ring_speed_k = 0.60f;
     g_params.ring_turn_out = 40.0f;   /* 当前未使用，保留键位 */
-    /* 环内跑圆半径 mm。实测取 400（用户按实际轨迹选定）：
-     * 预建图上的六边形内切圆约 277mm、外接圆 320mm，
-     * 但转向存在打滑，给同样的速差跑出来会偏内，所以取值比几何值大。 */
-    g_params.ring_radius_mm = 400.0f;
+    /* 环内跑圆半径【设定值】mm。这是控制量，不是几何尺寸：
+     *   速差 = 速度 × 轮距 / R  ->  R 越小，转向越急、实际圆越小。
+     * 实车转向打滑明显（实测 GZ 约 20°/s，理论 41°/s，实际半径约为设定值的 2 倍），
+     * 要跑出约 300mm 的实际圆，设定值取 150~200。
+     * 2026-11-22 曾误设 400（以为越大越紧），结果车跑到环岛外面。 */
+    g_params.ring_radius_mm = 180.0f;
     g_params.ring_hold = 400U;
     g_params.ring_cool = 800U;
     /* R=300mm 时一圈约 1.88m，速度 6 计数/10ms(176mm/s) 需要约 10.7s，
