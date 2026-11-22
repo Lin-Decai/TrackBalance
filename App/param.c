@@ -66,9 +66,10 @@ void Param_Init(void)
     g_params.ring_pos_trig = 40.0f;
     g_params.ring_speed_k = 0.60f;
     g_params.ring_turn_out = 40.0f;   /* 当前未使用，保留键位 */
-    /* 六边形：边长约 320mm，内切圆半径 277mm、外接圆 320mm。
-     * 取 300mm 让车大致沿着环岛走。 */
-    g_params.ring_radius_mm = 300.0f;
+    /* 环内跑圆半径 mm。实测取 400（用户按实际轨迹选定）：
+     * 预建图上的六边形内切圆约 277mm、外接圆 320mm，
+     * 但转向存在打滑，给同样的速差跑出来会偏内，所以取值比几何值大。 */
+    g_params.ring_radius_mm = 400.0f;
     g_params.ring_hold = 400U;
     g_params.ring_cool = 800U;
     /* R=300mm 时一圈约 1.88m，速度 6 计数/10ms(176mm/s) 需要约 10.7s，
