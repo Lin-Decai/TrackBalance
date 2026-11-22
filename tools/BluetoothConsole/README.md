@@ -76,7 +76,7 @@ export const motor = {
 
 图表用 `value`（数值卡）、`bar`（条形图，可设 `min`、`max`）或 `table`（`rows` 中每行填 `label`、`source`、可选 `unit`）。`status` 显示设备状态，`console` 显示原始报文，可用 `open: true` 默认展开。`note` 是静态说明，写 `text`，用来在控件旁边解释"这一步会发生什么"。
 
-`stack` 用 `type: "stack"`、`modules` 和可选 `columns`（默认 1）把若干模块竖着叠成一栏，栏内 `columns: 3` 可让三个读数并排。外层面板按需要设 `columns`，再用模块的 `span` 跨栏；例如 `columns: 3` 时方向按钮占 1 栏、读数行占 2 栏、左栏 stack 占 1 栏、地图占 2 栏，地图（`span: 2, wide: false`）就能尽量放大。窄屏时 stack 自动收成一列。
+`stack` 用 `type: "stack"`、`modules` 和可选 `columns`（默认 1）把若干模块竖着叠成一栏，栏内 `columns: 3` 可让三个读数并排。加 `card: true` 会把整栏合成一张面板，子项之间用分隔线隔开；`label` 给这张卡加标题；`fill: true` 让它和同排的地图等高，内部各行均匀铺开。外层面板按需要设 `columns`，再用模块的 `span` 跨栏；例如 `columns: 3` 时左栏卡占 1 栏、地图占 2 栏，地图（`span: 2, wide: false`）就能尽量放大。窄屏时 stack 自动收成一列。
 
 使用 `bind` 指定控件的共享状态键，省略时采用控件 ID。返回设备确认的数字、布尔值或 `{ value, message }`，控件会回显实际值。也可以用 `api.publish` 发布确认值，或通过 `status`、`onFrame` 的 `values` 更新。等待设备确认时，控件保留最近一次确认值并显示「待确认」。控件可用 `enabledWhen(values)` 声明启用条件。
 

@@ -335,6 +335,13 @@ static void comm_set(const char *arg)
             return;
         }
         g_params.map_cpm = v;
+    } else if (strcmp(key, "M_OSCALE") == 0) {
+        /* 打滑修正系数：实测"车跑一半、地图已到底"时把它调到 0.5 附近 */
+        if (v < 0.3f || v > 2.0f) {
+            Comm_SendText("ERR M_OSCALE 0.3..2.0\r\n");
+            return;
+        }
+        g_params.map_oscale = v;
     } else if (strcmp(key, "M_TRACK") == 0) {
         if (v < 30.0f || v > 400.0f) {
             Comm_SendText("ERR M_TRACK 30..400\r\n");

@@ -52,6 +52,9 @@ typedef struct {
 
     /* ---- 预建图循迹（map_track）---- */
     float map_cpm;               /* counts/mm：里程当量，必须先标定 */
+    /* 里程缩放系数（打滑修正）：实际距离 / 推算距离，1.0 = 不修正。
+     * 平衡车在死区附近持续做姿态修正，轮子空转多，推算里程会偏大。 */
+    float map_oscale;
     float map_track_mm;          /* 轮距 mm，用于把角速度换成左右轮速差 */
     float map_ld_mm;             /* Pure Pursuit 前视距离 mm */
     float map_kff;               /* 地图前馈权重 0~1 */

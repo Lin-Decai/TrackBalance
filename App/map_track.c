@@ -419,7 +419,10 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
         float cpm = map_cpm();
         /* speed_l/r 是本拍（10ms）的计数，左右平均就是本拍走过的计数 */
         float ds_counts = ((float)enc->speed_l + (float)enc->speed_r) * 0.5f;
-        float ds_mm = ds_counts / cpm;
+        /* 打滑修正：编码器数的是轮子转了多少，不是走了多远。
+         * 平衡车在死区附近持续做姿态修正时轮子会空转，推算里程明显偏大
+         * （实测"车跑一半、地图已经到底"），用 M_OSCALE 折算。 */
+        float ds_mm = (ds_counts / cpm) * g_params.map_oscale;
 
         s_odo += ds_mm;
         s_cnt += ds_counts;
