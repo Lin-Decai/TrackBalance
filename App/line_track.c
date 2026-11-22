@@ -856,8 +856,13 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
                    : ((s_pos_before_lost > 10)
                       ? 1
                       : ((s_pos_before_lost < -10) ? -1 : 1));
-        /* 掉头判据：以"上次掉头时的朝向"为基准，相对转角够一个阈值就翻一次方向。
-         * 这样掉头之后如果还是找不到线，又转了同样角度会**再掉头**，不会卡死。 */
+        /* 掉头判据：以"进 LOST 那一刻的朝向"为基准，转够一个阈值就翻一次方向。
+         *
+         * 2026-11-22 这里曾经是"可反复翻"（翻够角度再翻回来），
+         * 那是为了配合旧的环岛逻辑（环内靠光电找线）。环岛已改成
+         * 纯陀螺跑圆、不再依赖找线，反复翻只会让车在找不到线时来回打转，
+         * 所以改回【只翻一次】：翻过去之后就朝那个方向一直扫，
+         * 直到找到线或 search_timeout_ms 超时停车。 */
         {
             float delta = s_head - s_flip_head;
             float flip = (s_corner_sharp != 0U) ? LINE_SEARCH_FLIP_DEG_SHARP
@@ -866,8 +871,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
                 delta = -delta;
             }
             if (delta >= flip) {
-                s_search_flip = (s_search_flip == 0U) ? 1U : 0U;
-                s_flip_head = s_head;
+                s_search_flip = 1U;
             }
         }
         if (s_search_flip != 0U) {
