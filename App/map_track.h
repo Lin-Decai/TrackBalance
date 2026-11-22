@@ -42,6 +42,7 @@ typedef struct {
     float    hd_deg;      /* 推算航向 */
     float    odo_mm;      /* 累计里程 */
     float    kappa;       /* 当前期望曲率 1/mm（诊断） */
+    float    tgt_d2;      /* 到前视点的距离平方 mm^2（诊断，看下标选对没有） */
     float    steer;       /* 输出：目标速差 */
     float    speed;       /* 输出：目标速度 */
 } MapStatus;

@@ -45,6 +45,7 @@ void Param_Init(void)
     /* 俯仰轴陀螺零偏：默认 0，上电后扶正静止发 CALGYRO 自动标定。
      * 江协参考程序里那句 `GY -= 16;` 就是干这个的，我们做成可标定。 */
     g_params.gyro_bias_dps = 0.0f;
+    g_params.yaw_bias_dps = 0.0f;   /* CALGYRO 一起标定 */
 
     g_params.target_speed = 0.0f;
     g_params.test_speed = 10.0f;

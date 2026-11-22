@@ -12,12 +12,14 @@ static Attitude s_att;
 
 /* 陀螺零偏自校准状态 */
 static float    s_cal_sum;
+static float    s_cal_sum_z;   /* 偏航轴同一次静止采样累加 */
 static uint32_t s_cal_n;
 static uint8_t  s_cal_active;
 
 void Attitude_StartGyroCal(void)
 {
     s_cal_sum = 0.0f;
+    s_cal_sum_z = 0.0f;
     s_cal_n = 0U;
     s_cal_active = 1U;
 }
@@ -70,9 +72,13 @@ void Attitude_Update(const ImuRaw *imu, float dt_s)
      * 不做这一步，零偏会被互补滤波积分成固定角度误差
      * （α=0.98、100Hz 下，6°/s 的零偏约等于 3° 的角度偏差）。 */
     if (s_cal_active != 0U) {
+        /* 俯仰轴和偏航轴用同一次静止采样一起标：
+         * 俯仰轴给平衡环用，偏航轴给地图循迹积分航向用 —— 后者不标 15 秒能漂 30°。 */
         s_cal_sum += gyro_raw;
+        s_cal_sum_z += Imu_GyrToDps(imu->gz);
         if (++s_cal_n >= ATT_GYRO_CAL_SAMPLES) {
             g_params.gyro_bias_dps = s_cal_sum / (float)s_cal_n;
+            g_params.yaw_bias_dps = s_cal_sum_z / (float)s_cal_n;
             s_cal_active = 0U;
         }
     }

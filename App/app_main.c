@@ -119,7 +119,10 @@ void App_Poll(void)
 #endif
 
         /* 陀螺 Z 轴角速度（°/s）。IMU 失效时送 0，避免继续积分旧角速度。 */
-        float yaw_dps = (att->valid != 0U) ? Imu_GyrToDps(Imu_Get()->gz) : 0.0f;
+        /* 偏航角速度扣掉零偏：地图循迹靠它积分航向，不扣会每秒凭空转 1~3°。 */
+        float yaw_dps = (att->valid != 0U)
+                      ? (Imu_GyrToDps(Imu_Get()->gz) - g_params.yaw_bias_dps)
+                      : 0.0f;
         Line_SetYawRate(yaw_dps);
 
         /* 纯感知循迹：五路光电 -> 状态机 -> 差速/速度目标。

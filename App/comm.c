@@ -518,12 +518,13 @@ static void comm_command(const char *text)
         char msg[120];
         (void)snprintf(msg, sizeof(msg),
                        "MAP MODE=%u RDY=%u N=%u WP=%u FIN=%u X=%.0f Y=%.0f "
-                       "HD=%.1f ODO=%.0f K=%.5f ST=%.1f SP=%.1f\r\n",
+                       "HD=%.1f ODO=%.0f DS=%.0f K=%.5f ST=%.1f SP=%.1f YB=%.2f\r\n",
                        (unsigned)m->mode, (unsigned)m->ready, (unsigned)m->total,
                        (unsigned)m->wp, (unsigned)m->finished,
                        (double)m->x_mm, (double)m->y_mm, (double)m->hd_deg,
-                       (double)m->odo_mm, (double)m->kappa,
-                       (double)m->steer, (double)m->speed);
+                       (double)m->odo_mm, (double)m->tgt_d2, (double)m->kappa,
+                       (double)m->steer, (double)m->speed,
+                       (double)g_params.yaw_bias_dps);
         Comm_SendText(msg);
     } else if (strncmp(text, "MOTOR=", 6U) == 0) {
         const char *p = text + 6;

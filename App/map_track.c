@@ -188,6 +188,21 @@ static float clampf(float v, float lo, float hi)
     return v;
 }
 
+/* 牛顿迭代开方，避免引入 libm 的 sqrtf。 */
+static float sqrt_f(float x)
+{
+    float r;
+    uint8_t k;
+    if (x <= 0.0f) {
+        return 0.0f;
+    }
+    r = (x > 1.0f) ? x : 1.0f;
+    for (k = 0U; k < 16U; ++k) {
+        r = 0.5f * (r + (x / r));
+    }
+    return r;
+}
+
 static float map_cpm(void)
 {
     return (g_params.map_cpm > 0.1f) ? g_params.map_cpm : 10.0f;
@@ -393,33 +408,104 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
         return;
     }
 
-    /* ---------- 2. 找前视点 ---------- */
+    /* ---------- 2. 找前视点：最近点 + 沿路径前进 Ld（插值） ----------
+     * 不能"取第一个距离 >= Ld 的节点"：
+     *   ① 节点间距 200~1400mm 远大于 Ld，取节点会让前视点跳到几百毫米外，
+     *      曲率算出 0.1（半径 10mm）这种荒谬值；
+     *   ② 车开过某个节点后，那个节点仍然"距离 >= Ld"，下标会卡住不动，
+     *      前视点一直指在车身后方（实测 DS=355153、目标 596mm 在背后）。
+     * 正确做法：先找路径上离车最近的点，再沿路径往前量 Ld，段内做插值。 */
     {
         float ld = (g_params.map_ld_mm > 10.0f) ? g_params.map_ld_mm : 10.0f;
-        uint16_t i = s_st.wp;
+        uint16_t seg = 0U;
+        float seg_t = 0.0f;
+        float best = 1e18f;
+        float cx;
+        float cy;
+        float remain;
+        uint16_t i;
         float dx;
         float dy;
         float dist2;
 
-        while ((i + 1U) < s_path_n) {
-            dx = (float)s_path[i][0] - s_x;
-            dy = (float)s_path[i][1] - s_y;
-            if ((dx * dx) + (dy * dy) >= (ld * ld)) {
+        /* ① 全局找最近点（37 段，10ms 一次，开销可忽略） */
+        for (uint16_t k = 0U; (k + 1U) < s_path_n; ++k) {
+            float ax = (float)s_path[k][0];
+            float ay = (float)s_path[k][1];
+            float ex = (float)s_path[k + 1U][0] - ax;
+            float ey = (float)s_path[k + 1U][1] - ay;
+            float tx = s_x - ax;
+            float ty = s_y - ay;
+            float den = (ex * ex) + (ey * ey);
+            float t = (den > 1.0f) ? (((tx * ex) + (ty * ey)) / den) : 0.0f;
+            float qx;
+            float qy;
+            float d2;
+
+            if (t < 0.0f) {
+                t = 0.0f;
+            } else if (t > 1.0f) {
+                t = 1.0f;
+            }
+            qx = tx - (t * ex);
+            qy = ty - (t * ey);
+            d2 = (qx * qx) + (qy * qy);
+            if (d2 < best) {
+                best = d2;
+                seg = k;
+                seg_t = t;
+            }
+        }
+        s_st.wp = seg;
+
+        cx = (float)s_path[seg][0] + (seg_t * ((float)s_path[seg + 1U][0] - (float)s_path[seg][0]));
+        cy = (float)s_path[seg][1] + (seg_t * ((float)s_path[seg + 1U][1] - (float)s_path[seg][1]));
+
+        /* ② 终点：已经走到最后一段且离末点足够近 */
+        if ((seg + 1U) >= (s_path_n - 1U)) {
+            float ex = (float)s_path[s_path_n - 1U][0] - s_x;
+            float ey = (float)s_path[s_path_n - 1U][1] - s_y;
+            if (((ex * ex) + (ey * ey)) < (MAP_FINISH_MM * MAP_FINISH_MM)) {
+                s_st.finished = 1U;
+                return;
+            }
+        }
+
+        /* ③ 从最近点沿路径前进 Ld，段内插值出前视点 */
+        remain = ld;
+        i = seg;
+        for (;;) {
+            uint16_t nxt = (uint16_t)(i + 1U);
+            float nx;
+            float ny;
+            float sl;
+
+            if (nxt >= s_path_n) {
+                break;                  /* 到路径末尾还没走够 Ld：就用当前点 */
+            }
+            nx = (float)s_path[nxt][0];
+            ny = (float)s_path[nxt][1];
+            sl = sqrt_f(((nx - cx) * (nx - cx)) + ((ny - cy) * (ny - cy)));
+            if (sl <= 0.5f) {
+                i = nxt;
+                continue;
+            }
+            if (remain <= sl) {
+                float f = remain / sl;
+                cx += f * (nx - cx);
+                cy += f * (ny - cy);
                 break;
             }
-            ++i;
+            remain -= sl;
+            cx = nx;
+            cy = ny;
+            i = nxt;
         }
-        s_st.wp = i;
 
-        dx = (float)s_path[i][0] - s_x;
-        dy = (float)s_path[i][1] - s_y;
+        dx = cx - s_x;
+        dy = cy - s_y;
         dist2 = (dx * dx) + (dy * dy);
-
-        /* ---------- 终点判定 ---------- */
-        if (((i + 1U) >= s_path_n) && (dist2 < (MAP_FINISH_MM * MAP_FINISH_MM))) {
-            s_st.finished = 1U;
-            return;
-        }
+        s_st.tgt_d2 = dist2;
 
         {
             float kappa;

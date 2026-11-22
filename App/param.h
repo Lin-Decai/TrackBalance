@@ -42,6 +42,7 @@ typedef struct {
     float    pitch_zero_deg;     /* 直立静止时的原始加速度角 */
     float    pitch_sign;         /* +1/-1：同时作用于角度和角速度 */
     float    gyro_bias_dps;      /* 俯仰轴陀螺零偏（°/s），CALGYRO 自动标定 */
+    float    yaw_bias_dps;       /* 偏航轴陀螺零偏（°/s），地图循迹积分航向时必须扣掉 */
 
     /* 当前目标 */
     float target_speed;
