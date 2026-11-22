@@ -10,6 +10,10 @@ const fields = (line) => Object.fromEntries(
 const number = (text) => /^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i.test(text) ? Number(text) : NaN;
 const uint = (text) => /^\d+$/.test(text) && Number(text) <= 0xffffffff ? Number(text) : NaN;
 
+/* 编码器比例，与 App/param.c 的 M_CPM 一致。
+ * 手推 650mm 实测 2199 计数 -> 3.38，取 3.41。 */
+const COUNTS_PER_MM = 3.41;
+
 const askLine = (api, command, prefix, timeout) => api.ask(command, (line) => {
   if (line.startsWith("ERR ")) throw new Error(line);
   if (line.startsWith(prefix)) return line;
@@ -69,6 +73,19 @@ async function readStatus(api) {
     mapY: Number(map.Y) / 1000,
     mapMode: mode,
   };
+
+  /* 赛道页的实时可视化：车速、累计距离、所在路段。
+   * 路段按推算位姿找最近的线段，再用预计算好的分类（直道/缓弯/90°弯/锯齿段/十字路口）。 */
+  {
+    const avgCounts = (Number(line.SL) + Number(line.SR)) / 2;
+    const info = segmentInfo(Number(map.X), Number(map.Y));
+    values.speedText = Number.isFinite(avgCounts)
+      ? Math.round(avgCounts * 100 / COUNTS_PER_MM) + " mm/s" : "—";
+    values.odoText = Number.isFinite(Number(map.ODO))
+      ? (Number(map.ODO) / 1000).toFixed(2) + " m" : "—";
+    values.segmentText = info
+      ? info.loop + " · 第 " + info.index + " 段 · " + info.kind : "—";
+  }
   /* 循迹基础速度没有单条读回命令：LP 按 150 字节分成多行，只认带 L_BASE 的那一行。 */
   if (!api.memory.lineBase) {
     try {
@@ -206,6 +223,100 @@ const area = (points) => points.reduce((sum, [x, y], index) => {
 const loops = trackLoops.map((loop) =>
   (area(loop.points) > 0 ? loop : { ...loop, points: [...loop.points].reverse() }));
 
+/* ---- 路段分类 ------------------------------------------------------------ */
+
+/* 十字路口：两条环线在这里交汇。坐标取自 track.mjs 的 J1 / J2。 */
+const JUNCTIONS = [[1.414, 2.134], [2.566, 1.510]];
+const JUNCTION_TOLERANCE = 0.06;
+
+/* 单个节点的转角（度，正=左转）。首尾重合的闭环按 modulo 取邻点。 */
+function turnAt(points, index) {
+  const n = points.length - 1;
+  const a = points[((index - 1) % n + n) % n];
+  const b = points[index % n];
+  const c = points[(index + 1) % n];
+  const d1 = Math.atan2(b[1] - a[1], b[0] - a[0]);
+  const d2 = Math.atan2(c[1] - b[1], c[0] - b[0]);
+  return (d2 - d1) * 180 / Math.PI;
+}
+
+const wrapDegree = (deg) => ((deg + 540) % 360) - 180;
+const segmentLength = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+
+/* 锯齿段：连续至少 3 个节点的转角符号交替、幅度 35~110 度、段长都小于 0.32m。
+ * 主环上有两处（节点 3-6、21-24）。 */
+function zigzagNodes(points) {
+  const n = points.length - 1;
+  const turns = Array.from({ length: n }, (_, k) => wrapDegree(turnAt(points, k)));
+  const lengths = Array.from({ length: n }, (_, k) =>
+    segmentLength(points[k], points[(k + 1) % n]));
+  const sharp = turns.map((t, k) =>
+    Math.abs(t) >= 35 && Math.abs(t) <= 110 && lengths[k] <= 0.32);
+  const flagged = new Set();
+  let i = 0;
+  while (i < n) {
+    let run = 1;
+    while (i + run < n && sharp[i + run] && sharp[i + run - 1] &&
+           Math.sign(turns[i + run]) !== Math.sign(turns[i + run - 1])) {
+      run++;
+    }
+    if (run >= 3) {
+      for (let k = 0; k < run; k++) flagged.add(i + k);
+      i += run;
+    } else {
+      i++;
+    }
+  }
+  return flagged;
+}
+
+/* 段 i（点 i -> 点 i+1）的标签：用该段自身长度 + 两端节点的转角判断。 */
+function classifyLoop(points) {
+  const n = points.length - 1;
+  const zigzag = zigzagNodes(points);
+  const turn = Array.from({ length: n }, (_, i) => wrapDegree(turnAt(points, i)));
+  return Array.from({ length: n }, (_, i) => {
+    const a = points[i];
+    const b = points[(i + 1) % n];
+    const length = segmentLength(a, b);
+    const nearJunction = JUNCTIONS.some(([jx, jy]) =>
+      Math.hypot(a[0] - jx, a[1] - jy) < JUNCTION_TOLERANCE ||
+      Math.hypot(b[0] - jx, b[1] - jy) < JUNCTION_TOLERANCE);
+    if (zigzag.has(i) || zigzag.has((i + 1) % n)) return "锯齿段";
+    if (nearJunction) return "十字路口";
+    if (length >= 0.45) return "直道";
+    const sharpest = Math.max(Math.abs(turn[i]), Math.abs(turn[(i + 1) % n]));
+    if (sharpest >= 60) return "90°弯";
+    if (sharpest >= 30) return "缓弯";
+    return "直道";
+  });
+}
+
+const loopSegments = loops.map((loop) => ({
+  label: loop.label,
+  points: loop.points,
+  kinds: classifyLoop(loop.points),
+}));
+
+/* 按推算位姿找最近的一段，返回 {loop, kind, index, distance}。 */
+function segmentInfo(xmm, ymm) {
+  const x = xmm / 1000;
+  const y = ymm / 1000;
+  let best = null;
+  for (const loop of loopSegments) {
+    for (let i = 0; i + 1 < loop.points.length; i++) {
+      const [ax, ay] = loop.points[i];
+      const [bx, by] = loop.points[i + 1];
+      const dx = bx - ax;
+      const dy = by - ay;
+      const f = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+      const distance = Math.hypot(x - ax - f * dx, y - ay - f * dy);
+      if (!best || distance < best.distance) best = { loop: loop.label, kind: loop.kinds[i], index: i, distance };
+    }
+  }
+  return best;
+}
+
 /* 点中的坐标落在哪一段上，返回线段起点的下标。 */
 function segmentAt(points, x, y) {
   let best = 0;
@@ -320,6 +431,9 @@ export const balance = {
             return clockwise ? 1 : 0;
           },
         },
+        speed: { type: "value", label: "车速", source: "speedText" },
+        odo: { type: "value", label: "行驶距离", source: "odoText" },
+        segment: { type: "value", label: "所在路段", source: "segmentText", wide: true },
         map: {
           type: "xy", label: "中心线与推算位姿", equalScale: true, wide: true,
           style: { height: 520 },
