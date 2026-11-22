@@ -160,8 +160,15 @@ export function xyView(document, id, spec, request, canRun) {
     }
     if (spec.color) node.style.setProperty("--xy-color", spec.color);
     if (spec.muted) node.classList.add("xy-muted");
-    /* static 的线只用来显示（例如圆角化部分的虚线底纹），不参与点选 */
-    if (spec.static) node.style.pointerEvents = "none";
+    /* static 的线只用来显示（例如平滑后的中心线），不参与点选。
+     * 注意必须连子元素一起禁用：CSS 里 .xy-hit 显式设了 pointer-events: stroke，
+     * 子元素的显式值会覆盖父级的 none，否则这条线仍然会吞掉点击。 */
+    if (spec.static) {
+      node.style.pointerEvents = "none";
+      mark.style.pointerEvents = "none";
+      hit.style.pointerEvents = "none";
+      node.setAttribute("aria-disabled", "true");
+    }
     layer.append(node);
     const action = typeof spec.run === "function" ? { label: name, run: spec.run, enabledWhen: spec.enabledWhen } : null;
     const item = { id: spec.id ?? kind + "-" + (index + 1), name, kind, spec, node, mark, hit, caption, action };
