@@ -730,8 +730,14 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
                 kp_gain = LINE_CURVE_GAIN;      /* 确认在过弯 */
             }
             float kp_eff = s_p.kp * kp_gain;
-            if (((photo->mask & 0x07U) == 0x07U) ||
-                ((photo->mask & 0x1CU) == 0x1CU)) {
+            /* 宽掩码（>=4 路压线）= 十字/宽线斜穿，不是弯道：
+             *  0x1F 质心为 0 -> 直行；0x1E/0x0F 质心偏一侧 -> 小幅修正。
+             * 原来 0x1F & 0x1C == 0x1C，十字会被当成 90 度急弯，
+             * P 加倍、掉头阈值还变成 135 度，十字自然跑不好。 */
+            uint8_t wide = (photo->active >= 4U) ? 1U : 0U;
+            if ((wide == 0U) &&
+                (((photo->mask & 0x07U) == 0x07U) ||
+                 ((photo->mask & 0x1CU) == 0x1CU))) {
                 if (LINE_SHARP_GAIN > kp_gain) {
                     kp_eff = s_p.kp * LINE_SHARP_GAIN;   /* 三路连压同侧 = 90° 直角弯 */
                 }
@@ -874,10 +880,12 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     if (speed > 0.0f) {
         /* 弯道里允许更大的差速：内轮可以短暂反转，靠"原地转"把角度转够。 */
         /* 丢线搜索时也用大比值：那是原地转，内轮可以反转。 */
-        uint8_t sharp = (((photo->mask & 0x07U) == 0x07U) ||
-                         ((photo->mask & 0x1CU) == 0x1CU) ||
-                         ((photo->mask & 0x1FU) == 0x03U) ||
-                         ((photo->mask & 0x1FU) == 0x18U)) ? 1U : 0U;
+        /* 宽掩码（十字）不算急弯，避免差速比被放大到弯道级别 */
+        uint8_t sharp = ((photo->active < 4U) &&
+                         (((photo->mask & 0x07U) == 0x07U) ||
+                          ((photo->mask & 0x1CU) == 0x1CU) ||
+                          ((photo->mask & 0x1FU) == 0x03U) ||
+                          ((photo->mask & 0x1FU) == 0x18U))) ? 1U : 0U;
         float ratio = ((s_off_ms > 400U) || (s_st.state == TRACK_ST_LOST) ||
                        (sharp != 0U) || (s_ring_mode != 0U) || (s_ring_cool > 0U))
                     ? LINE_CURVE_DIFF_RATIO : 1.9f;
