@@ -167,6 +167,10 @@ static const LpDef kLpDefs[] = {
     LP_DEF("L_LOSTMS",     LP_U16, lost_ms,            10.0f, 2000.0f),
     LP_DEF("L_SEARCH",     LP_F32, search_steer,       0.0f,  30.0f),
     LP_DEF("L_SEARCHMS",   LP_U16, search_timeout_ms,  100.0f,10000.0f),
+    /* 丢线掉头与急弯误触发 */
+    LP_DEF("L_FLIPSHARP",  LP_F32, flip_sharp_deg,     20.0f,  300.0f),
+    LP_DEF("L_FLIPGENTLE", LP_F32, flip_gentle_deg,    20.0f,  300.0f),
+    LP_DEF("L_SHARPCANCEL",LP_U16, sharp_cancel_ms,     0.0f,  2000.0f),
     /* 斜坡 */
     LP_DEF("L_STARTMS",    LP_U16, start_ramp_ms,      0.0f,  5000.0f),
     LP_DEF("L_STOPMS",     LP_U16, stop_ramp_ms,       0.0f,  5000.0f),

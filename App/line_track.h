@@ -57,6 +57,10 @@ typedef struct {
     uint16_t lost_ms;          /* 连续无线的判定时间 */
     float    search_steer;     /* 找回时的目标速差 */
     uint16_t search_timeout_ms;/* 找回超时就停转 */
+    /* 丢线掉头与急弯误触发的三个阈值（原来是编译期常数，改一次要重烧） */
+    float    flip_sharp_deg;   /* 急弯：转过这么多度掉头 */
+    float    flip_gentle_deg;  /* 缓弯：转过这么多度掉头 */
+    uint16_t sharp_cancel_ms;  /* 急弯判据后多久内出现宽掩码算误触发 */
 
     /* ---- 起步/停止斜坡 ---- */
     uint16_t start_ramp_ms;

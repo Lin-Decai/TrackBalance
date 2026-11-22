@@ -164,6 +164,8 @@ const trackingKeys = {
   steer_max: "L_STEERMAX", steer_ramp: "L_RAMP",
   speed_base: "L_BASE", speed_straight: "L_STRAIGHT", straight_ms: "L_STRAIGHTMS",
   lost_ms: "L_LOSTMS", search_steer: "L_SEARCH", search_timeout_ms: "L_SEARCHMS",
+  flip_sharp_deg: "L_FLIPSHARP", flip_gentle_deg: "L_FLIPGENTLE",
+  sharp_cancel_ms: "L_SHARPCANCEL",
   start_ramp_ms: "L_STARTMS", stop_ramp_ms: "L_STOPMS",
 };
 

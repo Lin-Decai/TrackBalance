@@ -282,6 +282,12 @@ static void load_default_params(void)
      * 20~30°/s，要 2~3 秒才能转完；原来 1.5 秒就放弃转向，车只能直着冲出去。
      * 改成 4 秒，并把搜索转向量放到 12，让限幅而不是 search_steer 成为约束。 */
     s_p.search_steer = 28.0f;
+    /* 丢线掉头阈值：急弯 135 度、缓弯 80 度；急弯误触发窗口 150ms。
+     * 这里必须写数值字面量：上位机「下发配置」是从本文件解析 s_p.xxx = 数值，
+     * 写成宏名会让解析失败。 */
+    s_p.flip_sharp_deg = 135.0f;
+    s_p.flip_gentle_deg = 80.0f;
+    s_p.sharp_cancel_ms = 150U;
     s_p.search_timeout_ms = 8000U;
 
     s_p.start_ramp_ms = 600U;
@@ -757,7 +763,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
                 }
                 /* 新一次急弯判据：记录触发瞬间的朝向。
                  * 上一次判据已经超时（不是连续同一个弯）才重新记录。 */
-                if ((uint32_t)(now_ms - s_sharp_ms) > LINE_SHARP_CANCEL_MS) {
+                if ((uint32_t)(now_ms - s_sharp_ms) > s_p.sharp_cancel_ms) {
                     s_sharp_head = s_head;
                 }
                 s_corner_sharp = 1U;            /* 掉头阈值用 135° */
@@ -768,7 +774,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
                  * 否则车已经按 90° 弯转弯了，只把标志清掉，多转的角度还在，
                  * 车头就歪了，接着按宽掩码的质心去修正也纠不回来。
                  * 做法：把朝向积分退回触发瞬间的值，PH 项自然会反打回来。 */
-                if ((uint32_t)(now_ms - s_sharp_ms) <= LINE_SHARP_CANCEL_MS) {
+                if ((uint32_t)(now_ms - s_sharp_ms) <= s_p.sharp_cancel_ms) {
                     s_corner_sharp = 0U;
                     s_head = s_sharp_head;
                 }
@@ -865,8 +871,8 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
          * 直到找到线或 search_timeout_ms 超时停车。 */
         {
             float delta = s_head - s_flip_head;
-            float flip = (s_corner_sharp != 0U) ? LINE_SEARCH_FLIP_DEG_SHARP
-                                               : LINE_SEARCH_FLIP_DEG_GENTLE;
+            float flip = (s_corner_sharp != 0U) ? s_p.flip_sharp_deg
+                                               : s_p.flip_gentle_deg;
             if (delta < 0.0f) {
                 delta = -delta;
             }
