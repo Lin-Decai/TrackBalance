@@ -57,6 +57,15 @@ const readPid = async (api) => parsePid(await askLine(api, "PID", "PID ", 500));
 const MODE_REPLY = { 0: "OK MODE 0 sensor", 1: "OK MODE 1 map open", 2: "OK MODE 2 map+photo" };
 const MODE_LABEL = { 0: "光电循迹", 1: "地图开环", 2: "地图 + 光电" };
 const RUN_LABEL = { 0: "关闭", 1: "起步", 2: "循迹中", 3: "停止" };
+/* 环岛状态：环内是故意不看光电的，所以 STA=1（丢线）是正常的，
+ * 显示"丢线"会让人误以为没进环。RG 非 0 时用这里的文字替代。 */
+const RING_TEXT = { 1: "（环岛进场）", 2: "（环岛冷却）", 3: "（环岛中）" };
+const runTextOf = (line) => {
+  const ring = RING_TEXT[Number(line.RG)];
+  if (ring) return ring;
+  return (RUN_TEXT[Number(line.RUN)] ?? String(line.RUN)) +
+    (line.STA === "1" ? "（丢线）" : "");
+};
 /* 顶部实时读数用更直白的说法：地图模式下"循迹中"容易误解。 */
 const RUN_TEXT = { 0: "已停车", 1: "起步中", 2: "行驶中", 3: "停车中" };
 const WHY_LABEL = { 0: "—", 1: "手动停止", 2: "倾角超限", 3: "IMU 失联", 4: "电机堵转" };
@@ -84,7 +93,7 @@ async function readStatus(api) {
     runState: run,
     pitchText: line.P + "°",
     balanceText: enabled ? "已开启" : "已关闭",
-    runText: (RUN_TEXT[run] ?? String(run)) + (line.STA === "1" ? "（丢线）" : ""),
+    runText: runTextOf(line),
     modeText: MODE_LABEL[mode] ?? String(map.MODE),
     photoText: "0x" + line.B + " · 偏差 " + line.POS,
   };
@@ -118,7 +127,7 @@ async function readStatus(api) {
     values,
     rows: [
       ["平衡", enabled ? "已开启" : "已停止"],
-      ["运行", (RUN_TEXT[run] ?? String(run)) + (line.STA === "1" ? "（丢线）" : "")],
+      ["运行", runTextOf(line)],
       ["运行模式", MODE_LABEL[mode] ?? map.MODE],
       ["倾角", line.P + "°"],
       ["轮速", line.SL + " / " + line.SR + " 计数/10ms"],
