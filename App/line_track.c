@@ -672,25 +672,14 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
              ((uint32_t)(now_ms - s_ring_exit_ms) >= g_params.ring_cool_ms)) &&
             s_st.state == TRACK_ST_NORMAL && two_group != 0U && side != 0) {
             s_ring_side = side;
-            s_ring_mode = 4U;   /* 先直行 ring_delay_ms，再进入纯陀螺跑圆 */
+            s_ring_mode = 1U;   /* 检测到 Y 口立刻进入"纯陀螺跑圆" */
             s_ring_hd = 0.0f;
             s_ring_ms = now_ms;
             s_head = 0.0f;      /* 进场后重新计朝向，避免旧积分干扰 */
         }
     }
 
-    if (s_ring_mode == 4U) {
-        /* ---------- 识别到 Y 口后的延迟直行 ----------
-         * Y 口的尖角在实际识别点前方一点，立刻开始转会比真实入口早，
-         * 车会切到环内侧。先直行 ring_delay_ms 再起转。 */
-        steer = 0.0f;
-        speed = s_p.speed_base;
-        if ((uint32_t)(now_ms - s_ring_ms) >= g_params.ring_delay_ms) {
-            s_ring_mode = 1U;
-            s_ring_hd = 0.0f;
-            s_ring_ms = now_ms;
-        }
-    } else if (s_ring_mode == 1U) {
+    if (s_ring_mode == 1U) {
         /* ---------- 环岛内：完全忽略光电，纯陀螺跑一个圆 ----------
          * 检测到 Y 口后不再找线，按给定半径跑满 360°，然后退出重新找线。
          *
@@ -961,8 +950,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     s_st.head_deg = s_head;
     s_st.recover_ms = s_recover_ms;
     s_st.off_ms = s_off_ms;
-    s_st.ring = (s_ring_mode == 4U) ? 1U
-              : ((s_ring_mode != 0U) ? 3U : ((s_ring_cool > 0U) ? 2U : 0U));
+    s_st.ring = (s_ring_mode != 0U) ? 3U : ((s_ring_cool > 0U) ? 2U : 0U);
     s_st.ring_k = s_ring_k;
 }
 
