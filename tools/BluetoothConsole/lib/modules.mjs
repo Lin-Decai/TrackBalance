@@ -50,6 +50,8 @@ export function controlView(document, id, spec, request) {
   node.dataset.module = id;
   node.textContent = spec.label ?? id;
   node.classList.toggle("stop", Boolean(spec.stop));
+  node.classList.toggle("primary", spec.variant === "primary");
+  node.classList.toggle("ghost", spec.variant === "ghost");
   node.classList.toggle("wide", Boolean(spec.wide));
   const toggle = type === "toggle";
   let active = false;

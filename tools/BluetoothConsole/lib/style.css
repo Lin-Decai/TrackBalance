@@ -84,6 +84,7 @@
 .pid-visualizer h2 { font-size: 16px; line-height: 1.35; }
 .pid-visualizer h3 { font-size: 15px; }
 
+/* 按钮四型：默认描边、primary 实心、stop 危险、ghost 文字。 */
 .pid-visualizer :where(button, select, input:not([type="range"])) {
   border: 1px solid var(--control-line);
   border-radius: 2px;
@@ -99,9 +100,18 @@
 .pid-visualizer .primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
 .pid-visualizer .stop { background: var(--danger-bg); color: var(--danger); border-color: var(--danger-line); }
 .pid-visualizer .stop:hover:not(:disabled) { background: var(--danger-hover); border-color: var(--danger); }
+.pid-visualizer .ghost {
+  min-height: 26px; padding: 2px 9px; font-size: 12px; font-weight: 400;
+  background: transparent; border-color: transparent; color: var(--muted);
+}
+.pid-visualizer .ghost:hover:not(:disabled) { background: var(--surface-sunken); border-color: transparent; color: var(--ink); }
+/* 按下统一压暗一档再下沉 1px，什么底色的按钮都看得出反应。 */
+.pid-visualizer button:active:not(:disabled) { transform: translateY(1px); filter: brightness(.9); }
+.pid-visualizer .ghost:active:not(:disabled) { background: var(--surface-sunken); color: var(--ink); filter: none; }
 .pid-visualizer :where(button, select, input:not([type="range"])):disabled {
   background: var(--surface-raised); color: var(--muted); border-color: var(--line);
 }
+.pid-visualizer .ghost:disabled { background: transparent; border-color: transparent; opacity: .45; }
 
 .pid-visualizer .topbar { background: var(--surface); border-bottom: 1px solid var(--line); }
 .pid-visualizer :where(.masthead, .dashboard) { width: min(1380px, calc(100% - 64px)); margin: 0 auto; }
@@ -148,9 +158,10 @@
 .pid-visualizer .terminal-panes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 0; }
 .pid-visualizer .terminal-pane { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 6px; min-height: 0; }
 .pid-visualizer .terminal-pane-head {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
   color: var(--muted); font-size: 12px; font-weight: 600;
 }
+.pid-visualizer .terminal-pane-tools { display: flex; align-items: center; gap: 6px; }
 .pid-visualizer .terminal-count { font-weight: 400; font-variant-numeric: tabular-nums; }
 .pid-visualizer .terminal-log {
   overflow: auto; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere;

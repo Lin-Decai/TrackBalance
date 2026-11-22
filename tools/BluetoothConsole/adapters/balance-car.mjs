@@ -249,7 +249,7 @@ export const balance = {
       label: "运行控制", position: "sidebar", columns: 2, modules: {
         enable: { label: "开启平衡", motion: true, run: (api) => expect(api, "ENABLE", "OK ENABLE") },
         disable: { label: "停止平衡", run: (api) => expect(api, "DISABLE", "OK DISABLE") },
-        start: { label: "发车", motion: true, record: true, run: (api) => expect(api, "START", "OK START") },
+        start: { label: "发车", motion: true, record: true, variant: "primary", run: (api) => expect(api, "START", "OK START") },
         halt: { label: "停车", run: stopRun },
         estop: { label: "急停", stop: true, wide: true, run: (api) => expect(api, "ESTOP", "OK ESTOP ", true) },
         save: { label: "保存参数", wide: true, run: (api) => expect(api, "SAVE", "OK SAVE") },
