@@ -265,12 +265,23 @@ void Map_SetMode(MapMode m)
         s_st.speed = 0.0f;
         return;
     }
-    /* 切进地图模式：位姿从上一帧继续，但里程清零便于诊断 */
+    /* 切进地图模式：位姿从上一帧继续。
+     * 注意不要在这里把 wp 清零 —— 上位机的操作顺序是「点地图（MPOS）→ 点模式按钮（MODE）」，
+     * 也可能是反的。清零会让前视点跳回第一个点（实测 K=0.46、目标在 1.6m 外）。
+     * 这里改成：没有手工路径时，按当前位姿重新选一次最近的环线。 */
     s_st.mode = (uint8_t)m;
     s_st.finished = 0U;
-    s_st.wp = 0U;
-    s_st.ready = (s_path_n >= 2U) ? 1U : 0U;
     s_last_ms = 0U;          /* 下一拍重新对齐时间基准，避免一次大 dt */
+
+    if (s_n >= 2U) {
+        s_path = s_pts;
+        s_path_n = s_n;
+        s_st.wp = 0U;
+    } else {
+        map_select_loop(s_x, s_y);
+    }
+    s_st.total = s_path_n;
+    s_st.ready = (s_path_n >= 2U) ? 1U : 0U;
 }
 
 MapMode Map_GetMode(void)
