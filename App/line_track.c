@@ -651,7 +651,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         }
     }
 
-    if (s_ring_mode != 0U) {
+    if (s_ring_mode == 1U) {
         /* ---------- 环岛内：完全忽略光电，纯陀螺跑一个圆 ----------
          * 检测到 Y 口后不再找线，按给定半径跑满 360°，然后退出重新找线。
          *
