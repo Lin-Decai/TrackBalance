@@ -366,6 +366,12 @@ static void comm_set(const char *arg)
         g_params.ring_pos_trig = v;
     } else if (strcmp(key, "R_SK") == 0) {
         g_params.ring_speed_k = v;
+    } else if (strcmp(key, "R_TURN") == 0) {
+        if (v < 5.0f || v > 60.0f) {
+            Comm_SendText("ERR R_TURN 5..60\r\n");
+            return;
+        }
+        g_params.ring_turn_out = v;
     } else if (strcmp(key, "R_HOLD") == 0) {
         if (v < 0.0f || v > 3000.0f) {
             Comm_SendText("ERR R_HOLD 0..3000\r\n");
@@ -523,11 +529,11 @@ static void comm_command(const char *text)
                        (double)g_params.map_speed, (double)g_params.map_oscale);
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
-                       "PARAM R_SPEED=%.1f R_HD=%.3f R_POS=%.3f R_DEG=%.1f R_SIDE=%.0f "
+                       "PARAM R_SPEED=%.1f R_HD=%.3f R_POS=%.3f R_DEG=%.1f R_TURN=%.0f "
                        "R_TRIG=%.1f R_SK=%.2f R_HOLD=%u R_COOL=%u R_TMO=%u\r\n",
                        (double)g_params.ring_speed, (double)g_params.ring_hd_k,
                        (double)g_params.ring_pos_k, (double)g_params.ring_turn_deg,
-                       (double)g_params.ring_side_cnt, (double)g_params.ring_pos_trig,
+                       (double)g_params.ring_turn_out, (double)g_params.ring_pos_trig,
                        (double)g_params.ring_speed_k,
                        (unsigned)g_params.ring_hold, (unsigned)g_params.ring_cool,
                        (unsigned)g_params.ring_timeout_ms);

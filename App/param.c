@@ -64,6 +64,7 @@ void Param_Init(void)
     g_params.ring_side_cnt = 1100.0f;
     g_params.ring_pos_trig = 40.0f;
     g_params.ring_speed_k = 0.60f;
+    g_params.ring_turn_out = 40.0f;   /* 进场强转差速量，接近满舵 */
     g_params.ring_hold = 400U;
     g_params.ring_cool = 800U;
     g_params.ring_timeout_ms = 12000U;

@@ -639,6 +639,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
             s_st.state == TRACK_ST_NORMAL && two_group != 0U && side != 0) {
             s_ring_side = side;
             s_ring_dist = 1U;
+            s_ring_hd = 0.0f;   /* 进场强转的陀螺累计，从 0 开始 */
             s_head = 0.0f;      /* 进场后重新计朝向，避免旧积分干扰 */
         }
     }
@@ -646,19 +647,34 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     if (s_ring_dist != 0U) {
         /* 环岛进场：强制转向，不走 PD。 */
         uint16_t step;
+        float turned;
+
+        /* 检测到 Y 口后【完全忽略光电】，满舵往环岛一侧转，
+         * 转够 ring_turn_deg（60°）立刻收手交给环内模式。
+         *
+         * 原来按"指令里程"计时（ring_hold=400 计数≈117mm），
+         * 在半径约 65mm 的满舵下相当于转 103°，而环岛第一条边只需要 60°
+         * —— 转过头了，车拐出去又拐回来。
+         * 改成按【陀螺累计角度】判断，不受摩擦/打滑影响。 */
         speed = s_p.speed_base * g_params.ring_speed_k;
-        steer = (float)s_ring_side * (speed * LINE_CURVE_DIFF_RATIO);
+        steer = (float)s_ring_side * g_params.ring_turn_out;   /* 接近满舵 */
+        turned = s_yaw_dps * ((float)dt * 0.001f);
+        if ((s_ring_side < 0) ? (turned < 0.0f) : (turned > 0.0f)) {
+            s_ring_hd += (turned < 0.0f) ? -turned : turned;   /* 只累计朝环岛方向的转动 */
+        }
+
         step = (uint16_t)(speed * ((float)dt / 10.0f));
         if (step == 0U) {
             step = 1U;
         }
         s_ring_dist = (uint16_t)(s_ring_dist + step);
-        if (s_ring_dist >= (uint16_t)g_params.ring_hold) {
-            /* 进场强转结束 → 进入环岛内模式，交棒给陀螺 */
+        if ((s_ring_hd >= g_params.ring_turn_deg) ||
+            (s_ring_dist >= (uint16_t)g_params.ring_hold)) {
+            /* 转够角度（或里程保险）→ 进入环岛内模式，交棒给陀螺 */
             s_ring_dist = 0U;
             s_ring_mode = 1U;
-            s_ring_hd = 0.0f;
-            s_ring_k = 0U;
+            s_ring_hd = g_params.ring_turn_deg;   /* 环内从"已转 60°"继续 */
+            s_ring_k = 1U;
             s_ring_ms = now_ms;
             s_ring_turn_ms = now_ms;
         }
@@ -679,7 +695,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         if (s_ring_k < RING_SEGS &&
             ((hd_err < 0.0f) ? -hd_err : hd_err) < RING_TURN_DONE &&
             mag_pos > g_params.ring_pos_trig &&
-            (uint32_t)(now_ms - s_ring_turn_ms) > 300U) {
+            (uint32_t)(now_ms - s_ring_turn_ms) > 1000U) {
             ++s_ring_k;
             s_ring_turn_ms = now_ms;
             hd_err = ((s_ring_side < 0) ? 1.0f : -1.0f)
