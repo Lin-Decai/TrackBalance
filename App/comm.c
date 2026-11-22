@@ -107,7 +107,7 @@ static void comm_report(void)
         "STEER=%.1f ER=%.1f PP=%.2f PD=%.2f PY=%.2f PH=%.2f "
         "GZ=%.1f HD=%.1f P=%.1f "
         "TUR=%.1f SL=%d SR=%d PL=%d PR=%d "
-        "RC=%u OF=%u RG=%u IMU=%d CFG=%.3g,%.3g,%.3g,%d\r\n",
+        "RC=%u OF=%u RG=%u RK=%u IMU=%d CFG=%.3g,%.3g,%.3g,%d\r\n",
         (unsigned)Balance_IsEnabled(), (unsigned)Balance_GetDisableReason(),
         (unsigned)l->run_state, (unsigned)l->state,
         (unsigned)p->mask, (unsigned)l->last_valid_mask,
@@ -119,7 +119,7 @@ static void comm_report(void)
         (double)Imu_GyrToDps(imu->gz), (double)l->head_deg, (double)a->pitch_deg,
         (double)o->turn_out,
         (int)e->speed_l, (int)e->speed_r, (int)o->left, (int)o->right,
-        (unsigned)l->recover_ms, (unsigned)l->off_ms, (unsigned)l->ring,
+        (unsigned)l->recover_ms, (unsigned)l->off_ms, (unsigned)l->ring, (unsigned)l->ring_k,
         st->init_code,
         (double)lp->kp, (double)lp->kd, (double)lp->kd_yaw, (int)lp->pos_dead);
     Comm_SendText(len >= 0 && (size_t)len < sizeof(message)
@@ -128,7 +128,7 @@ static void comm_report(void)
 
 /* --------------------------------------------------------------------------
  * 循迹参数表：SET 的名字、类型、字段偏移、允许范围集中在这里。
- * 好处：新增参数只改一行；LINE P 能自动把所有参数打印出来，不会漏。
+ * 好处：新增参数只改一行，SET 的越界检查和类型转换都集中处理。
  * ------------------------------------------------------------------------ */
 typedef enum {
     LP_F32 = 0,
@@ -175,25 +175,6 @@ static const LpDef kLpDefs[] = {
 
 #define LP_COUNT (sizeof(kLpDefs) / sizeof(kLpDefs[0]))
 
-static float lp_get(const LpDef *d)
-{
-    const uint8_t *base = (const uint8_t *)Line_GetParams();
-    switch (d->type) {
-    /* 用 memcpy 而不是指针强转：避免严格别名规则下的未定义行为，
-     * -O2/-flto 时指针强转读 float 有被优化出错的风险。 */
-    case LP_F32: {
-        float value;
-        memcpy(&value, base + d->off, sizeof(value));
-        return value;
-    }
-    case LP_U16: return (float)*(const uint16_t *)(base + d->off);
-    case LP_U32: return (float)*(const uint32_t *)(base + d->off);
-    case LP_U8:  return (float)*(const uint8_t *)(base + d->off);
-    case LP_I8:  return (float)*(const int8_t *)(base + d->off);
-    case LP_I16: return (float)*(const int16_t *)(base + d->off);
-    default:     return 0.0f;
-    }
-}
 
 static uint8_t lp_set(const LpDef *d, float v)
 {
@@ -233,32 +214,6 @@ static uint8_t comm_line_set(const char *key, float v)
     return 0U;
 }
 
-/* LINE P：把所有循迹参数按行打印，便于记录旧值/新值。 */
-static void comm_line_params(void)
-{
-    char buf[150];
-    uint32_t len = (uint32_t)snprintf(buf, sizeof(buf), "LP ");
-    char item[40];
-
-    for (uint32_t i = 0U; i < LP_COUNT; ++i) {
-        (void)snprintf(item, sizeof(item), "%s=%.4g ",
-                       kLpDefs[i].name, (double)lp_get(&kLpDefs[i]));
-        uint32_t item_len = (uint32_t)strlen(item);
-        if (len + item_len >= sizeof(buf) - 1U) {
-            buf[len] = '\0';
-            Comm_SendText(buf);
-            Comm_SendText("\r\n");
-            len = (uint32_t)snprintf(buf, sizeof(buf), "LP ");
-        }
-        (void)snprintf(buf + len, sizeof(buf) - len, "%s", item);
-        len += item_len;
-    }
-    if (len > 3U) {
-        buf[len] = '\0';
-        Comm_SendText(buf);
-        Comm_SendText("\r\n");
-    }
-}
 
 static void comm_set(const char *arg)
 {
@@ -331,7 +286,7 @@ static void comm_set(const char *arg)
         Comm_SendText("ERR key: A_KP/A_KI/A_KD/A_IMAX/A_OFFSET/"
                       "S_KP/S_KI/S_KD/S_IMAX/TURN/T_KI/T_KD/"
                       "TSPEED/FALL/PZERO/PSIGN/PAXIS; "
-                      "line params send LINE P\r\n");
+                      "line params start with L_\r\n");
         return;
     }
     Comm_SendText("OK SET\r\n");
@@ -359,8 +314,10 @@ static void comm_pid_report(void)
     Comm_SendText(len >= 0 && (size_t)len < sizeof(message) ? message : "ERR PID length\r\n");
 }
 
-static uint8_t  s_log_on;
-static uint32_t s_log_tick;
+/* MOTOR= 台架测试：给某个轮子一个固定时长的占空比脉冲，到点自动停。
+ * 只在电机停转时用于排查接线/方向，不能当正式功能用。 */
+static uint8_t  s_motor_active;
+static uint32_t s_motor_start;
 
 static void comm_command(const char *text)
 {
@@ -411,6 +368,23 @@ static void comm_command(const char *text)
             Comm_SendText("OK SAVE\r\n");
         } else {
             Comm_SendText("ERR SAVE flash\r\n");
+        }
+    } else if (strncmp(text, "MOTOR=", 6U) == 0) {
+        const char *p = text + 6;
+        int which = (*p == 'L') ? 0 : (*p == 'R') ? 1 : (*p == 'B') ? 2 : -1;
+        char *end = 0;
+        long v = (which >= 0 && p[1] == ':') ? strtol(p + 2, &end, 10) : 0;
+        if ((which < 0) || (p[1] != ':') || (end == p + 2) || (*end != 0) ||
+            (v < -100) || (v > 100)) {
+            Comm_SendText("ERR MOTOR=L|R|B:duty[-100..100]\r\n");
+        } else {
+            Line_SetEnabled(0U);
+            Balance_SetLineMode(0U);
+            Balance_Disable();
+            Motor_Set((which != 1) ? (int16_t)v : 0, (which != 0) ? (int16_t)v : 0);
+            s_motor_active = 1U;
+            s_motor_start = HAL_GetTick();
+            Comm_SendText("OK MOTOR\r\n");
         }
     } else if (strncmp(text, "SET ", 4U) == 0) {
         comm_set(text + 4);
@@ -471,15 +445,6 @@ static void comm_command(const char *text)
             Line_Start(HAL_GetTick());   /* 复位滤波器与状态机，重新软起步 */
             Comm_SendText("OK LINE RESET\r\n");
         }
-    } else if (strcmp(text, "LINE P") == 0) {
-        comm_line_params();
-    } else if (strcmp(text, "LOG ON") == 0) {
-        s_log_on = 1U;
-        s_log_tick = HAL_GetTick();
-        Comm_SendText("OK LOG ON 20Hz L,pos,steer,speed,A\r\n");
-    } else if (strcmp(text, "LOG OFF") == 0) {
-        s_log_on = 0U;
-        Comm_SendText("OK LOG OFF\r\n");
     } else if (strcmp(text, "LINE") == 0) {
         const LineStatus *l = Line_Get();
         char ack[120];
@@ -491,7 +456,7 @@ static void comm_command(const char *text)
                        (double)l->steer, (double)l->speed);
         Comm_SendText(ack);
     } else {
-        Comm_SendText("HELP: GET|STATUS|PID|SAVE|E(nable)|D(isable)|START|STOP|ESTOP|ZERO|CALGYRO|"
+        Comm_SendText("HELP: GET|STATUS|PID|SAVE|MOTOR=|E(nable)|D(isable)|START|STOP|ESTOP|ZERO|CALGYRO|"
                       "RECOVER|SET KEY VAL|LINE ON|OFF|RESET|P|"
                       "GO ms|TURN bias ms|MOTOR=L|R|B:duty[:ms]\r\n");
     }
@@ -514,19 +479,10 @@ void Comm_Poll(void)
 {
     comm_tx_service();
 
-    if (s_log_on != 0U &&
-        (uint32_t)(HAL_GetTick() - s_log_tick) >= 50U) {
-        const LineStatus *l = Line_Get();
-        const EncoderState *e = Encoder_Get();
-        char msg[72];
-        s_log_tick = HAL_GetTick();
-        (void)snprintf(msg, sizeof(msg), "L,%d,%d,%.1f,%.1f,%u,%d,%d,%.1f\r\n",
-                       (int)l->pos_raw, (int)l->pos,
-                       (double)l->steer, (double)l->speed,
-                       (unsigned)l->active,
-                       (int)e->speed_l, (int)e->speed_r,
-                       (double)(Balance_Get()->turn_out));
-        Comm_SendText(msg);
+    if ((s_motor_active != 0U) &&
+        ((uint32_t)(HAL_GetTick() - s_motor_start) >= MOTOR_PULSE_MS)) {
+        s_motor_active = 0U;
+        Motor_Stop();
     }
 
     while (s_rx_tail != s_rx_head) {

@@ -45,10 +45,23 @@ static uint8_t  s_search_flip;
 /* 进弯前是否见过三路连压（0x07/0x1C）—— 用来区分直角弯和缓弯。 */
 static uint8_t  s_corner_sharp;
 
+/* 上一次掉头时的车头朝向积分，用来判"掉头后又转了多少度"。 */
+static float    s_flip_head;
+
+/* 最近一次出现直角弯形状（0x07/0x1C）的时刻，用于时序防误触发。 */
+static uint32_t s_sharp_ms;
+
 /* 环岛：进场已走的里程 / 冷却里程 / 分支方向（-1 左，+1 右）。 */
 static uint16_t s_ring_dist;
 static uint16_t s_ring_cool;
 static int8_t   s_ring_side;
+
+/* 环岛内模式：独立的航向积分（要累积到 360°，不能用 ±180 限幅的 s_head）。 */
+static uint8_t  s_ring_mode;
+static float    s_ring_hd;
+static uint8_t  s_ring_k;
+static uint32_t s_ring_ms;
+static uint32_t s_ring_turn_ms;
 
 /* 每 1 度朝向误差折算成多少目标速差。 */
 #define LINE_HEAD_GAIN   0.15f
@@ -85,6 +98,20 @@ static int8_t   s_ring_side;
 #define LINE_RING_SPEED_K 0.60f    /* 进场速度系数 */
 #define LINE_RING_HOLD    400U     /* 强制转向的里程（编码器计数，约 0.8s） */
 #define LINE_RING_COOL    800U     /* 退出后的冷却里程，防止重复触发 */
+
+/* ---- 环岛内模式（六边形：6 段 × 35cm，每段转角 60°）----
+ * 进环之后不再跑普通循迹（PD / 丢线搜索 / 掉头 / 朝向优先窗口全部跳过），
+ * 改成"陀螺主导 + 光电微调"：
+ *   目标航向 = ±60° × k，陀螺积分告诉车转了多少，光电只负责横向。
+ * 换段触发＝横向偏差变大（到角了）+ 上一段已转完 + 距上次换段超过 300ms。 */
+#define RING_SPEED        6.0f     /* 环内专用速度（counts/10ms），不走弯道减速 */
+#define RING_HD_K         0.35f    /* 航向误差（度）-> 目标速差 */
+#define RING_POS_K        0.05f    /* 横向偏差 -> 目标速差（微调） */
+#define RING_TURN_DEG     60.0f    /* 每段转角 */
+#define RING_SEGS         6U       /* 六边形 6 段 */
+#define RING_POS_TRIG     40.0f    /* |pos| 超过它认为到角了 */
+#define RING_TURN_DONE    12.0f    /* 航向误差小于它认为这段转完了 */
+#define RING_TIMEOUT_MS   12000U   /* 环内超时，退出回普通循迹 */
 /* 过弯时朝向项的衰减系数（每 10ms），0.95 约等于 200ms 时间常数。 */
 #define LINE_HEAD_CURVE_DECAY  0.95f
 
@@ -107,6 +134,14 @@ static int8_t   s_ring_side;
  * 120° 弯撑不到 400ms 就丢线了，所以过弯加码从来没触发过。
  * 01100(0x06) / 00110(0x0C) 是线骑在中间两路之间，正常循迹也会出现，不能算。 */
 #define LINE_MID_CURVE_GAIN    2.0f
+
+/* 直角弯判定的时序防误触发：
+ * 十字斜着过的时候也会先出现 11100(0x07) / 00111(0x1C)，
+ * 紧接着线继续横着扫，掩码会变宽成 11110(0x0F) / 01111(0x1E) / 11111(0x1F)。
+ * 真正的直角弯里，0x07 之后线往一侧走掉、掩码只会变窄或全白，不会变宽。
+ * 所以：0x07/0x1C 之后这么多毫秒内出现 active>=4，就撤销直角弯判定。
+ * 不能只用"当前是不是宽掩码"，因为直角弯斜着进也可能瞬时出现 0x0F。 */
+#define LINE_SHARP_CANCEL_MS   150U
 
 /* 车头歪到多少度以上就认为"位置信息不可信、先转向"。
  * 实测直角弯：搜索时 HD 从 +90 甩到 -76，找回线后 `PP=+8` 和 `PH=-8.56`
@@ -262,9 +297,16 @@ void Line_Reset(void)
     s_recover_ms = 0U;
     s_search_flip = 0U;
     s_corner_sharp = 0U;
+    s_flip_head = 0.0f;
+    s_sharp_ms = 0U;
     s_ring_dist = 0U;
     s_ring_cool = 0U;
     s_ring_side = 0;
+    s_ring_mode = 0U;
+    s_ring_hd = 0.0f;
+    s_ring_k = 0U;
+    s_ring_ms = 0U;
+    s_ring_turn_ms = 0U;
     s_yaw_dps = 0.0f;            /* 清掉上一轮残留的角速度，否则复位后阻尼项会跳一下 */
     s_last_valid_mask = 0U;      /* 0 = 还没有历史，全白按真丢线处理 */
 
@@ -561,6 +603,9 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         if (s_lost_ms >= s_p.lost_ms) {
             s_pos_before_lost = (int16_t)s_pos_f;
             set_state(TRACK_ST_LOST, now_ms);
+            /* 掉头以"进 LOST 那一刻的朝向"为起点。 */
+            s_flip_head = s_head;
+            s_search_flip = 0U;
         }
     } else {
         if (photo->lost == 0U) {
@@ -614,9 +659,47 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         }
         s_ring_dist = (uint16_t)(s_ring_dist + step);
         if (s_ring_dist >= LINE_RING_HOLD) {
+            /* 进场强转结束 → 进入环岛内模式，交棒给陀螺 */
             s_ring_dist = 0U;
+            s_ring_mode = 1U;
+            s_ring_hd = 0.0f;
+            s_ring_k = 0U;
+            s_ring_ms = now_ms;
+            s_ring_turn_ms = now_ms;
+        }
+    } else if (s_ring_mode != 0U) {
+        /* ---------- 环岛内：陀螺主导 + 光电微调，不跑任何普通循迹逻辑 ---------- */
+        float hd_err;
+        float mag_pos;
+
+        s_ring_hd += s_yaw_dps * ((float)dt * 0.001f);
+        /* 绕环方向：左分支(side=-1)时车头朝左转，航向积分增大。 */
+        hd_err = ((s_ring_side < 0) ? 1.0f : -1.0f)
+               * RING_TURN_DEG * (float)s_ring_k - s_ring_hd;
+        mag_pos = (s_pos_f < 0.0f) ? -s_pos_f : s_pos_f;
+
+        /* 换段：上一段已转完（航向误差小）且横向偏差变大（到角了） */
+        if (s_ring_k < RING_SEGS &&
+            ((hd_err < 0.0f) ? -hd_err : hd_err) < RING_TURN_DONE &&
+            mag_pos > RING_POS_TRIG &&
+            (uint32_t)(now_ms - s_ring_turn_ms) > 300U) {
+            ++s_ring_k;
+            s_ring_turn_ms = now_ms;
+            hd_err = ((s_ring_side < 0) ? 1.0f : -1.0f)
+                   * RING_TURN_DEG * (float)s_ring_k - s_ring_hd;
+        }
+
+        steer = RING_HD_K * hd_err + RING_POS_K * s_pos_f;
+        speed = RING_SPEED;
+
+        /* 走完六边形或超时 → 退出环岛模式 */
+        if (s_ring_k >= RING_SEGS ||
+            (uint32_t)(now_ms - s_ring_ms) >= RING_TIMEOUT_MS) {
+            s_ring_mode = 0U;
             s_ring_cool = LINE_RING_COOL;
-            s_head = 0.0f;      /* 出环岛也重新计朝向 */
+            s_head = 0.0f;
+            s_lost_ms = 0U;
+            set_state(TRACK_ST_NORMAL, now_ms);
         }
     } else if (s_st.state == TRACK_ST_NORMAL) {
         float mag = (err < 0.0f) ? -err : err;
@@ -639,7 +722,13 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
             if (((photo->mask & 0x07U) == 0x07U) ||
                 ((photo->mask & 0x1CU) == 0x1CU)) {
                 kp_eff *= LINE_SHARP_GAIN;      /* 三路连压同侧 = 90° 直角弯 */
-                s_corner_sharp = 1U;            /* 记下来，掉头阈值用 135° */
+                s_corner_sharp = 1U;            /* 掉头阈值用 135° */
+                s_sharp_ms = now_ms;
+            } else if (photo->active >= 4U) {
+                /* 时序防误触发：刚出现过 0x07/0x1C，紧接着变成宽掩码 = 十字斜穿。 */
+                if ((uint32_t)(now_ms - s_sharp_ms) <= LINE_SHARP_CANCEL_MS) {
+                    s_corner_sharp = 0U;
+                }
             } else if (((photo->mask & 0x1FU) == 0x03U) ||
                        ((photo->mask & 0x1FU) == 0x18U)) {
                 kp_eff *= LINE_MID_CURVE_GAIN;  /* 两路连压偏 1.5 间距 = 120° 弯 */
@@ -723,13 +812,18 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         int8_t dir = (s_pos_before_lost > 10)
                    ? 1
                    : ((s_pos_before_lost < -10) ? -1 : 1);
-        /* 转过 135° 还没找到线 = 明显过冲，掉头向来时的方向扫（一次性锁存）。 */
+        /* 掉头判据：以"上次掉头时的朝向"为基准，相对转角够一个阈值就翻一次方向。
+         * 这样掉头之后如果还是找不到线，又转了同样角度会**再掉头**，不会卡死。 */
         {
-            float hd = (s_head < 0.0f) ? -s_head : s_head;
+            float delta = s_head - s_flip_head;
             float flip = (s_corner_sharp != 0U) ? LINE_SEARCH_FLIP_DEG_SHARP
                                                : LINE_SEARCH_FLIP_DEG_GENTLE;
-            if (hd >= flip) {
-                s_search_flip = 1U;
+            if (delta < 0.0f) {
+                delta = -delta;
+            }
+            if (delta >= flip) {
+                s_search_flip = (s_search_flip == 0U) ? 1U : 0U;
+                s_flip_head = s_head;
             }
         }
         if (s_search_flip != 0U) {
@@ -799,7 +893,9 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     s_st.head_deg = s_head;
     s_st.recover_ms = s_recover_ms;
     s_st.off_ms = s_off_ms;
-    s_st.ring = (s_ring_dist != 0U) ? 1U : ((s_ring_cool > 0U) ? 2U : 0U);
+    s_st.ring = (s_ring_dist != 0U) ? 1U
+              : ((s_ring_mode != 0U) ? 3U : ((s_ring_cool > 0U) ? 2U : 0U));
+    s_st.ring_k = s_ring_k;
 }
 
 const LineStatus *Line_Get(void)
