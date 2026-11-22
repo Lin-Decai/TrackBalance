@@ -101,7 +101,11 @@ static void comm_report(void)
         "TUR=%.1f SL=%d SR=%d PL=%d PR=%d "
         "RC=%u OF=%u RG=%u RK=%u IMU=%d CFG=%.3g,%.3g,%.3g,%d\r\n",
         (unsigned)Balance_IsEnabled(), (unsigned)Balance_GetDisableReason(),
-        (unsigned)l->run_state, (unsigned)l->state,
+        /* RUN 统一表示"车是否在跑"：地图模式下取地图的运行状态，
+         * 否则取循迹层的。这样上位机不必区分两套状态。 */
+        (Map_GetMode() != MAP_OFF) ? ((Map_IsRunning() != 0U) ? 2U : 0U)
+                                   : (unsigned)l->run_state,
+        (unsigned)l->state,
         (unsigned)p->mask, (unsigned)l->last_valid_mask,
         (unsigned)l->gap, (unsigned)l->lost_ms,
         (int)l->pos, (double)l->speed,
@@ -474,18 +478,31 @@ static void comm_command(const char *text)
         (void)snprintf(msg, sizeof(msg), "MILE CNT=%.0f MM=%.1f\r\n",
                        (double)Map_GetOdoCounts(), (double)Map_GetOdoMm());
         Comm_SendText(msg);
-    } else if (strcmp(text, "MODE 0") == 0) {
-        Map_SetMode(MAP_OFF);
-        Line_Disable();
-        Comm_SendText("OK MODE 0 sensor\r\n");
-    } else if (strcmp(text, "MODE 1") == 0) {
-        Line_Disable();
-        Map_SetMode(MAP_OPEN);
-        Comm_SendText("OK MODE 1 map open\r\n");
-    } else if (strcmp(text, "MODE 2") == 0) {
-        Line_Disable();
-        Map_SetMode(MAP_HYBRID);
-        Comm_SendText("OK MODE 2 map+photo\r\n");
+    } else if (strncmp(text, "MODE ", 5U) == 0) {
+        /* 运行中不允许切换来源：车正在按某一路走，突然换一路会瞬间改变动作。 */
+        if ((Map_IsRunning() != 0U) || (Line_IsRunning() != 0U)) {
+            Comm_SendText("ERR busy, STOP first\r\n");
+        } else if (strcmp(text, "MODE 0") == 0) {
+            Map_SetMode(MAP_OFF);
+            Line_Disable();
+            Comm_SendText("OK MODE 0 sensor\r\n");
+        } else if (strcmp(text, "MODE 1") == 0) {
+            Line_Disable();
+            Map_SetMode(MAP_OPEN);
+            Comm_SendText("OK MODE 1 map open\r\n");
+        } else if (strcmp(text, "MODE 2") == 0) {
+            Line_Disable();
+            Map_SetMode(MAP_HYBRID);
+            Comm_SendText("OK MODE 2 map+photo\r\n");
+        } else {
+            Comm_SendText("ERR MODE 0|1|2\r\n");
+        }
+    } else if ((Map_IsRunning() != 0U) &&
+               ((strcmp(text, "MAPC") == 0) ||
+                (strncmp(text, "MAPP ", 5U) == 0) ||
+                (strncmp(text, "MPOS ", 5U) == 0))) {
+        /* 跑动中改路径或位姿会让前视点瞬间跳到别处，方向盘会突然打死。 */
+        Comm_SendText("ERR busy, STOP first\r\n");
     } else if (strcmp(text, "MAPC") == 0) {
         Map_ClearPath();
         Comm_SendText("OK MAPC\r\n");

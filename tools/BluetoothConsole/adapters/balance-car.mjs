@@ -173,9 +173,9 @@ async function setMode(api, mode) {
   return reply;
 }
 
-/* 地图模式下目标速度由 Map_Step 给出，STOP 改不动它，先退回光电模式。 */
+/* STOP 现在能独立停住地图模式（固件的 Map_RunStop），不需要先退回光电，
+ * 所以不再发 MODE 0 —— 否则停完车选中的模式就丢了，下次还得重选。 */
 async function stopRun(api) {
-  if (api.values.mapMode > 0) await expect(api, "MODE 0", MODE_REPLY[0]);
   return expect(api, "STOP", "OK STOP ", true);
 }
 
@@ -296,8 +296,9 @@ export const balance = {
     {
       label: "赛道", modules: {
         clockwise: {
-          type: "toggle", label: "顺时针方向", initial: false,
-          /* 只决定点选起点时的朝向，不发给设备。 */
+          /* 只决定"下一次点赛道图"时的车头朝向，不发给设备。
+           * 所以改完这个开关必须重新点一次中心线，MPOS 才会带新朝向发出去。 */
+          type: "toggle", label: "顺时针（改完再点赛道）", initial: false,
           run: (_api, value) => value,
         },
         map: {
