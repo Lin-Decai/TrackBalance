@@ -704,7 +704,11 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
         const result = await action.run(api, value);
         api.signal.throwIfAborted();
         const confirmed = result?.value ?? result;
-        if (key !== undefined && typeof confirmed === typeof value && isConfirmedValue(confirmed)) {
+        /* 带值下发（滑块/开关）时要求回读同类型，避免把旧值当成新值；
+         * 但普通按钮下发时 value 是 undefined，它返回的值照样要发布 ——
+         * 否则"按钮点一下切换状态"这类控件永远不更新（按钮文字不动）。 */
+        if (key !== undefined && isConfirmedValue(confirmed) &&
+            (value === undefined || typeof confirmed === typeof value)) {
           publishValues(session, { [key]: confirmed });
         }
         if (action.stop) session.mayRun = false;
