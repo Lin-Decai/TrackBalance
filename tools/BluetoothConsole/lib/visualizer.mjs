@@ -693,7 +693,10 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
 
   function runControl(session, { action, value }) {
     const key = action.key;
-    if (key !== undefined) session.unconfirmed.set(key, typeof value);
+    /* 只有"要回读确认某个值"的控件才登记待确认。
+     * 普通按钮没有值（value 为 undefined），登记后 typeof 是 "undefined"，
+     * publishValues 里永远对不上，会永久卡在"待确认"，并连带屏蔽该键的所有状态更新。 */
+    if (key !== undefined && value !== undefined) session.unconfirmed.set(key, typeof value);
     void perform(session, action.stop ? "stop" : "control", async (api) => {
       try {
         notice("正在" + action.label + "…");

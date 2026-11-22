@@ -187,6 +187,10 @@ async function setLineBase(api, value) {
 
 /* ---- 赛道起点 ------------------------------------------------------------ */
 
+/* 「顺时针」开关的时刻状态。放在模块变量里而不是 api.values：
+ * api.values 会被状态轮询反复写入，开关这类"纯界面状态"容易被冲掉。 */
+let clockwise = false;
+
 /* 有向面积 > 0 是逆时针。三条环线统一成逆时针后，「顺时针」只改朝向的正负。 */
 const area = (points) => points.reduce((sum, [x, y], index) => {
   const [nextX, nextY] = points[(index + 1) % points.length];
@@ -221,7 +225,7 @@ async function setPose(api, { x, y, points }) {
   const index = segmentAt(points, x, y);
   const [ax, ay] = points[index];
   const [bx, by] = points[index + 1];
-  const sign = api.values.clockwise ? -1 : 1;
+  const sign = clockwise ? -1 : 1;
   const deg = (Math.atan2((by - ay) * sign, (bx - ax) * sign) * 180 / Math.PI + 360) % 360;
   const xmm = Math.round(x * 1000);
   const ymm = Math.round(y * 1000);
@@ -299,7 +303,7 @@ export const balance = {
           /* 只决定"下一次点赛道图"时的车头朝向，不发给设备。
            * 所以改完这个开关必须重新点一次中心线，MPOS 才会带新朝向发出去。 */
           type: "toggle", label: "顺时针（改完再点赛道）", initial: false,
-          run: (_api, value) => value,
+          run: (_api, value) => { clockwise = Boolean(value); return value; },
         },
         map: {
           type: "xy", label: "中心线与推算位姿", equalScale: true,
