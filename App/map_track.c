@@ -99,6 +99,7 @@ static float s_x;
 static float s_y;
 static float s_hd;
 static float s_odo;
+static float s_cnt;      /* 原始计数累计，标定用 */
 
 static float clampf(float v, float lo, float hi)
 {
@@ -125,6 +126,7 @@ void Map_Init(void)
     s_y = 0.0f;
     s_hd = 0.0f;
     s_odo = 0.0f;
+    s_cnt = 0.0f;
     s_st.mode = MAP_OFF;
 }
 
@@ -186,6 +188,12 @@ void Map_SetPose(int16_t x_mm, int16_t y_mm, float hd_deg)
 void Map_ResetOdometer(void)
 {
     s_odo = 0.0f;
+    s_cnt = 0.0f;
+}
+
+float Map_GetOdoCounts(void)
+{
+    return s_cnt;
 }
 
 float Map_GetOdoMm(void)
@@ -212,6 +220,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
         float ds_mm = ds_counts / cpm;
 
         s_odo += ds_mm;
+        s_cnt += ds_counts;
         s_hd += yaw_dps * ((float)dt * 0.001f);
         s_x += ds_mm * cos_deg(s_hd);
         s_y += ds_mm * sin_deg(s_hd);

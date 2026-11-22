@@ -129,8 +129,10 @@ void App_Poll(void)
         /* 模式仲裁：谁在开车只有这一处决定。
          *   地图模式（OPEN/HYBRID）优先，输出同样单位的目标速差/速度；
          *   否则走纯感知；两者都不用时退出循迹模式。 */
+        /* 位姿推算永远在跑：里程标定（MILE 命令）和模式切换都需要连续的里程。 */
+        Map_Step(ph, enc, yaw_dps, now);
+
         if (Map_GetMode() != MAP_OFF) {
-            Map_Step(ph, enc, yaw_dps, now);
             const MapStatus *ms = Map_Get();
             Balance_SetLineMode(1U);
             Balance_SetLineSteer(ms->steer);

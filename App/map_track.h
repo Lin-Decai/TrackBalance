@@ -65,5 +65,7 @@ const MapStatus *Map_Get(void);
 /* 里程标定：清空累计计数，用于"推车 1 米、读计数" */
 void     Map_ResetOdometer(void);
 float    Map_GetOdoMm(void);
+/* 自清零以来的**原始编码器计数**（左右平均累加），不做任何换算 */
+float    Map_GetOdoCounts(void);
 
 #endif /* MAP_TRACK_H */

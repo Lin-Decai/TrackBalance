@@ -466,6 +466,14 @@ static void comm_command(const char *text)
         }
     } else if (strcmp(text, "LINE P") == 0) {
         comm_line_params();
+    } else if (strcmp(text, "MILEC") == 0) {
+        Map_ResetOdometer();
+        Comm_SendText("OK MILEC\r\n");
+    } else if (strcmp(text, "MILE") == 0) {
+        char msg[96];
+        (void)snprintf(msg, sizeof(msg), "MILE CNT=%.0f MM=%.1f\r\n",
+                       (double)Map_GetOdoCounts(), (double)Map_GetOdoMm());
+        Comm_SendText(msg);
     } else if (strcmp(text, "MODE 0") == 0) {
         Map_SetMode(MAP_OFF);
         Line_Disable();
@@ -606,7 +614,7 @@ static void comm_command(const char *text)
     } else {
         Comm_SendText("HELP: GET|STATUS|PID|SAVE|MOTOR=|E(nable)|D(isable)|START|STOP|ESTOP|ZERO|CALGYRO|"
                       "RECOVER|SET KEY VAL|LINE ON|OFF|RESET|P|"
-                      "MODE 0|1|2|MAPC|MAPP x y|MPOS x y h|MAP|"
+                      "MODE 0|1|2|MAPC|MAPP x y|MPOS x y h|MAP|MILEC|MILE|"
                       "MOTOR=L|R|B:duty[-100..100]\r\n");
     }
 }

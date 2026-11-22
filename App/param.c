@@ -52,8 +52,12 @@ void Param_Init(void)
     /* ---- 预建图循迹 ----
      * map_cpm 必须实测：手推车走 1000mm，读编码器累计计数，
      * cpm = 计数 / 1000。它同时出现在位姿积分和转向换算两处。 */
-    g_params.map_cpm = 10.0f;        /* 占位值，标定后改 */
-    g_params.map_track_mm = 110.0f;  /* 轮距，待实测 */
+    /* 2026-11-22 实测标定：手推 1470mm，剔掉一次明显推短的 4905 后
+     * 取 5084/5024/4964/5014/5014/4974，平均 5012.3 -> 3.410 counts/mm
+     * （标准差 0.78%，3 米赛道累积误差约 ±23mm）。中位数法得 3.411，一致。 */
+    g_params.map_cpm = 3.410f;
+    /* 2026-11-22 实测：轮距 195mm（左右轮接地点中心距）。 */
+    g_params.map_track_mm = 195.0f;
     g_params.map_ld_mm = 80.0f;
     g_params.map_kff = 0.7f;
     g_params.map_kpos = 0.15f;
