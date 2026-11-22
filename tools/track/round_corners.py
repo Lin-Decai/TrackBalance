@@ -155,7 +155,7 @@ def emit_c_header(loops):
     return "\n".join(out) + "\n"
 
 
-def emit_js(loops):
+def emit_js(background, smoothed):
     def arr(points):
         return ", ".join("[%.4f, %.4f]" % (x / 1000.0, y / 1000.0) for x, y in points)
 
@@ -166,7 +166,7 @@ def emit_js(loops):
            " *            （固件用的是这一条；原图不动，方便对照改圆了多少）",
            " * J1/J2 交点在平滑时被钉住，环岛仍然精确接在交点上。 */",
            "export const loops = ["]
-    for lp in [item for item in loops if item["id"] != "full"]:
+    for lp in background:
         out.append("  {")
         out.append('    id: "%s", label: "%s",' % (lp["id"], lp["label"]))
         out.append("    points: [%s]," % arr(lp["raw_points"]))
@@ -174,7 +174,7 @@ def emit_js(loops):
     out.append("];")
     out.append("")
     out.append("export const smoothed = [")
-    for lp in loops:
+    for lp in smoothed:
         out.append("  {")
         out.append('    id: "%s", label: "%s",' % (lp["id"], lp["label"]))
         out.append("    points: [%s]," % arr(lp["points"]))
@@ -234,12 +234,15 @@ def main():
             "raw_points": full_pts, "raw_len": polyline_length(full_pts)}
 
     loops_out = [full] + [lp for lp in loops if lp["id"] in ("left", "right")]
-    loops_all = [full] + loops
+    # 上位机的平滑线只保留"完整一圈"这一条：
+    # 主环/环岛的独立平滑线会造成箭头叠加、悬停时各管各的，
+    # 而完整一圈本身已经包含它们。
+    loops_all = [full]
 
     with io.open(C_HEADER, "w", encoding="utf-8", newline="\n") as f:
         f.write(emit_c_header(loops_out))
     with io.open(JS_TRACK, "w", encoding="utf-8", newline="\n") as f:
-        f.write(emit_js(loops_all))
+        f.write(emit_js(loops, [full]))
 
     for lp in loops:
         new_len = polyline_length(lp["points"])
