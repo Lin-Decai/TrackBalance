@@ -38,6 +38,7 @@ typedef struct {
     uint8_t  running;     /* 1 = 已发车（MODE 只是选中来源） */
     uint8_t  rev;         /* 1 = 正在逆着点序走（上位机选了另一个环绕方向） */
     uint8_t  blocked;     /* 1 = 车头与路径方向夹角过大，已停止驱动（需重新摆位） */
+    float    hd0_deg;     /* 最近一次 MPOS 下发的朝向（诊断：和当前航向对比就知道车有没有自己转） */
     uint16_t wp;          /* 当前前视点索引（诊断） */
     uint16_t total;       /* 路径点总数 */
     float    x_mm;        /* 推算位置 */

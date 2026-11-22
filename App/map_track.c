@@ -409,6 +409,7 @@ void Map_SetPose(int16_t x_mm, int16_t y_mm, float hd_deg)
     s_x = (float)x_mm;
     s_y = (float)y_mm;
     s_hd = hd_deg;
+    s_st.hd0_deg = hd_deg;
     s_odo = 0.0f;
     s_st.wp = 0U;
     s_st.finished = 0U;
