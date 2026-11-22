@@ -720,15 +720,21 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         s_st.err = err;
         /* 粗档增益：偏差大时 Kp 翻倍（参考 main.c:19~20 的分段比例系数）。 */
         {
-            float kp_eff = (mag > LINE_COARSE_POS)
-                         ? (s_p.kp * LINE_COARSE_GAIN)
-                         : s_p.kp;
-            if (s_off_ms > 400U) {
-                kp_eff *= LINE_CURVE_GAIN;      /* 确认在过弯，再放大一倍 */
+            /* 增益分层【取最大值】而不是相乘。
+             * 原来粗档 ×2、过弯 ×2、急弯 ×2 会叠成 8 倍，
+             * 实测 |pos|=100 时 PP 到 24，过完 120° 一扫回线就冲到对面，
+             * 在 ±100 之间来回抽（表现为"被后面的十字带偏"）。
+             * 取最大值后最高 2 倍，PP 减半到 12。 */
+            float kp_gain = (mag > LINE_COARSE_POS) ? LINE_COARSE_GAIN : 1.0f;
+            if ((s_off_ms > 400U) && (LINE_CURVE_GAIN > kp_gain)) {
+                kp_gain = LINE_CURVE_GAIN;      /* 确认在过弯 */
             }
+            float kp_eff = s_p.kp * kp_gain;
             if (((photo->mask & 0x07U) == 0x07U) ||
                 ((photo->mask & 0x1CU) == 0x1CU)) {
-                kp_eff *= LINE_SHARP_GAIN;      /* 三路连压同侧 = 90° 直角弯 */
+                if (LINE_SHARP_GAIN > kp_gain) {
+                    kp_eff = s_p.kp * LINE_SHARP_GAIN;   /* 三路连压同侧 = 90° 直角弯 */
+                }
                 s_corner_sharp = 1U;            /* 掉头阈值用 135° */
                 s_sharp_ms = now_ms;
             } else if (photo->active >= 4U) {
@@ -738,7 +744,9 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
                 }
             } else if (((photo->mask & 0x1FU) == 0x03U) ||
                        ((photo->mask & 0x1FU) == 0x18U)) {
-                kp_eff *= LINE_MID_CURVE_GAIN;  /* 两路连压偏 1.5 间距 = 120° 弯 */
+                if (LINE_MID_CURVE_GAIN > kp_gain) {
+                    kp_eff = s_p.kp * LINE_MID_CURVE_GAIN;  /* 两路连压 = 120° 弯 */
+                }
             }
             {
                 /* 车头歪太多：位置不可信，让朝向项主导，避免 PP/PH 对冲僵持。 */
