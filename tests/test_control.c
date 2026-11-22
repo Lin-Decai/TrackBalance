@@ -288,7 +288,7 @@ static void test_map_track(void)
     /* 沿直线走：期望曲率应接近 0，转向量很小 */
     nearf(m->kappa, 0.0f);
 
-    /* 前视点朝左（+Y）→ 应当左转 → steer < 0（steer>0 是右转） */
+    /* 前视点朝左（+Y）→ 应当左转 → steer > 0（实车标定：steer>0 是左转） */
     Map_ClearPath();
     Map_AddPoint(500, 0);
     Map_AddPoint(500, 300);
@@ -298,9 +298,9 @@ static void test_map_track(void)
     Map_Step(&photo, &enc, 0.0f, 1000U);
     m = Map_Get();
     assert(m->kappa > 0.0f);
-    assert(m->steer < 0.0f);
+    assert(m->steer > 0.0f);
 
-    /* 前视点朝右（−Y）→ 应当右转 → steer > 0 */
+    /* 前视点朝右（−Y）→ 应当右转 → steer < 0 */
     Map_ClearPath();
     Map_AddPoint(500, 0);
     Map_AddPoint(500, -300);
@@ -310,7 +310,7 @@ static void test_map_track(void)
     Map_Step(&photo, &enc, 0.0f, 1010U);
     m = Map_Get();
     assert(m->kappa < 0.0f);
-    assert(m->steer > 0.0f);
+    assert(m->steer < 0.0f);
 
     Map_SetMode(MAP_OFF);
     puts("PASS: map odometry integration and pure-pursuit steer sign");
