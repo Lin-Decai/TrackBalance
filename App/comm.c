@@ -18,6 +18,9 @@
 
 #define COMM_RX_CAPACITY 128U
 #define COMM_LINE_CAPACITY 64U
+
+/* MOTOR= 台架测试的脉冲时长。原 app_config.h 的 MOTOR_PULSE_MS 已随清理删除。 */
+#define MOTOR_TEST_MS 300U
 #define COMM_TX_CAPACITY 1024U
 
 static uint8_t s_rx_byte;
@@ -389,7 +392,7 @@ static void comm_command(const char *text)
             (v < -100) || (v > 100)) {
             Comm_SendText("ERR MOTOR=L|R|B:duty[-100..100]\r\n");
         } else {
-            Line_SetEnabled(0U);
+            Line_Disable();
             Balance_SetLineMode(0U);
             Balance_Disable();
             Motor_Set((which != 1) ? (int16_t)v : 0, (which != 0) ? (int16_t)v : 0);
@@ -491,7 +494,7 @@ void Comm_Poll(void)
     comm_tx_service();
 
     if ((s_motor_active != 0U) &&
-        ((uint32_t)(HAL_GetTick() - s_motor_start) >= MOTOR_PULSE_MS)) {
+        ((uint32_t)(HAL_GetTick() - s_motor_start) >= MOTOR_TEST_MS)) {
         s_motor_active = 0U;
         Motor_Stop();
     }
