@@ -177,6 +177,7 @@ static uint16_t s_n;
 static const int16_t (*s_path)[2];
 static uint8_t  s_rev;                 /* 1 = 逆着点序走（上位机选了另一个环绕方向） */
 static uint8_t  s_run;                 /* 1 = 已发车（MODE 只选来源，START 才走） */
+static int8_t   s_rev_force = -1;      /* -1 自动判断，0/1 由上位机指定 */
 static uint16_t s_path_n;
 static MapStatus s_st;
 static uint32_t s_last_ms;
@@ -281,7 +282,12 @@ static void map_select_loop(float x, float y)
         float ex = (float)best_pts[best_i + 1U][0] - ax;
         float ey = (float)best_pts[best_i + 1U][1] - ay;
         float dot = (ex * cos_deg(s_hd)) + (ey * sin_deg(s_hd));
-        s_rev = (dot < 0.0f) ? 1U : 0U;
+
+        if (s_rev_force >= 0) {
+            s_rev = (uint8_t)s_rev_force;      /* 上位机明确指定，优先 */
+        } else {
+            s_rev = (dot < 0.0f) ? 1U : 0U;    /* 没指定才按车头朝向猜 */
+        }
     }
 
     if (s_rev != 0U) {
@@ -327,6 +333,11 @@ void Map_RunStop(void)
 uint8_t Map_IsRunning(void)
 {
     return s_run;
+}
+
+void Map_SetDir(int8_t dir)
+{
+    s_rev_force = (dir < 0) ? -1 : ((dir != 0) ? 1 : 0);
 }
 
 void Map_SetMode(MapMode m)
@@ -458,6 +469,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
     s_st.x_mm = s_x;
     s_st.y_mm = s_y;
     s_st.hd_deg = s_hd;
+    s_st.rev = s_rev;
     s_st.odo_mm = s_odo;
     s_st.steer = 0.0f;
     s_st.speed = 0.0f;

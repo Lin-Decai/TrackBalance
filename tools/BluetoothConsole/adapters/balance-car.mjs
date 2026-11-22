@@ -229,9 +229,13 @@ async function setPose(api, { x, y, points }) {
   const deg = (Math.atan2((by - ay) * sign, (bx - ax) * sign) * 180 / Math.PI + 360) % 360;
   const xmm = Math.round(x * 1000);
   const ymm = Math.round(y * 1000);
-  await expect(api, "MPOS " + xmm + " " + ymm + " " + (Math.round(deg * 10) % 3600), "OK MPOS");
+  /* 第 4 个参数是环绕方向：0 = 顺着点序（逆时针），1 = 逆着点序（顺时针）。
+   * 直接告诉固件，不再让它靠车头朝向猜 —— 之前这里猜错过。 */
+  await expect(api, "MPOS " + xmm + " " + ymm + " " + (Math.round(deg * 10) % 3600) +
+    " " + (clockwise ? 1 : 0), "OK MPOS");
   api.publish({ mapX: x, mapY: y });
-  return "起点 (" + xmm + ", " + ymm + ") mm · " + deg.toFixed(1) + "°";
+  return "起点 (" + xmm + ", " + ymm + ") mm · " + deg.toFixed(1) + "° · " +
+    (clockwise ? "顺时针" : "逆时针");
 }
 
 /* ---- 适配器 -------------------------------------------------------------- */

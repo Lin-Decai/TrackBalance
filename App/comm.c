@@ -525,14 +525,23 @@ static void comm_command(const char *text)
             Comm_SendText("OK MAPP\r\n");
         }
     } else if (strncmp(text, "MPOS ", 5U) == 0) {
+        /* MPOS x y h [dir]：h 单位 0.1°；dir 可选，0/1 指定环绕方向，省略则自动判断。 */
         char *end = 0;
         long x = strtol(text + 5, &end, 10);
         long y = (end != 0) ? strtol(end, &end, 10) : 0;
         float h = (end != 0) ? (float)strtod(end, &end) : 0.0f;
+        long dir = -1;
+        while ((end != 0) && (*end == ' ')) {
+            ++end;
+        }
+        if ((end != 0) && (*end != '\0')) {
+            dir = strtol(end, &end, 10);
+        }
         if (end == 0 || *end != '\0' || x < -30000 || x > 30000 ||
-            y < -30000 || y > 30000 || !isfinite(h)) {
-            Comm_SendText("ERR MPOS x y h(0.1deg)\r\n");
+            y < -30000 || y > 30000 || !isfinite(h) || dir > 1) {
+            Comm_SendText("ERR MPOS x y h(0.1deg) [dir]\r\n");
         } else {
+            Map_SetDir((int8_t)dir);
             Map_SetPose((int16_t)x, (int16_t)y, h * 0.1f);
             Comm_SendText("OK MPOS\r\n");
         }
