@@ -61,7 +61,10 @@ void Param_Init(void)
     g_params.map_track_mm = 195.0f;
     /* 前视距离 200mm：Ld=80 时小偏差就会算出超大曲率，请求量超限幅 8 倍。 */
     g_params.map_ld_mm = 200.0f;
-    g_params.map_kff = 0.7f;
+    /* 1.0 = 不再缩放：pure-pursuit 算出来的速差本身就有几何意义。
+     * 之前设 0.1（为了混合模式压低地图权重）会把正常转向砍掉 90%，
+     * 实测 κ 顶到上限时 steer 只有 -0.2，车该拐不拐直直冲出赛道。 */
+    g_params.map_kff = 1.0f;
     g_params.map_kpos = 0.15f;
     g_params.map_speed = 8.0f;
 }
