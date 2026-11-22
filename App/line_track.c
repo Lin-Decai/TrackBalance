@@ -628,9 +628,10 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
             }
         }
         /* 跨度 > 亮的位数 说明中间有断开 = 两条线（Y 字入口）。
-         * 原来要求恰好 2 路压线，实际进 Y 口最常见的是 3 路带缺口
-         * （例如 0x19 = bit0/3/4，中间 bit1/2 是空的），会被漏判。 */
-        uint8_t two_group = (cnt >= 2U && (uint8_t)(hi - lo + 1U) > cnt) ? 1U : 0U;
+         * 2026-11-22 曾放宽成 cnt>=2，结果在弯道/十字斜穿时（例如 0x1D）
+         * 就误触发，车提前强转、拐出去又拐回来。回退到"恰好 2 路压线"，
+         * 这一版在实车上确认能正确进环。 */
+        uint8_t two_group = (cnt == 2U && (uint8_t)(hi - lo + 1U) > cnt) ? 1U : 0U;
         int8_t side = ((m & 0x01U) != 0U) ? (int8_t)-1
                     : (((m & 0x10U) != 0U) ? (int8_t)1 : (int8_t)0);
         /* 0x11 是两个最外侧同时压线，分不出往哪边拐，不当作环岛。 */
@@ -669,7 +670,6 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     } else if (s_ring_mode != 0U) {
         /* ---------- 环岛内：陀螺主导 + 光电微调，不跑任何普通循迹逻辑 ---------- */
         float hd_err;
-        float mag_pos;
 
         s_ring_hd += s_yaw_dps * ((float)dt * 0.001f);
         /* 用指令速度推算本段已走里程（line_track 拿不到编码器） */
@@ -677,13 +677,12 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         /* 绕环方向：左分支(side=-1)时车头朝左转，航向积分增大。 */
         hd_err = ((s_ring_side < 0) ? 1.0f : -1.0f)
                * g_params.ring_turn_deg * (float)s_ring_k - s_ring_hd;
-        mag_pos = (s_pos_f < 0.0f) ? -s_pos_f : s_pos_f;
 
         /* 换段：上一段已转完（航向误差小）且横向偏差变大（到角了） */
-        if (s_ring_k < RING_SEGS &&
-            ((hd_err < 0.0f) ? -hd_err : hd_err) < RING_TURN_DONE &&
-            ((mag_pos > g_params.ring_pos_trig) || (s_ring_odo >= g_params.ring_side_cnt)) &&
-            (uint32_t)(now_ms - s_ring_turn_ms) > 300U) {
+        /* 换段只看里程：六边形每条边等长，"走了够一条边"是最可靠的先验。
+         * 原来还要求 |pos|>40，但刚进环时车还没摆正，pos 是扫掠过程的瞬时值，
+         * 会立刻满足 -> RK 从 0 直接跳到 1 -> 目标航向跳到 120 度 -> 猛打丢线。 */
+        if (s_ring_k < RING_SEGS && (s_ring_odo >= g_params.ring_side_cnt)) {
             ++s_ring_k;
             s_ring_odo = 0.0f;
             s_ring_turn_ms = now_ms;
