@@ -303,16 +303,15 @@ export const balance = {
     },
     {
       label: "赛道", columns: 2, modules: {
-        /* 两个并列按钮，选中的常亮 —— 比"开关"直观：
-         * 之前是开关，关掉时叫"逆时针"但按钮上写的是"顺时针"，很容易看反。
-         * 方向只决定下一次点中心线时的朝向与行驶方向，改完要重新点一次赛道图。 */
-        ccw: {
-          label: "逆时针", bind: "direction", selectedWhen: (v) => (v ?? 0) === 0,
-          run: (_api) => { clockwise = false; return 0; },
-        },
-        cw: {
-          label: "顺时针", bind: "direction", selectedWhen: (v) => v === 1,
-          run: (_api) => { clockwise = true; return 1; },
+        /* 一个按钮来回切，按钮文字始终显示"当前"方向 —— 不会看反。
+         * 方向只决定下一次点中心线时的朝向与行驶方向，切完要重新点一次赛道图。 */
+        direction: {
+          label: "方向：逆时针", bind: "direction",
+          labelOf: (v) => "方向：" + ((v ?? 0) === 1 ? "顺时针" : "逆时针"),
+          run: (_api) => {
+            clockwise = !clockwise;
+            return clockwise ? 1 : 0;
+          },
         },
         map: {
           type: "xy", label: "中心线与推算位姿", equalScale: true, wide: true,

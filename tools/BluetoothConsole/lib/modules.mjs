@@ -69,7 +69,10 @@ export function controlView(document, id, spec, request) {
     release: contact?.finish,
     update(value, enabled, held, unconfirmed) {
       node.disabled = !enabled && !held;
-      const label = action.label + (unconfirmed ? " · 待确认" : "");
+      /* labelOf 可以让按钮文字跟着当前值变（例如"方向：逆时针/顺时针"）。 */
+      const base = typeof action.labelOf === "function"
+        ? String(action.labelOf(value)) : action.label;
+      const label = base + (unconfirmed ? " · 待确认" : "");
       if (node.textContent !== label) node.textContent = label;
       if (toggle) {
         active = Boolean(value ?? spec.initial ?? false);
