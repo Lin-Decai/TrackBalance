@@ -283,11 +283,13 @@ static void map_select_loop(float x, float y)
         float ey = (float)best_pts[best_i + 1U][1] - ay;
         float dot = (ex * cos_deg(s_hd)) + (ey * sin_deg(s_hd));
 
-        if (s_rev_force >= 0) {
-            s_rev = (uint8_t)s_rev_force;      /* 上位机明确指定，优先 */
-        } else {
-            s_rev = (dot < 0.0f) ? 1U : 0U;    /* 没指定才按车头朝向猜 */
-        }
+        /* 环绕方向一律由车头朝向决定。
+         * 车头朝向是物理事实（用户手动摆放 + MPOS 指定），
+         * 若允许外部参数（s_rev_force）覆盖成相反方向，就会出现
+         * "车头朝 +X、路径往 -X 走"的退化状态：前视点落在车正后方，
+         * 小角度近似失效，曲率算不出来，车直冲然后乱转（2026-11-22 实测）。
+         * 因此 s_rev_force 只保留接口，不再参与判断。 */
+        s_rev = (dot < 0.0f) ? 1U : 0U;
     }
 
     if (s_rev != 0U) {
@@ -540,6 +542,23 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             const int16_t *pb = map_pt((uint16_t)(seg + 1U));
             cx = (float)pa[0] + (seg_t * ((float)pb[0] - (float)pa[0]));
             cy = (float)pa[1] + (seg_t * ((float)pb[1] - (float)pa[1]));
+        }
+
+        /* ①' 方向一致性保护：车头与所在段方向夹角超过 75 度就不驱动。
+         * 这种状态下前视点在车身后方，pure-pursuit 的小角度近似完全失效，
+         * 硬驱动只会让车原地打转。宁可停住等用户重新摆位。 */
+        {
+            const int16_t *qa = map_pt(seg);
+            const int16_t *qb = map_pt((uint16_t)(seg + 1U));
+            float ex = (float)qb[0] - (float)qa[0];
+            float ey = (float)qb[1] - (float)qa[1];
+            float len = sqrt_f((ex * ex) + (ey * ey));
+            float dot = (ex * cos_deg(s_hd)) + (ey * sin_deg(s_hd));
+            if ((len > 0.5f) && ((dot / len) < 0.26f)) {   /* cos75° */
+                s_st.blocked = 1U;
+                return;
+            }
+            s_st.blocked = 0U;
         }
 
         /* ② 终点：已经走到最后一段且离末点足够近 */

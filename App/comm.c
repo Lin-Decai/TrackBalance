@@ -549,9 +549,9 @@ static void comm_command(const char *text)
         const MapStatus *m = Map_Get();
         char msg[176];
         (void)snprintf(msg, sizeof(msg),
-                       "MAP MODE=%u RUN=%u SRV=%u RDY=%u N=%u WP=%u FIN=%u X=%.0f Y=%.0f "
+                       "MAP MODE=%u RUN=%u SRV=%u BLK=%u RDY=%u N=%u WP=%u FIN=%u X=%.0f Y=%.0f "
                        "HD=%.1f ODO=%.0f DS=%.0f K=%.5f ST=%.1f SP=%.1f YB=%.2f\r\n",
-                       (unsigned)m->mode, (unsigned)m->running, (unsigned)m->rev,
+                       (unsigned)m->mode, (unsigned)m->running, (unsigned)m->rev, (unsigned)m->blocked,
                        (unsigned)m->ready, (unsigned)m->total,
                        (unsigned)m->wp, (unsigned)m->finished,
                        (double)m->x_mm, (double)m->y_mm, (double)m->hd_deg,
