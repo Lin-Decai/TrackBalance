@@ -41,7 +41,7 @@
       onLink: (link) => terminal?.setLink(link),
     });
 
-    terminal = mountTerminal(root.querySelector('[data-ui="terminal"]'));
+    terminal = mountTerminal(root.querySelector('[data-ui="terminal"]'), () => showView("tune"));
 
     const dashboard = root.querySelector(".dashboard");
     const views = [...root.querySelectorAll("[data-view]")];

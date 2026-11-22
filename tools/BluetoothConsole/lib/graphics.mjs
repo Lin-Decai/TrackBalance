@@ -122,7 +122,7 @@ export function xyView(document, id, spec, request, canRun) {
   const layer = element("svg", { overflow: "hidden" });
   svg.append(grid, layer);
   const output = document.createElement("output");
-  output.textContent = "点选坐标点或线段";
+  output.textContent = spec.hint ?? "点选坐标点或线段";
   node.append(heading, svg, output);
 
   let selected;

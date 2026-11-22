@@ -53,7 +53,9 @@ export function controlView(document, id, spec, request) {
   node.classList.toggle("stop", Boolean(spec.stop));
   node.classList.toggle("primary", spec.variant === "primary");
   node.classList.toggle("ghost", spec.variant === "ghost");
+  node.classList.toggle("critical", spec.variant === "critical");
   node.classList.toggle("wide", Boolean(spec.wide));
+  if (spec.title) node.title = spec.title;
   const toggle = type === "toggle";
   let active = false;
   let contact;
@@ -77,6 +79,11 @@ export function controlView(document, id, spec, request) {
       if (toggle) {
         active = Boolean(value ?? spec.initial ?? false);
         node.setAttribute("aria-pressed", String(active));
+        /* 发车开关在"行驶中"时显示成停车按钮：文字和危险色一起变，
+         * 避免状态和动作混在一起看不出来。 */
+        if (typeof action.stopWhen === "function") {
+          node.classList.toggle("stop", Boolean(action.stopWhen(value)));
+        }
       } else if (typeof action.selectedWhen === "function") {
         /* 单选组：同一个 bind 键的多个按钮，用各自的 selectedWhen 决定谁高亮。
          * 样式复用已有的 [aria-pressed="true"] 规则，不需要新 CSS。 */
@@ -154,6 +161,7 @@ function sliderView(document, id, action, request) {
   node.dataset.module = id;
   node.dataset.orientation = orientation;
   node.classList.toggle("wide", action.wide ?? orientation === "horizontal");
+  if (action.title) node.title = action.title;
   const heading = document.createElement("span");
   heading.className = "slider-heading";
   const name = document.createElement("span");
@@ -265,6 +273,15 @@ export function dataView(document, id, spec) {
     fill.style.width = Math.abs(end - zero) + "%";
     fill.classList.toggle("negative", end < zero);
   } };
+}
+
+/* 静态说明：放在控件旁边解释"这一步会发生什么"，
+ * 比把所有操作写进 README 更靠近使用现场。 */
+export function noteView(document, spec) {
+  const node = document.createElement("p");
+  node.className = "module-note";
+  node.textContent = spec.text ?? "";
+  return { node };
 }
 
 export function statusView(document, spec) {

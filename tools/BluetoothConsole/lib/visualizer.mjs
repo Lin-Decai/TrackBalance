@@ -1,6 +1,6 @@
 import { connectDevice } from "./transport.mjs";
 import { Capture, channelFor, chartFor, drawPlot, formatValue, frameIndexAt } from "./telemetry.mjs";
-import { consoleView, controlView, dataView, definition, panelsFor, statusView } from "./modules.mjs";
+import { consoleView, controlView, dataView, definition, noteView, panelsFor, statusView } from "./modules.mjs";
 import { imageView, xyView } from "./graphics.mjs";
 
 const dashboard = `
@@ -13,6 +13,7 @@ const dashboard = `
           <button type="button" data-view="serial" aria-pressed="false">串口</button>
         </div>
         <div class="connection-indicator" data-ui="connection" role="status"></div>
+        <div class="topbar-panels" data-ui="topbar-panels"></div>
         <div class="theme-switch" role="group" aria-label="界面主题">
           <button type="button" data-theme-choice="light" aria-pressed="false">浅色</button>
           <button type="button" data-theme-choice="dark" aria-pressed="false">深色</button>
@@ -27,38 +28,39 @@ const dashboard = `
         <label>项目适配器<select data-ui="adapter"></select></label>
         <label>连接方式<select data-ui="transport"></select></label>
         <button type="button" class="primary" data-ui="connect"></button>
-        <p class="help" data-ui="notice" role="status"></p>
+        <p class="setup-state" data-ui="setup-state" role="status"></p>
+        <p class="setup-hint">先在系统里配对 VG6328A 蓝牙，再选择对应 COM 口。</p>
       </section>
       <div class="registered-panels" data-ui="sidebar-panels"></div>
     </aside>
     <div class="main-column">
-      <section class="chart-panel">
-        <div class="panel-heading">
-          <div>
-            <h2>采集记录</h2>
-            <div class="capture-meta">
-              <span data-ui="capture-status" aria-live="polite"></span>
-              <div class="log-links" data-ui="log-links"></div>
-            </div>
-          </div>
+      <div class="workbar">
+        <div class="workbar-left">
+          <span class="work-label" data-ui="work-label">实时调试</span>
+          <div class="panel-tabs" data-ui="panel-tabs" role="group" aria-label="项目面板" hidden></div>
+        </div>
+        <div class="capture-tools">
+          <span class="capture-status" data-ui="capture-status" aria-live="polite"></span>
+          <div class="log-links" data-ui="log-links"></div>
           <button type="button" class="primary" data-ui="capture">开始采集</button>
         </div>
-        <div class="panel-tabs" data-ui="panel-tabs" role="group" aria-label="项目面板" hidden></div>
-        <div class="chart-controls" data-ui="chart-controls" hidden>
-          <div class="time-controls">
-            <div class="timeline">
-              <div class="timeline-label"><span>采集时间</span><output data-ui="time-readout"></output></div>
-              <input type="range" data-ui="time-slider" min="0" max="0" step="1" value="0" aria-label="采集时间">
-            </div>
-            <button type="button" data-ui="follow">暂停画面</button>
+      </div>
+      <p class="guidance" data-ui="guide" role="status"></p>
+      <div class="chart-controls" data-ui="chart-controls" hidden>
+        <div class="time-controls">
+          <div class="timeline">
+            <div class="timeline-label"><span>回看时间</span><output data-ui="time-readout"></output></div>
+            <input type="range" data-ui="time-slider" min="0" max="0" step="1" value="0" aria-label="回看时间">
           </div>
+          <button type="button" data-ui="follow">暂停画面</button>
         </div>
-        <div class="registered-panels" data-ui="main-panels"></div>
-        <div class="registered-panels" data-ui="footer-panels"></div>
-      </section>
+      </div>
+      <div class="registered-panels" data-ui="main-panels"></div>
+      <div class="registered-panels" data-ui="footer-panels"></div>
     </div>
   </div>
-  <section class="terminal" data-ui="terminal" hidden></section>`;
+  <section class="terminal" data-ui="terminal" hidden></section>
+  <div class="toast" data-ui="toast" role="status" aria-live="polite" hidden></div>`;
 
 const transportLabels = { ble: "低功耗蓝牙（BLE）", serial: "蓝牙 SPP / COM 串口" };
 const clock = () => new Date().toLocaleTimeString("zh-CN", { hour12: false });

@@ -82,7 +82,10 @@ static float cos_deg(float d)
 
 
 #define MAP_FINISH_MM 60.0f    /* 距终点这么近就认为走完了 */
-#define MAP_DIF_RATIO 0.8f     /* 差速 / 平均速度 上限，保证内轮不反转 */
+/* 差速 / 平均速度 上限。1.0 = 允许内轮完全停转，此时最小转弯半径 = 轮距 = 195mm。
+ * 原来 0.8（半径 244mm）在 J1 那种 400mm 内要转 90 度的位置不够用，
+ * 实测车切内道后前视点甩到对侧，越纠越偏。 */
+#define MAP_DIF_RATIO 1.0f
 
 /* 曲率上限：半径不小于 250mm。
  * 实测 Ld=80 时，偏 100mm 就能算出 κ=0.031（半径 32mm），换算成速差要 ±22，
@@ -90,6 +93,11 @@ static float cos_deg(float d)
  * 车必然冲过头再反向满舵，表现为左右甩。
  * 而本车物理最小半径就是 轮距/0.8 ≈ 244mm，算得再大也做不到，所以直接截断。 */
 #define MAP_KAPPA_MAX (1.0f / 250.0f)
+
+/* 前视距离 = 每单位轮速对应的毫米数 × 轮速，上限仍由 M_LD 决定。
+ * 8 counts/10ms 时约 8×13=104mm，正好能咬住 J1 的 V 形路段。 */
+#define MAP_LD_PER_COUNT 13.0f
+#define MAP_LD_MIN_MM    100.0f
 
 #include "track_path.h"   /* 圆角化后的三条环线，由 tools/track/round_corners.py 生成 */
 
@@ -449,7 +457,22 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
      *      前视点一直指在车身后方（实测 DS=355153、目标 596mm 在背后）。
      * 正确做法：先找路径上离车最近的点，再沿路径往前量 Ld，段内做插值。 */
     {
-        float ld = (g_params.map_ld_mm > 10.0f) ? g_params.map_ld_mm : 10.0f;
+        /* 前视距离随速度自适应：Ld = K·v，再夹在 [下限, M_LD] 之间。
+         * 固定 200mm 时，J1 那种"下行 266mm 再折回"的 V 形路段会被整段跨过 ——
+         * 前视点落到对面那条腿上，车直接抄近路（2026-11-22 实测）。
+         * 下限 100mm：再短会因为曲率对位置误差过于敏感而左右摆。 */
+        float ld_cfg = (g_params.map_ld_mm > 10.0f) ? g_params.map_ld_mm : 10.0f;
+        float ld = ld_cfg;
+        {
+            float v_counts = g_params.map_speed;      /* counts/10ms */
+            float scaled = v_counts * MAP_LD_PER_COUNT;   /* mm */
+            if (scaled < ld) {
+                ld = scaled;
+            }
+            if (ld < MAP_LD_MIN_MM) {
+                ld = MAP_LD_MIN_MM;
+            }
+        }
         uint16_t seg = 0U;
         float seg_t = 0.0f;
         float best = 1e18f;

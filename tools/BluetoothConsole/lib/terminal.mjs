@@ -5,6 +5,7 @@ const encoder = new TextEncoder();
 const MARKUP = `
   <div class="terminal-bar">
     <span class="terminal-state" data-terminal="state">未连接</span>
+    <button type="button" class="ghost" data-terminal="connect">去「调参」连接</button>
   </div>
   <div class="terminal-panes">
     <section class="terminal-pane">
@@ -36,10 +37,11 @@ const MARKUP = `
     <button type="submit" class="primary" data-terminal="send" disabled>发送</button>
   </form>`;
 
-export function mountTerminal(container) {
+export function mountTerminal(container, onConnect) {
   container.innerHTML = MARKUP;
   const node = (name) => container.querySelector(`[data-terminal="${name}"]`);
   const state = node("state");
+  const connect = node("connect");
   const sendLog = node("send-log");
   const receiveLog = node("receive-log");
   const sentCount = node("sent");
@@ -95,6 +97,7 @@ export function mountTerminal(container) {
     link = next;
     state.textContent = next ? "已连接 · " + next.name : "未连接，先在「调参」连接设备";
     state.dataset.open = String(Boolean(next));
+    connect.hidden = Boolean(next);
     field.disabled = sendButton.disabled = !next;
     if (next) field.focus();
   }
@@ -123,6 +126,7 @@ export function mountTerminal(container) {
   }
 
   form.addEventListener("submit", send);
+  connect.addEventListener("click", () => onConnect?.());
   copySend.addEventListener("click", () => copy(sendLog, copySend));
   copyReceive.addEventListener("click", () => copy(receiveLog, copyReceive));
   clearSend.addEventListener("click", () => {
