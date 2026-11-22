@@ -44,5 +44,8 @@
 #define MOTOR_STALL_DUTY       85
 #define MOTOR_STALL_SPEED      3      /* counts/控制周期，10ms 周期下约等于静止 */
 #define MOTOR_STALL_MS         800U
+/* 单侧一直不转（另一侧在转、这一侧被要求出力）持续多久判故障。
+ * 编码器失效和单侧轮子顶死对上层是同一现象，统一按堵转处理。 */
+#define MOTOR_ONE_SIDE_MS      800U
 
 #endif /* APP_CONFIG_H */

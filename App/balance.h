@@ -20,7 +20,7 @@ typedef struct {
 } BalanceOutput;
 
 /* PID 可视化用：每个控制环「本拍实际使用的」目标值和实际值成对返回。
- * 由 comm.c 的 PID 命令打包成一行发给 PC 端 tools/BalanceCarControl。 */
+ * 由 comm.c 的 PID 命令打包成一行发给上位机（tools/BluetoothConsole 的曲线页）。 */
 typedef struct {
     float target;
     float actual;
@@ -60,7 +60,7 @@ void Balance_StartTurnTest(float bias, uint32_t ms);
  * line_speed 覆盖 g_params.target_speed；单位 counts/10ms。
  * line_steer 为目标速差（counts/10ms，右转为正），由 TurnPID 执行。 */
 void Balance_SetLineMode(uint8_t on);
-void Balance_SetLineSteer(float dif_pwm);
+void Balance_SetLineSteer(float speed_diff);
 void Balance_SetLineSpeed(float speed);
 
 /* 角度环（对应江协 Count0>=10 那一段，100Hz）：

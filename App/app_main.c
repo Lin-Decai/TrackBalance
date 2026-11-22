@@ -92,8 +92,8 @@ void App_Poll(void)
     }
 
     /* 角度环节拍：control_period_ms（默认 10ms = 100Hz）。 */
-    if ((uint32_t)(now - s_last_control) >= g_params.control_period_ms) {
-        uint32_t elapsed = now - s_last_control;
+    uint32_t elapsed = now - s_last_control;
+    if (elapsed >= g_params.control_period_ms) {
         s_last_control = now;
         s_dt_s = (float)elapsed / 1000.0f;
 
@@ -225,10 +225,8 @@ void App_Poll(void)
                 s_stall_ms = 0U;
                 s_enc_ms = 0U;
             }
-#endif
-#if APP_STALL_PROTECT
-            else if (s_enc_ms >= 800U) {
-                /* 600ms 内一侧始终为 0、另一侧在转：编码器失效或单侧堵转。
+            else if (s_enc_ms >= MOTOR_ONE_SIDE_MS) {
+                /* 一侧在转、另一侧持续为 0：编码器失效或单侧堵转。
                  * 不停车的话转向环会把这当成"车在偏"，越纠越偏直到原地打转。 */
                 Balance_DisableWithReason(BAL_WHY_STALL);
                 Line_Disable();
@@ -242,7 +240,10 @@ void App_Poll(void)
             }
         } else {
 #if APP_STALL_PROTECT
+            /* 退出平衡时两个计时器都要清：留着旧值会让下次 ENABLE 后
+             * 提前触发保护（看起来像"一开平衡就停机"）。 */
             s_stall_ms = 0U;
+            s_enc_ms = 0U;
 #endif
         }
     }

@@ -274,6 +274,8 @@ static void test_map_track(void)
     Map_AddPoint(1000, 0);
     Map_AddPoint(2000, 0);
     Map_SetPose(0, 0, 0.0f);
+    /* 必须先进地图模式：MAP_OFF 时 Map_Step 直接返回，下面的曲率断言就成了空检查。 */
+    Map_SetMode(MAP_OPEN);
 
     /* 每拍左右各 100 计数 = 10mm；跑 50 拍 = 500mm */
     enc.speed_l = 100;

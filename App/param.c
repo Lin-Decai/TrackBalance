@@ -48,7 +48,6 @@ void Param_Init(void)
     g_params.yaw_bias_dps = 0.0f;   /* CALGYRO 一起标定 */
 
     g_params.target_speed = 0.0f;
-    g_params.test_speed = 10.0f;
 
     /* ---- 预建图循迹 ----
      * map_cpm 必须实测：手推车走 1000mm，读编码器累计计数，
@@ -56,16 +55,8 @@ void Param_Init(void)
     /* 2026-11-22 实测标定：手推 1470mm，剔掉一次明显推短的 4905 后
      * 取 5084/5024/4964/5014/5014/4974，平均 5012.3 -> 3.410 counts/mm
      * （标准差 0.78%，3 米赛道累积误差约 ±23mm）。中位数法得 3.411，一致。 */
-    /* 环岛：六边形边长 273~376mm（取自预建图），按 3.41 counts/mm 取 1100 */
     /* 环内纯陀螺开环。半径由 速差 = v·W/R 随速度自动缩放，改速度不改轨迹。 */
     g_params.ring_speed = 8.0f;
-    g_params.ring_hd_k = 0.35f;
-    g_params.ring_pos_k = 0.05f;
-    g_params.ring_turn_deg = 60.0f;
-    g_params.ring_side_cnt = 1100.0f;
-    g_params.ring_pos_trig = 40.0f;
-    g_params.ring_speed_k = 0.60f;
-    g_params.ring_turn_out = 40.0f;   /* 当前未使用，保留键位 */
     /* 环内跑圆半径【设定值】mm。这是控制量，不是几何尺寸：
      *   速差 = 速度 × 轮距 / R  ->  R 越小，转向越急、实际圆越小。
      * 速度不影响圆的大小（走多远和转多少同时变，约掉了），只影响一圈的时间。
@@ -74,18 +65,13 @@ void Param_Init(void)
      *   150 太小、300 偏外、240 刚好  <- 最终取值
      * 曾把 400 当成"更紧"（方向理解反了），车直接跑到环岛外面。 */
     g_params.ring_radius_mm = 240.0f;
-    g_params.ring_hold = 400U;
-    g_params.ring_cool = 800U;
-    /* R=300mm 时一圈约 1.88m，速度 6 计数/10ms(176mm/s) 需要约 10.7s，
+    /* R=240mm 时一圈约 1.5m，速度 8 计数/10ms(235mm/s) 需要约 6.4s，
      * 留一倍余量防止死区导致跑不完 */
     g_params.ring_timeout_ms = 20000U;
     /* 出环后 30 秒内不再识别环岛：否则跑完一圈回到同一个 Y 口会立刻再进 */
     g_params.ring_cool_ms = 30000U;
     /* 跑完 360° 后先盲走直行 3 秒，把车带离 Y 口再恢复感知 */
     g_params.ring_straight_ms = 3000U;
-    /* 保留字段但已不使用：删掉会让 AppParams 变短、Flash 里的参数记录失效，
-     * 用户刚调好的整定值会被清掉。功能已撤销（检测到 Y 口立刻起转）。 */
-    g_params.ring_delay_ms = 0U;
 
     /* ---- 预建图循迹（map_track）---- */
     g_params.map_cpm = 3.410f;

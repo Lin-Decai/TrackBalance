@@ -99,7 +99,7 @@ static void comm_report(void)
         "STEER=%.1f ER=%.1f PP=%.2f PD=%.2f PY=%.2f PH=%.2f "
         "GZ=%.1f HD=%.1f P=%.1f "
         "TUR=%.1f SL=%d SR=%d PL=%d PR=%d "
-        "RC=%u OF=%u RG=%u RK=%u IMU=%d CFG=%.3g,%.3g,%.3g,%d\r\n",
+        "RC=%u OF=%u RG=%u IMU=%d CFG=%.3g,%.3g,%.3g,%d\r\n",
         (unsigned)Balance_IsEnabled(), (unsigned)Balance_GetDisableReason(),
         /* RUN 统一表示"车是否在跑"：地图模式下取地图的运行状态，
          * 否则取循迹层的。这样上位机不必区分两套状态。 */
@@ -121,7 +121,7 @@ static void comm_report(void)
         (double)Imu_GyrToDps(imu->gz), (double)l->head_deg, (double)a->pitch_deg,
         (double)o->turn_out,
         (int)e->speed_l, (int)e->speed_r, (int)o->left, (int)o->right,
-        (unsigned)l->recover_ms, (unsigned)l->off_ms, (unsigned)l->ring, (unsigned)l->ring_k,
+        (unsigned)l->recover_ms, (unsigned)l->off_ms, (unsigned)l->ring,
         st->init_code,
         (double)lp->kp, (double)lp->kd, (double)lp->kd_yaw, (int)lp->pos_dead);
     Comm_SendText(len >= 0 && (size_t)len < sizeof(message)
@@ -162,7 +162,6 @@ static const LpDef kLpDefs[] = {
     /* 速度 */
     LP_DEF("L_BASE",       LP_F32, speed_base,         0.0f,  60.0f),
     LP_DEF("L_STRAIGHT",   LP_F32, speed_straight,     0.0f,  60.0f),
-    LP_DEF("L_STRAIGHTMS", LP_U16, straight_ms,        10.0f, 5000.0f),
     /* 丢线 */
     LP_DEF("L_LOSTMS",     LP_U16, lost_ms,            10.0f, 2000.0f),
     LP_DEF("L_SEARCH",     LP_F32, search_steer,       0.0f,  30.0f),
@@ -358,61 +357,25 @@ static void comm_set(const char *arg)
         g_params.map_cpm = v;
     } else if (strcmp(key, "R_SPEED") == 0) {
         g_params.ring_speed = v;
-    } else if (strcmp(key, "R_HD") == 0) {
-        g_params.ring_hd_k = v;
-    } else if (strcmp(key, "R_POS") == 0) {
-        g_params.ring_pos_k = v;
-    } else if (strcmp(key, "R_DEG") == 0) {
-        g_params.ring_turn_deg = v;
-    } else if (strcmp(key, "R_SIDE") == 0) {
-        g_params.ring_side_cnt = v;
-    } else if (strcmp(key, "R_TRIG") == 0) {
-        g_params.ring_pos_trig = v;
-    } else if (strcmp(key, "R_SK") == 0) {
-        g_params.ring_speed_k = v;
     } else if (strcmp(key, "R_STRAIGHT") == 0) {
         if (v < 0.0f || v > 10000.0f) {
             Comm_SendText("ERR R_STRAIGHT 0..10000 ms\r\n");
             return;
         }
         g_params.ring_straight_ms = (uint32_t)v;
-    } else if (strcmp(key, "R_DELAY") == 0) {
-        if (v < 0.0f || v > 3000.0f) {
-            Comm_SendText("ERR R_DELAY 0..3000 ms\r\n");
-            return;
-        }
-        g_params.ring_delay_ms = (uint32_t)v;
     } else if (strcmp(key, "R_RADIUS") == 0) {
         if (v < 100.0f || v > 800.0f) {
             Comm_SendText("ERR R_RADIUS 100..800\r\n");
             return;
         }
         g_params.ring_radius_mm = v;
-    } else if (strcmp(key, "R_TURN") == 0) {
-        if (v < 5.0f || v > 60.0f) {
-            Comm_SendText("ERR R_TURN 5..60\r\n");
-            return;
-        }
-        g_params.ring_turn_out = v;
-    } else if (strcmp(key, "R_HOLD") == 0) {
-        if (v < 0.0f || v > 3000.0f) {
-            Comm_SendText("ERR R_HOLD 0..3000\r\n");
-            return;
-        }
-        g_params.ring_hold = (uint32_t)v;
     } else if (strcmp(key, "R_COOL") == 0) {
-        /* 现在单位是毫秒：出环后多久才允许再次识别环岛 */
+        /* 单位是毫秒：出环后多久才允许再次识别环岛 */
         if (v < 0.0f || v > 120000.0f) {
             Comm_SendText("ERR R_COOL 0..120000 ms\r\n");
             return;
         }
         g_params.ring_cool_ms = (uint32_t)v;
-    } else if (strcmp(key, "R_COOL_OLD") == 0) {
-        if (v < 0.0f || v > 5000.0f) {
-            Comm_SendText("ERR R_COOL 0..5000\r\n");
-            return;
-        }
-        g_params.ring_cool = (uint32_t)v;
     } else if (strcmp(key, "R_TMO") == 0) {
         if (v < 2000.0f || v > 60000.0f) {
             Comm_SendText("ERR R_TMO 2000..60000\r\n");
@@ -488,7 +451,7 @@ static void comm_set(const char *arg)
     Comm_SendText("OK SET\r\n");
 }
 
-/* PID 可视化回执（PC 端 tools/BalanceCarControl 的「PID 曲线」页用）。
+/* PID 可视化回执（上位机 tools/BluetoothConsole 的「调参」页曲线用）。
  * T  = 回执时刻
  * V  = 各环是否已开始计算（bit0 角度 / bit1 速度 / bit2 转向）
  * A  = 角度环 目标,实际
@@ -558,14 +521,13 @@ static void comm_command(const char *text)
                        (double)g_params.map_speed, (double)g_params.map_oscale);
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
-                       "PARAM R_SPEED=%.1f R_RADIUS=%.0f R_SK=%.2f R_COOL=%u "
-                       "R_TMO=%u R_STRAIGHT=%u R_DELAY=%u\r\n",
+                       "PARAM R_SPEED=%.1f R_RADIUS=%.0f R_COOL=%u "
+                       "R_TMO=%u R_STRAIGHT=%u\r\n",
                        (double)g_params.ring_speed,
                        (double)g_params.ring_radius_mm,
-                       (double)g_params.ring_speed_k,
                        (unsigned)g_params.ring_cool_ms,
                        (unsigned)g_params.ring_timeout_ms,
-                       (unsigned)g_params.ring_straight_ms, (unsigned)g_params.ring_delay_ms);
+                       (unsigned)g_params.ring_straight_ms);
         Comm_SendText(msg);
     } else if (strcmp(text, "PID") == 0) {
         comm_pid_report();
@@ -668,23 +630,15 @@ static void comm_command(const char *text)
             Comm_SendText("OK MAPP\r\n");
         }
     } else if (strncmp(text, "MPOS ", 5U) == 0) {
-        /* MPOS x y h [dir]：h 单位 0.1°；dir 可选，0/1 指定环绕方向，省略则自动判断。 */
+        /* MPOS x y h：位置 mm，h 单位 0.1°。环绕方向由车头朝向自动判定。 */
         char *end = 0;
         long x = strtol(text + 5, &end, 10);
         long y = (end != 0) ? strtol(end, &end, 10) : 0;
         float h = (end != 0) ? (float)strtod(end, &end) : 0.0f;
-        long dir = -1;
-        while ((end != 0) && (*end == ' ')) {
-            ++end;
-        }
-        if ((end != 0) && (*end != '\0')) {
-            dir = strtol(end, &end, 10);
-        }
         if (end == 0 || *end != '\0' || x < -30000 || x > 30000 ||
-            y < -30000 || y > 30000 || !isfinite(h) || dir > 1) {
-            Comm_SendText("ERR MPOS x y h(0.1deg) [dir]\r\n");
+            y < -30000 || y > 30000 || !isfinite(h)) {
+            Comm_SendText("ERR MPOS x y h(0.1deg)\r\n");
         } else {
-            Map_SetDir((int8_t)dir);
             Map_SetPose((int16_t)x, (int16_t)y, h * 0.1f);
             Comm_SendText("OK MPOS\r\n");
         }
@@ -705,8 +659,9 @@ static void comm_command(const char *text)
     } else if (strncmp(text, "MOTOR=", 6U) == 0) {
         const char *p = text + 6;
         int which = (*p == 'L') ? 0 : (*p == 'R') ? 1 : (*p == 'B') ? 2 : -1;
+        uint8_t has_colon = (uint8_t)((p[0] != '\0') && (p[1] == ':'));
         char *end = 0;
-        long v = (which >= 0 && p[1] == ':') ? strtol(p + 2, &end, 10) : 0;
+        long v = (which >= 0 && has_colon != 0U) ? strtol(p + 2, &end, 10) : 0;
         long ms = (long)MOTOR_TEST_MS;
         if ((end != 0) && (*end == ':')) {
             /* 可选脉冲时长：台架上要看清轮子能否【持续】转，300ms 往往不够 */
@@ -717,7 +672,7 @@ static void comm_command(const char *text)
                 end = de;
             }
         }
-        if ((which < 0) || (p[1] != ':') || (end == p + 2) || (*end != 0) ||
+        if ((which < 0) || (has_colon == 0U) || (end == p + 2) || (*end != 0) ||
             (v < -100) || (v > 100)) {
             Comm_SendText("ERR MOTOR=L|R|B:duty[-100..100][:ms]\r\n");
         } else {

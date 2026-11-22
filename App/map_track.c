@@ -122,9 +122,8 @@ static uint16_t s_n;
 
 /* 当前实际使用的路径：指向手工缓冲或内置环线 */
 static const int16_t (*s_path)[2];
-static uint8_t  s_rev;                 /* 1 = 逆着点序走（上位机选了另一个环绕方向） */
+static uint8_t  s_rev;                 /* 1 = 逆着点序走（由车头朝向决定） */
 static uint8_t  s_run;                 /* 1 = 已发车（MODE 只选来源，START 才走） */
-static int8_t   s_rev_force = -1;      /* -1 自动判断，0/1 由上位机指定 */
 static uint16_t s_path_n;
 static MapStatus s_st;
 static uint32_t s_last_ms;
@@ -137,8 +136,6 @@ static float s_y;
 static float s_hd;
 static float s_odo;
 static float s_cnt;      /* 原始计数累计（两轮平均），标定用 */
-static float s_cnt_l;    /* 左轮计数累计（台架排查单侧编码器用） */
-static float s_cnt_r;    /* 右轮计数累计 */
 
 static float clampf(float v, float lo, float hi)
 {
@@ -234,12 +231,10 @@ static void map_select_loop(float x, float y)
         float ey = (float)best_pts[best_i + 1U][1] - ay;
         float dot = (ex * cos_deg(s_hd)) + (ey * sin_deg(s_hd));
 
-        /* 环绕方向一律由车头朝向决定。
-         * 车头朝向是物理事实（用户手动摆放 + MPOS 指定），
-         * 若允许外部参数（s_rev_force）覆盖成相反方向，就会出现
-         * "车头朝 +X、路径往 -X 走"的退化状态：前视点落在车正后方，
-         * 小角度近似失效，曲率算不出来，车直冲然后乱转（2026-11-22 实测）。
-         * 因此 s_rev_force 只保留接口，不再参与判断。 */
+        /* 环绕方向一律由车头朝向决定：车头朝向是物理事实（手动摆放 + MPOS 指定）。
+         * 若让外部参数覆盖成相反方向，就会出现"车头朝 +X、路径往 -X 走"的退化状态：
+         * 前视点落在车正后方，小角度近似失效，曲率算不出来，车直冲然后乱转
+         * （2026-11-22 实测）。 */
         s_rev = (dot < 0.0f) ? 1U : 0U;
     }
 
@@ -287,11 +282,6 @@ void Map_RunStop(void)
 uint8_t Map_IsRunning(void)
 {
     return s_run;
-}
-
-void Map_SetDir(int8_t dir)
-{
-    s_rev_force = (dir < 0) ? -1 : ((dir != 0) ? 1 : 0);
 }
 
 void Map_SetMode(MapMode m)
@@ -384,23 +374,11 @@ void Map_ResetOdometer(void)
 {
     s_odo = 0.0f;
     s_cnt = 0.0f;
-    s_cnt_l = 0.0f;
-    s_cnt_r = 0.0f;
 }
 
 float Map_GetOdoCounts(void)
 {
     return s_cnt;
-}
-
-float Map_GetOdoCountsL(void)
-{
-    return s_cnt_l;
-}
-
-float Map_GetOdoCountsR(void)
-{
-    return s_cnt_r;
 }
 
 float Map_GetOdoMm(void)
@@ -431,8 +409,6 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
 
         s_odo += ds_mm;
         s_cnt += ds_counts;
-        s_cnt_l += (float)enc->speed_l;
-        s_cnt_r += (float)enc->speed_r;
         s_hd += yaw_dps * ((float)dt * 0.001f);
         s_x += ds_mm * cos_deg(s_hd);
         s_y += ds_mm * sin_deg(s_hd);

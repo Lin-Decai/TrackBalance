@@ -50,8 +50,7 @@ typedef struct {
 
     /* ---- 速度 ---- */
     float    speed_base;      /* 普通速度 */
-    float    speed_straight;  /* 直道速度 */
-    uint16_t straight_ms;     /* 判定"直道"的持续时间 */
+    float    speed_straight;  /* 完全居中时用的直道速度 */
 
     /* ---- 丢线 ---- */
     uint16_t lost_ms;          /* 连续无线的判定时间 */
@@ -87,8 +86,7 @@ typedef struct {
     float         head_deg;   /* 车头朝向积分本身（度），供遥测核对 */
     uint16_t      recover_ms; /* 「朝向优先」窗口剩余时间 */
     uint16_t      off_ms;     /* 连续处于 |pos|>=75 的时间，>400 启用过弯加码 */
-    uint8_t       ring;       /* 0=正常 1=进场强转 2=冷却 3=环内模式 */
-    uint8_t       ring_k;     /* 环内已走过的段数 0..6 */
+    uint8_t       ring;       /* 1 = 正在环岛里（跑圆或出环盲走） */
     uint8_t       gap;        /* 1 = 当前处于探头间隙（未计入丢线） */
     uint8_t       last_valid_mask; /* 最近一次有效位图，丢线判定的依据 */
     uint16_t      lost_ms;    /* 当前累计丢线时间 */

@@ -63,9 +63,8 @@ void     Map_RunStart(void);
 void     Map_RunStop(void);
 uint8_t  Map_IsRunning(void);
 
-/* 显式指定环绕方向：-1 = 按车头朝向自动判断，0 = 顺着点序，1 = 逆着点序。
- * 上位机的"顺时针/逆时针"开关直接把它发下来，不再靠猜。 */
-void     Map_SetDir(int8_t dir);
+/* 环绕方向由车头朝向自动判断，不需要额外参数。
+ * 上位机的"顺时针/逆时针"开关只是把 MPOS 的朝向取成路径切线的反向。 */
 void     Map_ClearPath(void);
 uint8_t  Map_AddPoint(int16_t x_mm, int16_t y_mm);
 void     Map_SetPose(int16_t x_mm, int16_t y_mm, float hd_deg);
@@ -82,8 +81,5 @@ void     Map_ResetOdometer(void);
 float    Map_GetOdoMm(void);
 /* 自清零以来的**原始编码器计数**（左右平均累加），不做任何换算 */
 float    Map_GetOdoCounts(void);
-/* 左右轮各自的累计计数：台架排查"单侧编码器不计数"时用 */
-float    Map_GetOdoCountsL(void);
-float    Map_GetOdoCountsR(void);
 
 #endif /* MAP_TRACK_H */

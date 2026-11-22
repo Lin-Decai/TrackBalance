@@ -47,26 +47,13 @@ typedef struct {
     /* 当前目标 */
     float target_speed;
 
-    /* 测试触发 */
-    float test_speed;            /* 测试速度（counts/10ms） */
-
     /* ---- 环岛（光电感知 Y 口后的环内模式）----
-     * 原来全是 line_track.c 里的 #define，调一次要重烧一次。 */
+     * 环内是纯陀螺跑圆：速差 = 速度 × 轮距 / 半径；跑满 360° 再盲走一段。 */
     float    ring_speed;          /* 环内速度 counts/10ms */
-    float    ring_hd_k;           /* 航向误差(度) -> 目标速差 */
-    float    ring_pos_k;          /* 横向偏差 pos -> 目标速差 */
-    float    ring_turn_deg;       /* 每段转角（六边形 60°） */
-    float    ring_side_cnt;       /* 每段里程（编码器计数，320mm≈1100） */
-    float    ring_pos_trig;       /* |pos| 超过它也算到角了 */
-    float    ring_speed_k;        /* 进场速度系数 */
-    float    ring_turn_out;       /* 进场强转的差速量（当前未使用，保留键位） */
-    float    ring_radius_mm;      /* 环内纯陀螺跑圆的半径 mm（六边形内切圆约 280） */
-    uint32_t ring_hold;           /* 进场强制转向的里程（计数） */
-    uint32_t ring_cool;           /* 退出后冷却里程（计数） */
+    float    ring_radius_mm;      /* 环内跑圆的半径 mm，越小转得越急 */
     uint32_t ring_timeout_ms;     /* 环内超时 */
     uint32_t ring_cool_ms;        /* 出环后多久才允许再次识别环岛（ms） */
     uint32_t ring_straight_ms;    /* 跑完 360° 后继续忽略感知直行的时间（ms） */
-    uint32_t ring_delay_ms;       /* 识别到 Y 口后先直行多久再开始跑圆（ms） */
 
     /* ---- 预建图循迹（map_track）---- */
     float map_cpm;               /* counts/mm：里程当量，必须先标定 */
