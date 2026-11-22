@@ -152,6 +152,10 @@ static uint32_t s_ring_turn_ms;
 #define LINE_HEAD_DOMINATE_DEG 45.0f
 #define LINE_HEAD_DOMINATE_PGAIN 0.20f
 #define LINE_CURVE_DIFF_RATIO  3.0f
+/* 丢线搜索用的差速比。搜索是"原地转"，内轮反转越多转得越快。
+ * 原来和弯道共用 3.0（上限 = 速度×3 = 24），把 search_steer 提到 32 也没用，
+ * 输出永远被削到 24 —— 实测 120° 弯找回力度明显不够。 */
+#define LINE_SEARCH_DIFF_RATIO 4.5f
 
 /* 重新找回线后的「朝向优先」窗口（ms）。窗口内 P 项压到 25%，
  * 让 0.15×朝向积分 主导输出，实现「扫回线就立刻反转回正」。 */
@@ -870,9 +874,15 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
                          ((photo->mask & 0x1CU) == 0x1CU) ||
                          ((photo->mask & 0x1FU) == 0x03U) ||
                          ((photo->mask & 0x1FU) == 0x18U)) ? 1U : 0U;
-        float ratio = ((s_off_ms > 400U) || (s_st.state == TRACK_ST_LOST) ||
-                       (sharp != 0U) || (s_ring_mode != 0U) || (s_ring_cool > 0U))
-                    ? LINE_CURVE_DIFF_RATIO : 1.9f;
+        float ratio;
+        if (s_st.state == TRACK_ST_LOST) {
+            ratio = LINE_SEARCH_DIFF_RATIO;          /* 搜索：原地转，内轮大幅反转 */
+        } else if ((s_off_ms > 400U) || (sharp != 0U) ||
+                   (s_ring_mode != 0U) || (s_ring_cool > 0U)) {
+            ratio = LINE_CURVE_DIFF_RATIO;           /* 弯道 */
+        } else {
+            ratio = 1.9f;                            /* 直道 */
+        }
         float lim = speed * ratio;
         steer = clampf(steer, -lim, lim);
     }
