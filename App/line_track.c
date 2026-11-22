@@ -1,4 +1,5 @@
 #include "line_track.h"
+#include "param.h"    /* 环岛参数已改为运行时可调（g_params.ring_*） */
 
 /* ============================================================================
  * 循迹状态机（简化版）
@@ -648,14 +649,14 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     if (s_ring_dist != 0U) {
         /* 环岛进场：强制转向，不走 PD。 */
         uint16_t step;
-        speed = s_p.speed_base * LINE_RING_SPEED_K;
+        speed = s_p.speed_base * g_params.ring_speed_k;
         steer = (float)s_ring_side * (speed * LINE_CURVE_DIFF_RATIO);
         step = (uint16_t)(speed * ((float)dt / 10.0f));
         if (step == 0U) {
             step = 1U;
         }
         s_ring_dist = (uint16_t)(s_ring_dist + step);
-        if (s_ring_dist >= LINE_RING_HOLD) {
+        if (s_ring_dist >= (uint16_t)g_params.ring_hold) {
             /* 进场强转结束 → 进入环岛内模式，交棒给陀螺 */
             s_ring_dist = 0U;
             s_ring_mode = 1U;
@@ -672,32 +673,32 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
 
         s_ring_hd += s_yaw_dps * ((float)dt * 0.001f);
         /* 用指令速度推算本段已走里程（line_track 拿不到编码器） */
-        s_ring_odo += RING_SPEED * ((float)dt / 10.0f);   /* 环内速度固定为 RING_SPEED */
+        s_ring_odo += g_params.ring_speed * ((float)dt / 10.0f);   /* 环内速度固定为 g_params.ring_speed */
         /* 绕环方向：左分支(side=-1)时车头朝左转，航向积分增大。 */
         hd_err = ((s_ring_side < 0) ? 1.0f : -1.0f)
-               * RING_TURN_DEG * (float)s_ring_k - s_ring_hd;
+               * g_params.ring_turn_deg * (float)s_ring_k - s_ring_hd;
         mag_pos = (s_pos_f < 0.0f) ? -s_pos_f : s_pos_f;
 
         /* 换段：上一段已转完（航向误差小）且横向偏差变大（到角了） */
         if (s_ring_k < RING_SEGS &&
             ((hd_err < 0.0f) ? -hd_err : hd_err) < RING_TURN_DONE &&
-            ((mag_pos > RING_POS_TRIG) || (s_ring_odo >= RING_SIDE_CNT)) &&
+            ((mag_pos > g_params.ring_pos_trig) || (s_ring_odo >= g_params.ring_side_cnt)) &&
             (uint32_t)(now_ms - s_ring_turn_ms) > 300U) {
             ++s_ring_k;
             s_ring_odo = 0.0f;
             s_ring_turn_ms = now_ms;
             hd_err = ((s_ring_side < 0) ? 1.0f : -1.0f)
-                   * RING_TURN_DEG * (float)s_ring_k - s_ring_hd;
+                   * g_params.ring_turn_deg * (float)s_ring_k - s_ring_hd;
         }
 
-        steer = RING_HD_K * hd_err + RING_POS_K * s_pos_f;
-        speed = RING_SPEED;
+        steer = g_params.ring_hd_k * hd_err + g_params.ring_pos_k * s_pos_f;
+        speed = g_params.ring_speed;
 
         /* 走完六边形或超时 → 退出环岛模式 */
         if (s_ring_k >= RING_SEGS ||
-            (uint32_t)(now_ms - s_ring_ms) >= RING_TIMEOUT_MS) {
+            (uint32_t)(now_ms - s_ring_ms) >= g_params.ring_timeout_ms) {
             s_ring_mode = 0U;
-            s_ring_cool = LINE_RING_COOL;
+            s_ring_cool = (uint16_t)g_params.ring_cool;
             s_head = 0.0f;
             s_lost_ms = 0U;
             set_state(TRACK_ST_NORMAL, now_ms);

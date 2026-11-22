@@ -50,6 +50,19 @@ typedef struct {
     /* 测试触发 */
     float test_speed;            /* 测试速度（counts/10ms） */
 
+    /* ---- 环岛（光电感知 Y 口后的环内模式）----
+     * 原来全是 line_track.c 里的 #define，调一次要重烧一次。 */
+    float    ring_speed;          /* 环内速度 counts/10ms */
+    float    ring_hd_k;           /* 航向误差(度) -> 目标速差 */
+    float    ring_pos_k;          /* 横向偏差 pos -> 目标速差 */
+    float    ring_turn_deg;       /* 每段转角（六边形 60°） */
+    float    ring_side_cnt;       /* 每段里程（编码器计数，320mm≈1100） */
+    float    ring_pos_trig;       /* |pos| 超过它也算到角了 */
+    float    ring_speed_k;        /* 进场速度系数 */
+    uint32_t ring_hold;           /* 进场强制转向的里程（计数） */
+    uint32_t ring_cool;           /* 退出后冷却里程（计数） */
+    uint32_t ring_timeout_ms;     /* 环内超时 */
+
     /* ---- 预建图循迹（map_track）---- */
     float map_cpm;               /* counts/mm：里程当量，必须先标定 */
     /* 里程缩放系数（打滑修正）：实际距离 / 推算距离，1.0 = 不修正。

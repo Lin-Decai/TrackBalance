@@ -56,6 +56,19 @@ void Param_Init(void)
     /* 2026-11-22 实测标定：手推 1470mm，剔掉一次明显推短的 4905 后
      * 取 5084/5024/4964/5014/5014/4974，平均 5012.3 -> 3.410 counts/mm
      * （标准差 0.78%，3 米赛道累积误差约 ±23mm）。中位数法得 3.411，一致。 */
+    /* 环岛：六边形边长 273~376mm（取自预建图），按 3.41 counts/mm 取 1100 */
+    g_params.ring_speed = 6.0f;
+    g_params.ring_hd_k = 0.35f;
+    g_params.ring_pos_k = 0.05f;
+    g_params.ring_turn_deg = 60.0f;
+    g_params.ring_side_cnt = 1100.0f;
+    g_params.ring_pos_trig = 40.0f;
+    g_params.ring_speed_k = 0.60f;
+    g_params.ring_hold = 400U;
+    g_params.ring_cool = 800U;
+    g_params.ring_timeout_ms = 12000U;
+
+    /* ---- 预建图循迹（map_track）---- */
     g_params.map_cpm = 3.410f;
     g_params.map_oscale = 1.0f;   /* 打滑修正：推算里程偏大时调到 <1 */
     /* 2026-11-22 实测：轮距 195mm（左右轮接地点中心距）。 */
