@@ -61,7 +61,6 @@ static int8_t   s_ring_side;
 static uint8_t  s_ring_mode;
 static float    s_ring_hd;
 static uint8_t  s_ring_k;
-static float    s_ring_odo;   /* 环内本段已走的里程（编码器计数，用指令速度推算） */
 static uint32_t s_ring_ms;
 static uint32_t s_ring_turn_ms;
 
@@ -112,9 +111,6 @@ static uint32_t s_ring_turn_ms;
 #define RING_SEGS         6U       /* 六边形 6 段 */
 #define RING_POS_TRIG     40.0f    /* |pos| 超过它认为到角了 */
 #define RING_TURN_DONE    12.0f    /* 航向误差小于它认为这段转完了 */
-/* 换段的"里程保底"：六边形边长 273~376mm，按 3.41 counts/mm 取 320mm≈1100 计数。
- * 原来只靠 |pos|>40 换段，线压得正时永远不换段，一路冲到头直到超时退出。 */
-#define RING_SIDE_CNT     1100.0f
 #define RING_TIMEOUT_MS   12000U   /* 环内超时，退出回普通循迹 */
 /* 过弯时朝向项的衰减系数（每 10ms），0.95 约等于 200ms 时间常数。 */
 #define LINE_HEAD_CURVE_DECAY  0.95f
@@ -663,28 +659,28 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
             s_ring_mode = 1U;
             s_ring_hd = 0.0f;
             s_ring_k = 0U;
-            s_ring_odo = 0.0f;
             s_ring_ms = now_ms;
             s_ring_turn_ms = now_ms;
         }
     } else if (s_ring_mode != 0U) {
         /* ---------- 环岛内：陀螺主导 + 光电微调，不跑任何普通循迹逻辑 ---------- */
         float hd_err;
+        float mag_pos;
 
         s_ring_hd += s_yaw_dps * ((float)dt * 0.001f);
-        /* 用指令速度推算本段已走里程（line_track 拿不到编码器） */
-        s_ring_odo += g_params.ring_speed * ((float)dt / 10.0f);   /* 环内速度固定为 g_params.ring_speed */
         /* 绕环方向：左分支(side=-1)时车头朝左转，航向积分增大。 */
         hd_err = ((s_ring_side < 0) ? 1.0f : -1.0f)
                * g_params.ring_turn_deg * (float)s_ring_k - s_ring_hd;
+        mag_pos = (s_pos_f < 0.0f) ? -s_pos_f : s_pos_f;
 
-        /* 换段：上一段已转完（航向误差小）且横向偏差变大（到角了） */
-        /* 换段只看里程：六边形每条边等长，"走了够一条边"是最可靠的先验。
-         * 原来还要求 |pos|>40，但刚进环时车还没摆正，pos 是扫掠过程的瞬时值，
-         * 会立刻满足 -> RK 从 0 直接跳到 1 -> 目标航向跳到 120 度 -> 猛打丢线。 */
-        if (s_ring_k < RING_SEGS && (s_ring_odo >= g_params.ring_side_cnt)) {
+        /* 换段：上一段已转完（航向误差小）且横向偏差变大（到角了）。
+         * 2026-11-22 20:26 曾改成"纯里程驱动"，实车反而跑不出环；
+         * 现恢复为 bb44976（11-22 11:15，昨天确认能进环）的原始判据。 */
+        if (s_ring_k < RING_SEGS &&
+            ((hd_err < 0.0f) ? -hd_err : hd_err) < RING_TURN_DONE &&
+            mag_pos > g_params.ring_pos_trig &&
+            (uint32_t)(now_ms - s_ring_turn_ms) > 300U) {
             ++s_ring_k;
-            s_ring_odo = 0.0f;
             s_ring_turn_ms = now_ms;
             hd_err = ((s_ring_side < 0) ? 1.0f : -1.0f)
                    * g_params.ring_turn_deg * (float)s_ring_k - s_ring_hd;
