@@ -53,6 +53,12 @@ static float    s_flip_head;
 static uint32_t s_sharp_ms;
 static float    s_sharp_head;   /* 急弯判据触发瞬间的朝向，误触发时用来把角度还回去 */
 
+/* 下一次丢线搜索的"起始方向提示"：0 = 按丢线前偏差决定，±1 = 强制往这边找。
+ * s_search_flip 只在单次 LOST 过程中有效（进 LOST 和恢复时都会清零），
+ * 所以要"跨事件"记住"刚才扫过头了、下次往反方向找"，必须单独一个变量。 */
+static int8_t   s_search_hint;
+static int8_t   s_search_dir_used;   /* 本次搜索实际用的方向，用来推下一次的 hint */
+
 /* 环岛：进场已走的里程 / 冷却里程 / 分支方向（-1 左，+1 右）。 */
 static uint16_t s_ring_dist;
 static uint16_t s_ring_cool;      /* 旧：按里程计数的冷却（保留兼容，未使用） */
@@ -305,6 +311,8 @@ static void Line_Reset(void)
     s_flip_head = 0.0f;
     s_sharp_ms = 0U;
     s_sharp_head = 0.0f;
+    s_search_hint = 0;
+    s_search_dir_used = 0;
     s_ring_dist = 0U;
     s_ring_cool = 0U;
     s_ring_side = 0;
@@ -607,8 +615,12 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
              * 这就是"找到 10000 / 00001 就反打"的实现 —— 立即把搜索方向翻过来，
              * 同时以当前朝向作为新的翻转基准。 */
             if ((photo->mask & 0x11U) != 0U) {
-                s_search_flip = (s_search_flip == 0U) ? 1U : 0U;
+                /* 扫过头了：下次丢线往反方向找。
+                 * 注意不能写 s_search_flip —— 它下面几行就被清零，进 LOST 时也会清零。 */
+                s_search_hint = (int8_t)((s_search_dir_used != 0) ? -s_search_dir_used : 0);
                 s_flip_head = s_head;
+            } else {
+                s_search_hint = 0;      /* 正常扫回线，方向不改 */
             }
             set_state(TRACK_ST_NORMAL, now_ms);
             /* 刚扫回线的瞬间，位置是扫掠过程的瞬时值（会从 -100 甩到 +100），
@@ -839,9 +851,11 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
          * 保底：真的跑出赛道时会一直画圈，所以超过 search_timeout_ms 就
          * 「停车 + 原地平衡」，而不是归零转向继续往前爬（那是最糟的组合：
          * 既看不见线又还在跑）。 */
-        int8_t dir = (s_pos_before_lost > 10)
-                   ? 1
-                   : ((s_pos_before_lost < -10) ? -1 : 1);
+        int8_t dir = (s_search_hint != 0)
+                   ? s_search_hint                       /* 上次扫过头了，先往反方向 */
+                   : ((s_pos_before_lost > 10)
+                      ? 1
+                      : ((s_pos_before_lost < -10) ? -1 : 1));
         /* 掉头判据：以"上次掉头时的朝向"为基准，相对转角够一个阈值就翻一次方向。
          * 这样掉头之后如果还是找不到线，又转了同样角度会**再掉头**，不会卡死。 */
         {
@@ -859,6 +873,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         if (s_search_flip != 0U) {
             dir = (int8_t)(-dir);
         }
+        s_search_dir_used = dir;    /* 记下本次实际搜索方向 */
         if (elapsed(now_ms, s_state_ms, s_p.search_timeout_ms) != 0U) {
             steer = 0.0f;
             speed = 0.0f;                 /* 停车原地平衡，等人工干预 */
