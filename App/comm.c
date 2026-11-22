@@ -334,6 +334,14 @@ static void comm_set(const char *arg)
         g_params.speed_integral_max = v;
     } else if (strcmp(key, "TURN") == 0) {
         g_params.turn_kp = v;
+    } else if (strcmp(key, "T_IMAX") == 0) {
+        g_params.turn_integral_max = v;
+    } else if (strcmp(key, "T_MAX") == 0) {
+        if (v < 1.0f || v > 100.0f) {
+            Comm_SendText("ERR T_MAX 1..100\r\n");
+            return;
+        }
+        g_params.turn_out_max = v;
     } else if (strcmp(key, "T_KI") == 0) {
         g_params.turn_ki = v;
     } else if (strcmp(key, "T_KD") == 0) {
@@ -447,6 +455,41 @@ static void comm_command(const char *text)
         comm_report();          /* GET 与 STATUS 等价，只保留单行格式 */
     } else if (strcmp(text, "STATUS") == 0) {
         comm_report();
+    } else if (strcmp(text, "PARAM") == 0) {
+        /* 回读全部可调参数。格式与 SET 一致，可直接复制回下发。
+         * 原来没有任何回读手段，调参前后无法对比，只能靠记。 */
+        char msg[210];
+        (void)snprintf(msg, sizeof(msg),
+                       "PARAM A_KP=%.3f A_KI=%.3f A_KD=%.3f A_IMAX=%.1f A_OFFSET=%.2f "
+                       "A_SOFT=%.1f FALL=%.1f\r\n",
+                       (double)g_params.angle_kp, (double)g_params.angle_ki,
+                       (double)g_params.angle_kd, (double)g_params.angle_integral_max,
+                       (double)g_params.angle_out_offset, (double)g_params.angle_out_soft_zone,
+                       (double)g_params.fall_angle_deg);
+        Comm_SendText(msg);
+        (void)snprintf(msg, sizeof(msg),
+                       "PARAM S_KP=%.3f S_KI=%.4f S_KD=%.3f S_IMAX=%.1f S_MAX=%.1f "
+                       "TURN=%.3f T_KI=%.3f T_KD=%.3f T_IMAX=%.1f T_MAX=%.1f\r\n",
+                       (double)g_params.speed_kp, (double)g_params.speed_ki,
+                       (double)g_params.speed_kd, (double)g_params.speed_integral_max,
+                       (double)g_params.speed_out_max, (double)g_params.turn_kp,
+                       (double)g_params.turn_ki, (double)g_params.turn_kd,
+                       (double)g_params.turn_integral_max, (double)g_params.turn_out_max);
+        Comm_SendText(msg);
+        (void)snprintf(msg, sizeof(msg),
+                       "PARAM PZERO=%.2f PSIGN=%.0f PAXIS=%u GB=%.2f YB=%.2f\r\n",
+                       (double)g_params.pitch_zero_deg, (double)g_params.pitch_sign,
+                       (unsigned)g_params.pitch_axis,
+                       (double)g_params.gyro_bias_dps, (double)g_params.yaw_bias_dps);
+        Comm_SendText(msg);
+        (void)snprintf(msg, sizeof(msg),
+                       "PARAM M_CPM=%.3f M_TRACK=%.1f M_LD=%.1f M_KFF=%.3f M_KYAW=%.3f "
+                       "M_KPOS=%.3f M_SPEED=%.1f M_OSCALE=%.3f\r\n",
+                       (double)g_params.map_cpm, (double)g_params.map_track_mm,
+                       (double)g_params.map_ld_mm, (double)g_params.map_kff,
+                       (double)g_params.map_kyaw, (double)g_params.map_kpos,
+                       (double)g_params.map_speed, (double)g_params.map_oscale);
+        Comm_SendText(msg);
     } else if (strcmp(text, "PID") == 0) {
         comm_pid_report();
     } else if (strcmp(text, "E") == 0 || strcmp(text, "ENABLE") == 0) {
