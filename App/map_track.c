@@ -108,7 +108,9 @@ typedef struct {
 } MapLoop;
 
 static const MapLoop kLoops[] = {
-    { "main",  kMain,  (uint16_t)(sizeof(kMain)  / sizeof(kMain[0]))  },
+    /* 完整一圈 = 主环 + 右环岛(J2 进出) + 左环岛(J1 进出)。
+     * 单条主环不包含环岛，纯地图模式不会自己拐进去，所以用拼好的这条。 */
+    { "full",  kFull,  (uint16_t)(sizeof(kFull)  / sizeof(kFull[0]))  },
     { "left",  kLeft,  (uint16_t)(sizeof(kLeft)  / sizeof(kLeft[0]))  },
     { "right", kRight, (uint16_t)(sizeof(kRight) / sizeof(kRight[0])) },
 };

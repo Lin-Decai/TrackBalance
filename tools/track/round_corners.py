@@ -166,7 +166,7 @@ def emit_js(loops):
            " *            （固件用的是这一条；原图不动，方便对照改圆了多少）",
            " * J1/J2 交点在平滑时被钉住，环岛仍然精确接在交点上。 */",
            "export const loops = ["]
-    for lp in loops:
+    for lp in [item for item in loops if item["id"] != "full"]:
         out.append("  {")
         out.append('    id: "%s", label: "%s",' % (lp["id"], lp["label"]))
         out.append("    points: [%s]," % arr(lp["raw_points"]))
@@ -209,10 +209,37 @@ def main():
                       "raw_points": core + [core[0]],
                       "raw_len": polyline_length(core + [core[0]])})
 
+    # ---- 拼"完整一圈"：主环 + 右环岛(J2 进出) + 左环岛(J1 进出) ----
+    by_id = {lp["id"]: lp for lp in loops}
+    main_pts = by_id["main"]["points"]
+    ring_r = by_id["right"]["points"]
+    ring_l = by_id["left"]["points"]
+
+    def nearest_index(points, target):
+        return min(range(len(points)),
+                   key=lambda k: math.hypot(points[k][0] - target[0],
+                                            points[k][1] - target[1]))
+
+    j1 = (nodes["J1"][0] * 1000.0, nodes["J1"][1] * 1000.0)
+    j2 = (nodes["J2"][0] * 1000.0, nodes["J2"][1] * 1000.0)
+    i_j2 = nearest_index(main_pts, j2)
+    seg_a = main_pts[:i_j2 + 1]          # J1 -> ... -> J2
+    seg_b = main_pts[i_j2 + 1:]          # J2 -> ... -> J1
+    full_pts = seg_a + ring_r[1:] + seg_b[1:] + ring_l[1:]
+    if math.hypot(full_pts[0][0] - full_pts[-1][0],
+                  full_pts[0][1] - full_pts[-1][1]) > 1e-6:
+        full_pts.append(full_pts[0])
+    full = {"id": "full", "label": "完整一圈", "c_name": "kFull",
+            "points": full_pts, "arcs": [],
+            "raw_points": full_pts, "raw_len": polyline_length(full_pts)}
+
+    loops_out = [full] + [lp for lp in loops if lp["id"] in ("left", "right")]
+    loops_all = [full] + loops
+
     with io.open(C_HEADER, "w", encoding="utf-8", newline="\n") as f:
-        f.write(emit_c_header(loops))
+        f.write(emit_c_header(loops_out))
     with io.open(JS_TRACK, "w", encoding="utf-8", newline="\n") as f:
-        f.write(emit_js(loops))
+        f.write(emit_js(loops_all))
 
     for lp in loops:
         new_len = polyline_length(lp["points"])
