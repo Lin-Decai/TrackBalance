@@ -137,16 +137,21 @@
 .pid-visualizer .dashboard { padding: 24px 0 48px; display: grid; grid-template-columns: 256px minmax(0, 1fr); align-items: start; gap: 24px; }
 .pid-visualizer :where(.sidebar, .main-column) { display: grid; gap: 16px; min-width: 0; }
 
-/* 串口视图：占满顶栏以下的整屏，日志区自己滚动。 */
+/* 串口视图：占满顶栏以下的整屏，收发各占一个窗格，各自滚动。 */
 .pid-visualizer .terminal {
   width: min(1380px, calc(100% - 64px)); margin: 0 auto; padding: 20px 0 28px;
   height: calc(100vh - 61px); display: grid; gap: 12px;
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
 .pid-visualizer :where(.terminal-bar, .terminal-send) { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.pid-visualizer :where(.terminal-bar, .terminal-send) label { display: inline-flex; align-items: center; gap: 6px; }
 .pid-visualizer .terminal-state[data-open="true"] { color: var(--online-ink); }
-.pid-visualizer .terminal-count { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.pid-visualizer .terminal-panes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 0; }
+.pid-visualizer .terminal-pane { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 6px; min-height: 0; }
+.pid-visualizer .terminal-pane-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  color: var(--muted); font-size: 12px; font-weight: 600;
+}
+.pid-visualizer .terminal-count { font-weight: 400; font-variant-numeric: tabular-nums; }
 .pid-visualizer .terminal-log {
   overflow: auto; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere;
   color: var(--ink); background: var(--surface); border: 1px solid var(--line);
@@ -343,15 +348,16 @@
 .pid-visualizer .console input { flex: 1; font-family: var(--mono); }
 
 @container (max-width: 1020px) {
-  .pid-visualizer :where(.masthead, .dashboard) { width: calc(100% - 40px); }
+  .pid-visualizer :where(.masthead, .dashboard, .terminal) { width: calc(100% - 40px); }
   .pid-visualizer .dashboard { grid-template-columns: 232px minmax(0, 1fr); gap: 16px; }
   .pid-visualizer .panel { padding: 16px; }
 }
 @container (max-width: 700px) {
-  .pid-visualizer :where(.masthead, .dashboard) { width: calc(100% - 24px); }
+  .pid-visualizer :where(.masthead, .dashboard, .terminal) { width: calc(100% - 24px); }
   .pid-visualizer .masthead { min-height: 62px; }
   .pid-visualizer .dashboard { grid-template-columns: 1fr; padding-top: 16px; }
   .pid-visualizer :where(.sidebar, .main-column) { gap: 12px; }
+  .pid-visualizer .terminal-panes { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
   .pid-visualizer .chart-panel > .panel-heading h2 { font-size: 21px; }
   .pid-visualizer .module-grid { grid-template-columns: repeat(var(--mobile-columns), minmax(0, 1fr)); }
   .pid-visualizer .module-grid > * { grid-column: span var(--mobile-span, 1); }

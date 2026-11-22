@@ -105,7 +105,7 @@ function chartView(document, chart) {
   return { node, canvas, values, error, message: node.querySelector(".plot-message") };
 }
 
-export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {}) {
+export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paused, onFrame, onLink } = {}) {
   const entries = Object.entries(adapters);
   if (!entries.length) throw new Error("请至少注册一个项目适配器。");
   const document = root.ownerDocument;
@@ -126,6 +126,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
   const downloads = [];
   let selected;
   let connected;
+  let liveWire = null;
   let history;
   let review;
   let captureState = "idle";
@@ -184,6 +185,12 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
     ui.connection.textContent = ready ? "已连接 · " + connected.wire.name : connected ?
       ui.connect.textContent : "未连接";
     ui.connection.dataset.online = ready;
+    /* 链路换人时通知外部：串口视图就是靠这条链路收发。 */
+    const wire = ready ? connected.wire : null;
+    if (wire !== liveWire) {
+      liveWire = wire;
+      onLink?.(wire ? { name: wire.name, send: (text) => wire.send(text) } : null);
+    }
     ui.capture.textContent = ({ idle: "开始采集", recording: "停止采集", saving: "正在保存…", unsaved: "重试保存" })[captureState];
     ui.capture.disabled = captureState === "saving" || (captureState === "idle" && !ready);
     for (const { enable } of consoles) enable(ready && !busy && !queued);
@@ -545,6 +552,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
   function receiveFrame(session, text, frame) {
     if (connected !== session) return;
     record("接收", text);
+    onFrame?.(text);
     if (!session.adapter.onFrame) return;
     try {
       const report = session.adapter.onFrame(frame, session.memory);
@@ -788,7 +796,13 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
 
   const timer = view.setInterval(() => {
     const session = connected;
-    if (!session?.ready || session.job) return;
+    if (!session?.ready) return;
+    /* 外部暂停（串口视图）时停掉轮询，免得 STATUS / PID 把收发区刷满。 */
+    if (paused?.()) {
+      if (session.job?.kind === "status" || session.job?.kind === "sample") session.job.controller.abort();
+      return;
+    }
+    if (session.job) return;
     const now = performance.now();
     const sampleDue = captureState === "recording" && channels.length && session.adapter.sample &&
       !session.sampleUnavailable && now >= session.nextSample;

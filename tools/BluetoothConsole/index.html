@@ -22,6 +22,9 @@
     }
 
     const root = document.getElementById("pid-visualizer");
+    let view = "tune";
+    let terminal;
+
     mountPidVisualizer(root, adapters, {
       readSources: (id, signal) => request("/api/sources/" + encodeURIComponent(id), { signal }),
       saveLogs: (data, signal) => request("/api/logs", {
@@ -30,19 +33,23 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       }),
+      /* 两个视图共用一条链路：串口视图里停掉轮询，日志才不会被 STATUS / PID 刷屏。 */
+      paused: () => view === "serial",
+      onFrame: (text) => {
+        if (view === "serial") terminal?.write(text);
+      },
+      onLink: (link) => terminal?.setLink(link),
     });
 
-    /* 顶栏的「调参 / 串口」切换：串口一离开就断开，免得占着 COM 口。 */
-    const terminal = mountTerminal(root.querySelector('[data-ui="terminal"]'));
+    terminal = mountTerminal(root.querySelector('[data-ui="terminal"]'));
+
     const dashboard = root.querySelector(".dashboard");
-    const indicator = root.querySelector('[data-ui="connection"]');
     const views = [...root.querySelectorAll("[data-view]")];
 
     function showView(name) {
-      const serial = name === "serial";
-      dashboard.hidden = serial;
-      indicator.hidden = serial;
-      terminal.show(serial);
+      view = name;
+      dashboard.hidden = name === "serial";
+      terminal.show(name === "serial");
       for (const button of views) {
         button.setAttribute("aria-pressed", String(button.dataset.view === name));
       }
