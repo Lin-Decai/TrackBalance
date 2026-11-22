@@ -210,10 +210,25 @@ def main():
                       "raw_len": polyline_length(core + [core[0]])})
 
     # ---- 拼"完整一圈"：主环 + 右环岛(J2 进出) + 左环岛(J1 进出) ----
+    def ensure_ccw(points):
+        """统一成逆时针。track.json 里左环岛是顺时针（L01 在 J1 的右上方），
+        逆时针跑时必须反着用，否则进环方向会往右上而不是左下。"""
+        area = 0.0
+        for i in range(len(points) - 1):
+            x, y = points[i]
+            nx, ny = points[i + 1]
+            area += x * ny - nx * y
+        if area >= 0:
+            return list(points)
+        return [points[0]] + list(reversed(points[1:-1])) + [points[0]]
+
     by_id = {lp["id"]: lp for lp in loops}
-    main_pts = by_id["main"]["points"]
-    ring_r = by_id["right"]["points"]
-    ring_l = by_id["left"]["points"]
+    main_pts = ensure_ccw(by_id["main"]["points"])
+    ring_r = ensure_ccw(by_id["right"]["points"])
+    ring_l = ensure_ccw(by_id["left"]["points"])
+    # 单独导出的环岛也用逆时针，避免和完整一圈方向不一致
+    by_id["left"]["points"] = ring_l
+    by_id["right"]["points"] = ring_r
 
     def nearest_index(points, target):
         return min(range(len(points)),
