@@ -75,6 +75,8 @@ void Param_Init(void)
     g_params.ring_timeout_ms = 20000U;
     /* 出环后 30 秒内不再识别环岛：否则跑完一圈回到同一个 Y 口会立刻再进 */
     g_params.ring_cool_ms = 30000U;
+    /* 跑完 360° 后先盲走直行 3 秒，把车带离 Y 口再恢复感知 */
+    g_params.ring_straight_ms = 3000U;
 
     /* ---- 预建图循迹（map_track）---- */
     g_params.map_cpm = 3.410f;

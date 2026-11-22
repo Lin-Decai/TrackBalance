@@ -676,19 +676,29 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         steer = (s_ring_side < 0) ? -dif : dif;
         speed = g_params.ring_speed;
 
-        /* 跑满 360°（或超时）就退出，交回普通循迹重新找线 */
+        /* 跑满 360°（或超时）→ 进入"盲走直行"阶段：
+         * 继续忽略光电走 ring_straight_ms（默认 3 秒），把车带离 Y 口，
+         * 然后再交回普通循迹重新找线。否则一出环就立刻又看到 Y 口。 */
         {
             float mag = (s_ring_hd < 0.0f) ? -s_ring_hd : s_ring_hd;
             if ((mag >= 360.0f) ||
                 ((uint32_t)(now_ms - s_ring_ms) >= g_params.ring_timeout_ms)) {
-                s_ring_mode = 0U;
-                s_ring_cool = 0U;
-                s_ring_exit_ms = now_ms;
-                s_ring_exit_ok = 1U;
-                s_head = 0.0f;
-                s_lost_ms = 0U;
-                set_state(TRACK_ST_NORMAL, now_ms);
+                s_ring_mode = 2U;          /* 2 = 盲走直行 */
+                s_ring_ms = now_ms;
             }
+        }
+    } else if (s_ring_mode == 2U) {
+        /* ---------- 出环盲走：不找线，直行一小段 ---------- */
+        steer = 0.0f;
+        speed = s_p.speed_base;
+        if ((uint32_t)(now_ms - s_ring_ms) >= g_params.ring_straight_ms) {
+            s_ring_mode = 0U;
+            s_ring_cool = 0U;
+            s_ring_exit_ms = now_ms;
+            s_ring_exit_ok = 1U;
+            s_head = 0.0f;
+            s_lost_ms = 0U;
+            set_state(TRACK_ST_NORMAL, now_ms);
         }
     } else if (s_st.state == TRACK_ST_NORMAL) {
         float mag = (err < 0.0f) ? -err : err;

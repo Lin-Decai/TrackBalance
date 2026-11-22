@@ -192,8 +192,11 @@ void App_Poll(void)
              * 一路加大右轮输出，车最终原地转了 180 度；而堵转保护门槛是
              * 85% 占空比，58% 时永远不触发。
              * 编码器坏了和轮子堵死对上层是同一现象，统一按堵转处理。 */
-            if (((spd_l >= 5 && spd_r <= 1) || (spd_r >= 5 && spd_l <= 1)) &&
-                (duty_l >= 40 || duty_r >= 40)) {
+            /* 只有"这一侧被要求出力（占空比高于启动门槛）却完全不转"才算故障。
+             * 绕环时内轮占空比只有 30% 出头、本来就不转，旧判据（任一侧 >=40）
+             * 会把它误判成堵转并停机 —— 2026-11-22 21:xx 实车就是死在出环那一刻。 */
+            if (((spd_l >= 5 && spd_r <= 1 && duty_r >= 55) ||
+                 (spd_r >= 5 && spd_l <= 1 && duty_l >= 55))) {
                 s_enc_ms += elapsed;
             } else {
                 s_enc_ms = 0U;
@@ -224,7 +227,7 @@ void App_Poll(void)
             }
 #endif
 #if APP_STALL_PROTECT
-            else if (s_enc_ms >= 600U) {
+            else if (s_enc_ms >= 800U) {
                 /* 600ms 内一侧始终为 0、另一侧在转：编码器失效或单侧堵转。
                  * 不停车的话转向环会把这当成"车在偏"，越纠越偏直到原地打转。 */
                 Balance_DisableWithReason(BAL_WHY_STALL);

@@ -65,6 +65,7 @@ typedef struct {
     uint32_t ring_cool;           /* 退出后冷却里程（计数） */
     uint32_t ring_timeout_ms;     /* 环内超时 */
     uint32_t ring_cool_ms;        /* 出环后多久才允许再次识别环岛（ms） */
+    uint32_t ring_straight_ms;    /* 跑完 360° 后继续忽略感知直行的时间（ms） */
 
     /* ---- 预建图循迹（map_track）---- */
     float map_cpm;               /* counts/mm：里程当量，必须先标定 */
