@@ -95,7 +95,7 @@ export function mountTerminal(container, onConnect) {
 
   function setLink(next) {
     link = next;
-    state.textContent = next ? "已连接 · " + next.name : "未连接，先在「调参」连接设备";
+    state.textContent = next ? "已连接 · " + next.name : "未连接设备";
     state.dataset.open = String(Boolean(next));
     connect.hidden = Boolean(next);
     field.disabled = sendButton.disabled = !next;
