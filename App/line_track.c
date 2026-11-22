@@ -60,6 +60,7 @@ static int8_t   s_ring_side;
 static uint8_t  s_ring_mode;
 static float    s_ring_hd;
 static uint8_t  s_ring_k;
+static float    s_ring_odo;   /* 环内本段已走的里程（编码器计数，用指令速度推算） */
 static uint32_t s_ring_ms;
 static uint32_t s_ring_turn_ms;
 
@@ -110,6 +111,9 @@ static uint32_t s_ring_turn_ms;
 #define RING_SEGS         6U       /* 六边形 6 段 */
 #define RING_POS_TRIG     40.0f    /* |pos| 超过它认为到角了 */
 #define RING_TURN_DONE    12.0f    /* 航向误差小于它认为这段转完了 */
+/* 换段的"里程保底"：六边形边长 273~376mm，按 3.41 counts/mm 取 320mm≈1100 计数。
+ * 原来只靠 |pos|>40 换段，线压得正时永远不换段，一路冲到头直到超时退出。 */
+#define RING_SIDE_CNT     1100.0f
 #define RING_TIMEOUT_MS   12000U   /* 环内超时，退出回普通循迹 */
 /* 过弯时朝向项的衰减系数（每 10ms），0.95 约等于 200ms 时间常数。 */
 #define LINE_HEAD_CURVE_DECAY  0.95f
@@ -622,8 +626,10 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
                 ++cnt;
             }
         }
-        /* 跨度 > 亮的位数 说明中间有断开 = 两段线；只认两路压线的 Y 字入口。 */
-        uint8_t two_group = (cnt == 2U && (uint8_t)(hi - lo + 1U) > cnt) ? 1U : 0U;
+        /* 跨度 > 亮的位数 说明中间有断开 = 两条线（Y 字入口）。
+         * 原来要求恰好 2 路压线，实际进 Y 口最常见的是 3 路带缺口
+         * （例如 0x19 = bit0/3/4，中间 bit1/2 是空的），会被漏判。 */
+        uint8_t two_group = (cnt >= 2U && (uint8_t)(hi - lo + 1U) > cnt) ? 1U : 0U;
         int8_t side = ((m & 0x01U) != 0U) ? (int8_t)-1
                     : (((m & 0x10U) != 0U) ? (int8_t)1 : (int8_t)0);
         /* 0x11 是两个最外侧同时压线，分不出往哪边拐，不当作环岛。 */
@@ -655,6 +661,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
             s_ring_mode = 1U;
             s_ring_hd = 0.0f;
             s_ring_k = 0U;
+            s_ring_odo = 0.0f;
             s_ring_ms = now_ms;
             s_ring_turn_ms = now_ms;
         }
@@ -664,6 +671,8 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         float mag_pos;
 
         s_ring_hd += s_yaw_dps * ((float)dt * 0.001f);
+        /* 用指令速度推算本段已走里程（line_track 拿不到编码器） */
+        s_ring_odo += RING_SPEED * ((float)dt / 10.0f);   /* 环内速度固定为 RING_SPEED */
         /* 绕环方向：左分支(side=-1)时车头朝左转，航向积分增大。 */
         hd_err = ((s_ring_side < 0) ? 1.0f : -1.0f)
                * RING_TURN_DEG * (float)s_ring_k - s_ring_hd;
@@ -672,9 +681,10 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         /* 换段：上一段已转完（航向误差小）且横向偏差变大（到角了） */
         if (s_ring_k < RING_SEGS &&
             ((hd_err < 0.0f) ? -hd_err : hd_err) < RING_TURN_DONE &&
-            mag_pos > RING_POS_TRIG &&
+            ((mag_pos > RING_POS_TRIG) || (s_ring_odo >= RING_SIDE_CNT)) &&
             (uint32_t)(now_ms - s_ring_turn_ms) > 300U) {
             ++s_ring_k;
+            s_ring_odo = 0.0f;
             s_ring_turn_ms = now_ms;
             hd_err = ((s_ring_side < 0) ? 1.0f : -1.0f)
                    * RING_TURN_DEG * (float)s_ring_k - s_ring_hd;
