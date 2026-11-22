@@ -185,9 +185,6 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
     } else {
       text = selected.guidance?.(session.values) ?? "已连接设备。";
     }
-    if (session?.ready && captureState === "recording") {
-      text += " · 采集中 " + (history?.frames.length ?? 0) + " 帧";
-    }
     if (ui.guide.textContent !== text) ui.guide.textContent = text;
     ui.guide.dataset.online = String(Boolean(session?.ready));
   }
@@ -215,6 +212,8 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
     const connectLabel = kind === "ble" ? "扫描并连接" : kind === "serial" ? "选择并连接串口" : "连接设备";
     ui.connect.textContent = connected ? (ready ? "断开连接" : connected.closing ? "正在断开…" : "连接中…") : connectLabel;
     ui.connect.disabled = connected ? !ready || connected.mayRun || busy || Boolean(queued || connected.held.size) : !kind;
+    ui.connect.title = !connected ? "选择串口并连接设备" :
+      connected.mayRun ? "设备仍在运行：先停车或关闭平衡" : "";
     /* 连上之后「断开连接」退成普通按钮，主按钮留给「开始采集」和动作按钮。 */
     ui.connect.classList.toggle("primary", !connected);
     ui.connection.textContent = ready ? "已连接 · " + connected.wire.name : connected ?

@@ -57,6 +57,8 @@ const readPid = async (api) => parsePid(await askLine(api, "PID", "PID ", 500));
 const MODE_REPLY = { 0: "OK MODE 0 sensor", 1: "OK MODE 1 map open", 2: "OK MODE 2 map+photo" };
 const MODE_LABEL = { 0: "光电循迹", 1: "地图开环", 2: "地图 + 光电" };
 const RUN_LABEL = { 0: "关闭", 1: "起步", 2: "循迹中", 3: "停止" };
+/* 顶部实时读数用更直白的说法：地图模式下"循迹中"容易误解。 */
+const RUN_TEXT = { 0: "已停车", 1: "起步中", 2: "行驶中", 3: "停车中" };
 const WHY_LABEL = { 0: "—", 1: "手动停止", 2: "倾角超限", 3: "IMU 失联", 4: "电机堵转" };
 
 async function readStatus(api) {
@@ -72,6 +74,9 @@ async function readStatus(api) {
     mapX: Number(map.X) / 1000,
     mapY: Number(map.Y) / 1000,
     mapMode: mode,
+    /* 方向是界面状态，不来自固件；每次状态刷新都回填，
+     * 避免重连后按钮显示的方向和真正发 MPOS 的方向不一致。 */
+    direction: clockwise ? 1 : 0,
     /* 合并后的平衡/发车开关和实时读数都靠这些值回填。
      * runOn 包含起步/停车斜坡，避免切换模式时车还在动。 */
     balanceOn: enabled,
@@ -79,7 +84,7 @@ async function readStatus(api) {
     runState: run,
     pitchText: line.P + "°",
     balanceText: enabled ? "已开启" : "已关闭",
-    runText: (RUN_LABEL[run] ?? String(run)) + (line.STA === "1" ? "（丢线）" : ""),
+    runText: (RUN_TEXT[run] ?? String(run)) + (line.STA === "1" ? "（丢线）" : ""),
     modeText: MODE_LABEL[mode] ?? String(map.MODE),
     photoText: "0x" + line.B + " · 偏差 " + line.POS,
   };
@@ -113,7 +118,7 @@ async function readStatus(api) {
     values,
     rows: [
       ["平衡", enabled ? "已开启" : "已停止"],
-      ["循迹", RUN_LABEL[run] + (line.STA === "1" ? "（丢线）" : "")],
+      ["运行", (RUN_TEXT[run] ?? String(run)) + (line.STA === "1" ? "（丢线）" : "")],
       ["运行模式", MODE_LABEL[mode] ?? map.MODE],
       ["倾角", line.P + "°"],
       ["轮速", line.SL + " / " + line.SR + " 计数/10ms"],
@@ -551,8 +556,11 @@ export const balance = {
           /* 主线可点选（run: setPose）；圆角弧段再叠一条浅灰、不可点的线，
            * 让人一眼看出哪些地方是把尖角改圆的。 */
           lines: [
-            /* 黑色主线 = 原始点选折线，点它发 MPOS */
-            ...loops.map((loop) => ({ ...loop, run: setPose })),
+            /* 黑色 = 原始点选折线，只作背景参考：不可点选、不响应鼠标 */
+            ...loops.map((loop) => ({
+              ...loop, label: loop.label + "（原始）",
+              static: true, background: true,
+            })),
             /* 浅灰 = 平滑后的中心线（固件实际跟踪的那条）。
              * 同样可以点选（按平滑线算出的朝向更接近固件实际行为），
              * 并沿线画方向箭头，方向跟着"顺时针/逆时针"实时翻转。 */
@@ -563,6 +571,8 @@ export const balance = {
               muted: true,
               arrows: true,
               arrowDir: () => (clockwise ? -1 : 1),
+              /* 热区加宽到 34px：黑线和灰线基本重合，鼠标靠近黑线也能命中灰线 */
+              hitWidth: 34,
               run: setPose,
             })),
           ],

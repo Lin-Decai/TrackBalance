@@ -181,11 +181,12 @@
 /* 串口视图：占满顶栏以下的整屏，收发各占一个窗格，各自滚动。 */
 .pid-visualizer .terminal {
   width: min(1380px, calc(100% - 64px)); margin: 0 auto; padding: 20px 0 28px;
-  height: calc(100vh - 61px); display: grid; gap: 12px;
+  height: calc(100vh - var(--topbar-height, 61px)); display: grid; gap: 12px;
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
 .pid-visualizer :where(.terminal-bar, .terminal-send) { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.pid-visualizer .terminal-bar { justify-content: space-between; }
+.pid-visualizer .terminal-bar { justify-content: flex-start; }
+.pid-visualizer .terminal-connect { min-height: 30px; padding: 3px 12px; font-size: 12px; }
 .pid-visualizer .terminal-state[data-open="true"] { color: var(--online-ink); }
 .pid-visualizer .terminal-panes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 0; }
 .pid-visualizer .terminal-pane { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 6px; min-height: 0; }
@@ -231,6 +232,13 @@
 .pid-visualizer .module-grid > .wide { grid-column: 1 / -1; }
 .pid-visualizer .module-grid > button:is([aria-pressed="true"], [data-held="true"]) {
   color: var(--selection); border-color: var(--selection); background: var(--selection-fill);
+}
+/* 「停车」在行驶中同时是按下态和危险动作，危险色优先。 */
+.pid-visualizer .module-grid > button.stop {
+  color: var(--danger); border-color: var(--danger); background: var(--danger-bg);
+}
+.pid-visualizer .module-grid > button.stop:hover:not(:disabled) {
+  color: var(--danger); border-color: var(--danger); background: var(--danger-hover);
 }
 .pid-visualizer .control-slider {
   display: grid; align-content: start; gap: 9px; min-width: 0; padding: 14px 16px;
@@ -400,6 +408,8 @@
 .pid-visualizer .xy-target[aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
 .pid-visualizer .xy-mark, .pid-visualizer .xy-hit { fill: none; stroke: var(--xy-color); stroke-linecap: round; stroke-linejoin: round; }
 .pid-visualizer .xy-mark { stroke-width: var(--xy-stroke, 2.5px); pointer-events: none; }
+/* 原始折线退化为背景：保留形状作参考，不参与交互 */
+.pid-visualizer .xy-background .xy-mark { opacity: .38; }
 /* 平滑后的中心线用浅灰显示 */
 .pid-visualizer .xy-muted .xy-mark { stroke: var(--muted); opacity: .85; }
 /* 鼠标悬停整条线时整体加粗，方便确认"点的是哪条" */
@@ -409,7 +419,7 @@
 .pid-visualizer .xy-arrows { pointer-events: none; }
 .pid-visualizer .xy-arrows path { fill: var(--xy-color); opacity: .5; }
 .pid-visualizer .xy-muted .xy-arrows path { fill: var(--muted); opacity: .85; }
-.pid-visualizer .xy-hit { stroke: transparent; stroke-width: max(18px, calc(var(--xy-stroke, 2.5px) + 8px)); pointer-events: stroke; }
+.pid-visualizer .xy-hit { stroke: transparent; stroke-width: var(--xy-hit, max(18px, calc(var(--xy-stroke, 2.5px) + 8px))); pointer-events: stroke; }
 .pid-visualizer .xy-point .xy-mark { fill: var(--surface); }
 .pid-visualizer .xy-point .xy-hit { fill: transparent; stroke: none; pointer-events: all; }
 .pid-visualizer .xy-target:not([aria-disabled="true"]):is(:hover, :focus-visible) .xy-mark { stroke-width: calc(var(--xy-stroke, 2.5px) + 1.5px); }

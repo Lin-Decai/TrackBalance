@@ -5,7 +5,7 @@ const encoder = new TextEncoder();
 const MARKUP = `
   <div class="terminal-bar">
     <span class="terminal-state" data-terminal="state">未连接</span>
-    <button type="button" class="ghost" data-terminal="connect">去「调参」连接</button>
+    <button type="button" class="terminal-connect" data-terminal="connect">去「调参」连接</button>
   </div>
   <div class="terminal-panes">
     <section class="terminal-pane">

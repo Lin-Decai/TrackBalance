@@ -152,6 +152,9 @@ export function xyView(document, id, spec, request, canRun) {
     if (Number.isFinite(spec.strokeWidth) && spec.strokeWidth > 0) {
       node.style.setProperty("--xy-stroke", spec.strokeWidth + "px");
     }
+    if (Number.isFinite(spec.hitWidth) && spec.hitWidth > 0) {
+      node.style.setProperty("--xy-hit", spec.hitWidth + "px");
+    }
     node.append(title, mark, hit);
     const caption = isPoint && spec.label ? element("text", { class: "xy-point-label" }) : null;
     if (caption) {
@@ -160,6 +163,7 @@ export function xyView(document, id, spec, request, canRun) {
     }
     if (spec.color) node.style.setProperty("--xy-color", spec.color);
     if (spec.muted) node.classList.add("xy-muted");
+    if (spec.background) node.classList.add("xy-background");
     /* static 的线只用来显示（例如平滑后的中心线），不参与点选。
      * 注意必须连子元素一起禁用：CSS 里 .xy-hit 显式设了 pointer-events: stroke，
      * 子元素的显式值会覆盖父级的 none，否则这条线仍然会吞掉点击。 */
