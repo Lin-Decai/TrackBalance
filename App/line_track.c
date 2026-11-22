@@ -274,7 +274,7 @@ static void load_default_params(void)
     /* 2026-11-21 弯道实测：120° 弯需要转 60°，车在丢线时的角速度只有
      * 20~30°/s，要 2~3 秒才能转完；原来 1.5 秒就放弃转向，车只能直着冲出去。
      * 改成 4 秒，并把搜索转向量放到 12，让限幅而不是 search_steer 成为约束。 */
-    s_p.search_steer = 28.0f;
+    s_p.search_steer = 32.0f;   /* 2026-11-22：120° 弯找回不够力，28 -> 32 */
     s_p.search_timeout_ms = 8000U;
 
     s_p.start_ramp_ms = 600U;
@@ -600,6 +600,14 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         }
     } else {
         if (photo->lost == 0U) {
+            /* 扫线时线是出现在最外侧探头（0x01 / 0x10）的：
+             * 说明刚才已经扫过头了，下一次再丢线要往反方向找。
+             * 这就是"找到 10000 / 00001 就反打"的实现 —— 立即把搜索方向翻过来，
+             * 同时以当前朝向作为新的翻转基准。 */
+            if ((photo->mask & 0x11U) != 0U) {
+                s_search_flip = (s_search_flip == 0U) ? 1U : 0U;
+                s_flip_head = s_head;
+            }
             set_state(TRACK_ST_NORMAL, now_ms);
             /* 刚扫回线的瞬间，位置是扫掠过程的瞬时值（会从 -100 甩到 +100），
              * 不可信；朝向才是真实的。接下来 900ms 内让朝向项主导。 */
