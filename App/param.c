@@ -71,7 +71,7 @@ void Param_Init(void)
      * 实车转向打滑明显（实测 GZ 约 20°/s，理论 41°/s，实际半径约为设定值的 2 倍），
      * 要跑出约 300mm 的实际圆，设定值取 150~200。
      * 2026-11-22 曾误设 400（以为越大越紧），结果车跑到环岛外面。 */
-    g_params.ring_radius_mm = 180.0f;
+    g_params.ring_radius_mm = 150.0f;
     g_params.ring_hold = 400U;
     g_params.ring_cool = 800U;
     /* R=300mm 时一圈约 1.88m，速度 6 计数/10ms(176mm/s) 需要约 10.7s，
