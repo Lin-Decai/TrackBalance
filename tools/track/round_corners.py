@@ -3,11 +3,11 @@
 """把预建图中心线的尖角改成圆角，生成两份产物：
 
   1. BalanceCar/App/track_path.h                 固件内置路径表（mm，int16）
-  2. tools/BluetoothConsole/adapters/track.mjs   上位机赛道图 + 圆角段标记
+  2. tools/BluetoothConsole/adapters/track.mjs   上位机赛道图（点选起点用）
 
 用法（在 BalanceCar 目录）：
     python tools/track/round_corners.py
-    python tools/track/round_corners.py --sigma 150 --spacing 50
+    python tools/track/round_corners.py --sigma 100 --spacing 50
 
 为什么需要圆角化：
     实车最小转弯半径 = 轮距 / 差速限幅比 = 195 / 0.8 = 244mm。
@@ -20,9 +20,6 @@
     反而到 33 /m。改成先按 20mm 密采样、再用 1/4-1/2-1/4 卷积迭代平滑：
     直道经平滑不变形，拐角自然变成半径约等于 sigma 的圆弧，也不会出现
     短于间距的碎段。
-
-圆角段标记：平滑后相对原始折线的偏离超过 8mm 的位置，就是被"改圆"的部分，
-上位机把这些折线用浅灰色叠一层显示。
 """
 import argparse
 import io
@@ -84,21 +81,6 @@ def smooth_closed(pts, iterations, pinned):
     return cur
 
 
-def distance_to_polyline(p, poly):
-    best = 1e18
-    for i in range(len(poly) - 1):
-        ax, ay = poly[i]
-        bx, by = poly[i + 1]
-        ex, ey = bx - ax, by - ay
-        den = ex * ex + ey * ey
-        t = 0.0 if den < 1e-9 else ((p[0] - ax) * ex + (p[1] - ay) * ey) / den
-        t = min(1.0, max(0.0, t))
-        d = math.hypot(p[0] - ax - t * ex, p[1] - ay - t * ey)
-        if d < best:
-            best = d
-    return best
-
-
 def polyline_length(points):
     return sum(math.hypot(points[i + 1][0] - points[i][0],
                           points[i + 1][1] - points[i][1])
@@ -111,26 +93,15 @@ def build_loop(core, sigma, spacing, pins):
     for pin in pins:
         best = min(range(len(dense)),
                    key=lambda i: math.hypot(dense[i][0] - pin[0], dense[i][1] - pin[1]))
-        pinned.add(best)
+        # 只钉「本环真的经过」的交点：离最近的密采样点超过一个采样步长，
+        # 说明这个交点不在本环上，钉住只会在环上戳出一个转不过去的尖角。
+        if math.hypot(dense[best][0] - pin[0], dense[best][1] - pin[1]) <= 20.0:
+            pinned.add(best)
     # sigma 与迭代次数的关系：1/4-1/2-1/4 卷积 n 次 ≈ 方差 n/2 个采样格
     iterations = max(1, int(round(2.0 * (sigma / 20.0) ** 2)))
     smoothed = smooth_closed(dense, iterations, pinned)
     pts = resample_closed(smoothed, spacing)
-
-    closed_raw = list(core) + [core[0]]
-    rounded = [distance_to_polyline(p, closed_raw) > 8.0 for p in pts]
-
-    arcs = []
-    start = None
-    for i, flag in enumerate(rounded + [False]):
-        if flag and start is None:
-            start = i
-        elif not flag and start is not None:
-            arcs.append((start - 1 if start > 0 else 0, i))
-            start = None
-
-    out = list(pts) + [pts[0]]
-    return out, arcs
+    return list(pts) + [pts[0]]
 
 
 def emit_c_header(loops):
@@ -155,26 +126,16 @@ def emit_c_header(loops):
     return "\n".join(out) + "\n"
 
 
-def emit_js(background, smoothed):
+def emit_js(loops):
     def arr(points):
         return ", ".join("[%.4f, %.4f]" % (x / 1000.0, y / 1000.0) for x, y in points)
 
     out = ["/* 赛道中心线，由 tools/track/round_corners.py 从 track.json 生成，单位 m。",
            " *",
-           " * loops    ：原始折线（点选结果），可视化里是黑色主线，点它发 MPOS",
-           " * smoothed ：平滑后的中心线，可视化里用浅灰色叠在上面，不可点选",
-           " *            （固件用的是这一条；原图不动，方便对照改圆了多少）",
+           " * 这里就是固件内置的 kFull：点它发 MPOS，车才会落在真正要跑的线上。",
            " * J1/J2 交点在平滑时被钉住，环岛仍然精确接在交点上。 */",
-           "export const loops = ["]
-    for lp in background:
-        out.append("  {")
-        out.append('    id: "%s", label: "%s",' % (lp["id"], lp["label"]))
-        out.append("    points: [%s]," % arr(lp["raw_points"]))
-        out.append("  },")
-    out.append("];")
-    out.append("")
-    out.append("export const smoothed = [")
-    for lp in smoothed:
+           "export const smoothed = ["]
+    for lp in loops:
         out.append("  {")
         out.append('    id: "%s", label: "%s",' % (lp["id"], lp["label"]))
         out.append("    points: [%s]," % arr(lp["points"]))
@@ -185,7 +146,7 @@ def emit_js(background, smoothed):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--sigma", type=float, default=150.0, help="平滑半径 mm（≈圆角半径）")
+    ap.add_argument("--sigma", type=float, default=100.0, help="平滑半径 mm（≈圆角半径）")
     ap.add_argument("--spacing", type=float, default=50.0, help="输出点间距 mm")
     args = ap.parse_args()
 
@@ -202,11 +163,10 @@ def main():
         core = [(nodes[n][0] * 1000.0, nodes[n][1] * 1000.0) for n in lp["nodes"]]
         if math.hypot(core[0][0] - core[-1][0], core[0][1] - core[-1][1]) < 1e-6:
             core = core[:-1]
-        pts, arcs = build_loop(core, args.sigma, args.spacing, pins)
+        pts = build_loop(core, args.sigma, args.spacing, pins)
         ident, c_name = IDS[index] if index < len(IDS) else ("loop%d" % index, "kLoop%d" % index)
         loops.append({"id": ident, "label": lp["name"], "c_name": c_name,
-                      "points": pts, "arcs": arcs,
-                      "raw_points": core + [core[0]],
+                      "points": pts,
                       "raw_len": polyline_length(core + [core[0]])})
 
     # ---- 拼"完整一圈"：主环 + 右环岛(J2 进出) + 左环岛(J1 进出) ----
@@ -235,29 +195,25 @@ def main():
                    key=lambda k: math.hypot(points[k][0] - target[0],
                                             points[k][1] - target[1]))
 
-    j1 = (nodes["J1"][0] * 1000.0, nodes["J1"][1] * 1000.0)
     j2 = (nodes["J2"][0] * 1000.0, nodes["J2"][1] * 1000.0)
     i_j2 = nearest_index(main_pts, j2)
     seg_a = main_pts[:i_j2 + 1]          # J1 -> ... -> J2
     seg_b = main_pts[i_j2 + 1:]          # J2 -> ... -> J1
-    full_pts = seg_a + ring_r[1:] + seg_b[1:] + ring_l[1:]
+    # ring[0] 和 ring[-1] 是同一个交点：从头接时跳过重复的起点、保留结尾的交点，
+    # 下一段正好从交点继续；主环那边不能再跳点，否则接缝处会漏掉一个采样。
+    full_pts = seg_a + ring_r[1:] + seg_b + ring_l[1:]
     if math.hypot(full_pts[0][0] - full_pts[-1][0],
                   full_pts[0][1] - full_pts[-1][1]) > 1e-6:
         full_pts.append(full_pts[0])
     full = {"id": "full", "label": "完整一圈", "c_name": "kFull",
-            "points": full_pts, "arcs": [],
-            "raw_points": full_pts, "raw_len": polyline_length(full_pts)}
+            "points": full_pts}
 
     loops_out = [full] + [lp for lp in loops if lp["id"] in ("left", "right")]
-    # 上位机的平滑线只保留"完整一圈"这一条：
-    # 主环/环岛的独立平滑线会造成箭头叠加、悬停时各管各的，
-    # 而完整一圈本身已经包含它们。
-    loops_all = [full]
-
+    # 上位机只画"完整一圈"这一条：主环/环岛的单独曲线会和它重叠、悬停时各管各的。
     with io.open(C_HEADER, "w", encoding="utf-8", newline="\n") as f:
         f.write(emit_c_header(loops_out))
     with io.open(JS_TRACK, "w", encoding="utf-8", newline="\n") as f:
-        f.write(emit_js(loops, [full]))
+        f.write(emit_js([full]))
 
     for lp in loops:
         new_len = polyline_length(lp["points"])
@@ -271,9 +227,11 @@ def main():
             step = (math.hypot(b[0] - a[0], b[1] - a[1]) + math.hypot(c[0] - b[0], c[1] - b[1])) / 2
             if step > 5.0:
                 kmax = max(kmax, da / step)
-        print("%-8s %3d 点，圆角段 %2d 处，长度 %.3f -> %.3f m，最大曲率 %.2f /m（半径 %.0f mm）" %
-              (lp["label"], len(lp["points"]), len(lp["arcs"]),
-               lp["raw_len"] / 1000.0, new_len / 1000.0, kmax * 1000, 1000.0 / kmax if kmax else 0))
+        # kmax 单位是 rad/mm，半径 = 1/kmax mm
+        print("%-8s %3d 点，长度 %.3f -> %.3f m，最大曲率 %.2f /m（半径 %.0f mm）" %
+              (lp["label"], len(lp["points"]),
+               lp["raw_len"] / 1000.0, new_len / 1000.0,
+               kmax * 1000, 1.0 / kmax if kmax else 0))
     print("已写入：\n  " + C_HEADER + "\n  " + JS_TRACK)
 
 
