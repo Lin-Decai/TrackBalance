@@ -417,6 +417,7 @@ static void comm_pid_report(void)
  * 只在电机停转时用于排查接线/方向，不能当正式功能用。 */
 static uint8_t  s_motor_active;
 static uint32_t s_motor_start;
+static uint32_t s_motor_ms = MOTOR_TEST_MS;   /* 本次脉冲时长，MOTOR=x:v[:ms] 可指定 */
 
 static void comm_command(const char *text)
 {
@@ -564,9 +565,19 @@ static void comm_command(const char *text)
         int which = (*p == 'L') ? 0 : (*p == 'R') ? 1 : (*p == 'B') ? 2 : -1;
         char *end = 0;
         long v = (which >= 0 && p[1] == ':') ? strtol(p + 2, &end, 10) : 0;
+        long ms = (long)MOTOR_TEST_MS;
+        if ((end != 0) && (*end == ':')) {
+            /* 可选脉冲时长：台架上要看清轮子能否【持续】转，300ms 往往不够 */
+            char *de = 0;
+            long d = strtol(end + 1, &de, 10);
+            if ((de != end + 1) && (*de == 0) && (d >= 50) && (d <= 10000)) {
+                ms = d;
+                end = de;
+            }
+        }
         if ((which < 0) || (p[1] != ':') || (end == p + 2) || (*end != 0) ||
             (v < -100) || (v > 100)) {
-            Comm_SendText("ERR MOTOR=L|R|B:duty[-100..100]\r\n");
+            Comm_SendText("ERR MOTOR=L|R|B:duty[-100..100][:ms]\r\n");
         } else {
             Line_Disable();
             Balance_SetLineMode(0U);
@@ -574,6 +585,7 @@ static void comm_command(const char *text)
             Motor_Set((which != 1) ? (int16_t)v : 0, (which != 0) ? (int16_t)v : 0);
             s_motor_active = 1U;
             s_motor_start = HAL_GetTick();
+            s_motor_ms = (uint32_t)ms;
             Comm_SendText("OK MOTOR\r\n");
         }
     } else if (strncmp(text, "SET ", 4U) == 0) {
@@ -679,7 +691,7 @@ void Comm_Poll(void)
     comm_tx_service();
 
     if ((s_motor_active != 0U) &&
-        ((uint32_t)(HAL_GetTick() - s_motor_start) >= MOTOR_TEST_MS)) {
+        ((uint32_t)(HAL_GetTick() - s_motor_start) >= s_motor_ms)) {
         s_motor_active = 0U;
         Motor_Stop();
     }
