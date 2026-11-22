@@ -120,6 +120,8 @@ async function readStatus(api) {
       ["前视点", "第 " + map.WP + " 段 · " +
         (Number.isFinite(Math.sqrt(Number(map.DS))) ? Math.round(Math.sqrt(Number(map.DS))) : "—") +
         " mm · " + (map.SRV === "1" ? "反向" : "正向") + " · " + (map.RUN === "1" ? "已发车" : "未发车")],
+      ["方向检查", map.BLK === "1"
+        ? "⚠ 车头与路径方向不符，已停止驱动（重新摆位后重新点赛道图）" : "正常"],
       ["电机", line.PL + " / " + line.PR + " %"],
       ["停机原因", WHY_LABEL[line.WHY] ?? line.WHY],
     ],
