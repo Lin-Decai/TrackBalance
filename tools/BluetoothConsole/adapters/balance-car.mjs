@@ -302,15 +302,20 @@ export const balance = {
       },
     },
     {
-      label: "赛道", modules: {
-        clockwise: {
-          /* 只决定"下一次点赛道图"时的车头朝向，不发给设备。
-           * 所以改完这个开关必须重新点一次中心线，MPOS 才会带新朝向发出去。 */
-          type: "toggle", label: "顺时针（改完再点赛道）", initial: false,
-          run: (_api, value) => { clockwise = Boolean(value); return value; },
+      label: "赛道", columns: 2, modules: {
+        /* 两个并列按钮，选中的常亮 —— 比"开关"直观：
+         * 之前是开关，关掉时叫"逆时针"但按钮上写的是"顺时针"，很容易看反。
+         * 方向只决定下一次点中心线时的朝向与行驶方向，改完要重新点一次赛道图。 */
+        ccw: {
+          label: "逆时针", bind: "direction", selectedWhen: (v) => (v ?? 0) === 0,
+          run: (_api) => { clockwise = false; return 0; },
+        },
+        cw: {
+          label: "顺时针", bind: "direction", selectedWhen: (v) => v === 1,
+          run: (_api) => { clockwise = true; return 1; },
         },
         map: {
-          type: "xy", label: "中心线与推算位姿", equalScale: true,
+          type: "xy", label: "中心线与推算位姿", equalScale: true, wide: true,
           style: { height: 520 },
           x: { label: "X（m）", min: -0.2, max: 3.2 },
           y: { label: "Y（m）", min: -0.2, max: 2.7 },
