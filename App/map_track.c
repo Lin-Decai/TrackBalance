@@ -477,8 +477,10 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
     s_st.speed = 0.0f;
     s_st.kappa = 0.0f;
 
-    if ((s_st.mode == MAP_OFF) || (s_path == 0) || (s_path_n < 2U) ||
-        (s_run == 0U)) {
+    /* 未发车也照常推算前视点/曲率，只是不驱动电机：
+     * app_main 只在 Map_IsRunning() 时才把结果交给平衡环。
+     * 这样发车前就能从 MAP 回执核对 DS/Ld、K、ST 是否合理。 */
+    if ((s_st.mode == MAP_OFF) || (s_path == 0) || (s_path_n < 2U)) {
         return;
     }
     if (s_st.finished != 0U) {
