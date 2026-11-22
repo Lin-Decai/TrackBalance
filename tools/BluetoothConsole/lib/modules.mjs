@@ -37,7 +37,8 @@ function valueText(value, unit = "") {
 export function controlView(document, id, spec, request) {
   const type = spec.type ?? "button";
   const hold = contacts.has(type);
-  const key = type === "button" ? undefined : (spec.bind ?? id);
+  /* 普通按钮默认不绑定状态；但显式写了 bind 的（例如单选组）要尊重它。 */
+  const key = spec.bind ?? (type === "button" ? undefined : id);
   const action = { ...spec, label: spec.label ?? id, key, hold };
   if (typeof spec.run !== "function" || (spec.stop && type !== "button")) {
     throw new Error("控件 " + id + " 需要 run 回调，优先停止使用普通按钮。");

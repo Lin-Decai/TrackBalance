@@ -402,9 +402,10 @@ void Map_SetPose(int16_t x_mm, int16_t y_mm, float hd_deg)
     s_last_ms = 0U;
 
     if (s_n >= 2U) {
-        /* 手工下发过路径：优先用它 */
+        /* 手工下发过路径：优先用它（手工路径没有环绕方向概念，固定正序） */
         s_path = s_pts;
         s_path_n = s_n;
+        s_rev = 0U;
     } else {
         /* 否则按位置从内置的三条环线里选最近的一段 */
         map_select_loop(s_x, s_y);

@@ -36,6 +36,7 @@ typedef struct {
     uint8_t  ready;       /* 1 = 有路径且已设起点 */
     uint8_t  finished;    /* 1 = 已走到路径末端 */
     uint8_t  running;     /* 1 = 已发车（MODE 只是选中来源） */
+    uint8_t  rev;         /* 1 = 正在逆着点序走（上位机选了另一个环绕方向） */
     uint16_t wp;          /* 当前前视点索引（诊断） */
     uint16_t total;       /* 路径点总数 */
     float    x_mm;        /* 推算位置 */

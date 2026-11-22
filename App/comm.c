@@ -108,8 +108,14 @@ static void comm_report(void)
         (unsigned)l->state,
         (unsigned)p->mask, (unsigned)l->last_valid_mask,
         (unsigned)l->gap, (unsigned)l->lost_ms,
-        (int)l->pos, (double)l->speed,
-        (double)l->steer, (double)l->err,
+        /* 地图模式下 STEER/SP 报地图真正在用的值，否则看循迹层的。
+         * 原来无论什么模式都报循迹层，地图跑起来时这两列是无效数据。 */
+        (int)l->pos,
+        (double)(((Map_GetMode() != MAP_OFF) && (Map_IsRunning() != 0U))
+                 ? Map_Get()->speed : l->speed),
+        (double)(((Map_GetMode() != MAP_OFF) && (Map_IsRunning() != 0U))
+                 ? Map_Get()->steer : l->steer),
+        (double)l->err,
         (double)l->p_term, (double)l->d_term,
         (double)l->y_term, (double)l->h_term,
         (double)Imu_GyrToDps(imu->gz), (double)l->head_deg, (double)a->pitch_deg,
@@ -532,11 +538,11 @@ static void comm_command(const char *text)
         }
     } else if (strcmp(text, "MAP") == 0) {
         const MapStatus *m = Map_Get();
-        char msg[120];
+        char msg[176];
         (void)snprintf(msg, sizeof(msg),
-                       "MAP MODE=%u RUN=%u RDY=%u N=%u WP=%u FIN=%u X=%.0f Y=%.0f "
+                       "MAP MODE=%u RUN=%u SRV=%u RDY=%u N=%u WP=%u FIN=%u X=%.0f Y=%.0f "
                        "HD=%.1f ODO=%.0f DS=%.0f K=%.5f ST=%.1f SP=%.1f YB=%.2f\r\n",
-                       (unsigned)m->mode, (unsigned)m->running,
+                       (unsigned)m->mode, (unsigned)m->running, (unsigned)m->rev,
                        (unsigned)m->ready, (unsigned)m->total,
                        (unsigned)m->wp, (unsigned)m->finished,
                        (double)m->x_mm, (double)m->y_mm, (double)m->hd_deg,
