@@ -25,18 +25,16 @@ const dashboard = `
     <aside class="sidebar" aria-label="连接与侧栏">
       <section class="panel setup">
         <h2>连接设备</h2>
-        <label>项目适配器<select data-ui="adapter"></select></label>
+        <label data-field="adapter">项目适配器<select data-ui="adapter"></select></label>
         <label>连接方式<select data-ui="transport"></select></label>
         <button type="button" class="primary" data-ui="connect"></button>
-        <p class="setup-state" data-ui="setup-state" role="status"></p>
-        <p class="setup-hint">先在系统里配对 VG6328A 蓝牙，再选择对应 COM 口。</p>
+        <p class="setup-hint">先在系统里配对蓝牙，再选择对应 COM 口。</p>
       </section>
       <div class="registered-panels" data-ui="sidebar-panels"></div>
     </aside>
     <div class="main-column">
       <div class="workbar">
         <div class="workbar-left">
-          <span class="work-label" data-ui="work-label">实时调试</span>
           <div class="panel-tabs" data-ui="panel-tabs" role="group" aria-label="项目面板" hidden></div>
         </div>
         <div class="capture-tools">
@@ -133,6 +131,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
   let review;
   let captureState = "idle";
   let sampleMessage = "";
+  let toastTimer = 0;
   let plotFrame = 0;
   const channels = [];
   const channelIndices = new Map();
@@ -141,6 +140,12 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
   const statuses = [];
   const consoles = [];
   const observer = new view.ResizeObserver(renderPlots);
+  /* 顶栏换行时会变高，吸顶的工作条和侧栏跟着它偏移，避免互相盖住。 */
+  const topbar = root.querySelector(".topbar");
+  const topbarObserver = new view.ResizeObserver(() => {
+    root.style.setProperty("--topbar-height", topbar.offsetHeight + "px");
+  });
+  topbarObserver.observe(topbar);
 
   function updateTheme() {
     const theme = themeChoice ?? (systemTheme.matches ? "dark" : "light");
@@ -151,14 +156,40 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
     renderPlots();
   }
 
+  /* 操作结果统一用浮层提示：点「发车」失败时，眼睛在按钮附近，
+   * 不能把错误塞在侧栏顶端的连接卡里。 */
   function notice(text, error = false) {
-    ui.notice.textContent = text;
-    ui.notice.dataset.error = error;
+    clearTimeout(toastTimer);
+    if (!text) {
+      ui.toast.hidden = true;
+      return;
+    }
+    ui.toast.textContent = text;
+    ui.toast.dataset.error = String(error);
+    ui.toast.hidden = false;
+    if (!error) toastTimer = view.setTimeout(() => { ui.toast.hidden = true; }, 4000);
   }
 
   function captureNotice(text, error = false) {
     ui["capture-status"].textContent = text;
     ui["capture-status"].dataset.error = error;
+  }
+
+  /* 当前该做什么，只写一句。优先用适配器给的说法，
+   * 没有适配器说明时退回通用的连接提示。 */
+  function updateGuidance() {
+    const session = connected;
+    let text;
+    if (!session?.ready) {
+      text = "① 在左侧选择串口并连接 → ② 开启平衡 → ③ 发车";
+    } else {
+      text = selected.guidance?.(session.values) ?? "已连接设备。";
+    }
+    if (session?.ready && captureState === "recording") {
+      text += " · 采集中 " + (history?.frames.length ?? 0) + " 帧";
+    }
+    if (ui.guide.textContent !== text) ui.guide.textContent = text;
+    ui.guide.dataset.online = String(Boolean(session?.ready));
   }
 
   function enabledByAdapter(session, action) {
@@ -184,6 +215,8 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
     const connectLabel = kind === "ble" ? "扫描并连接" : kind === "serial" ? "选择并连接串口" : "连接设备";
     ui.connect.textContent = connected ? (ready ? "断开连接" : connected.closing ? "正在断开…" : "连接中…") : connectLabel;
     ui.connect.disabled = connected ? !ready || connected.mayRun || busy || Boolean(queued || connected.held.size) : !kind;
+    /* 连上之后「断开连接」退成普通按钮，主按钮留给「开始采集」和动作按钮。 */
+    ui.connect.classList.toggle("primary", !connected);
     ui.connection.textContent = ready ? "已连接 · " + connected.wire.name : connected ?
       ui.connect.textContent : "未连接";
     ui.connection.dataset.online = ready;
@@ -201,6 +234,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
         connected?.unconfirmed.has(action.key));
     }
     if (panels.some(({ node, data }) => !node.hidden && data.length)) renderPlots();
+    updateGuidance();
   }
 
   function clearDownloads() {
@@ -215,7 +249,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
     sampleMessage = "";
     messages.length = 0;
     clearDownloads();
-    captureNotice("连接设备后可开始采集。");
+    captureNotice("未连接设备。");
     notice("");
     ui.transport.replaceChildren();
     for (const [kind, config] of Object.entries(selected.transports ?? {})) {
@@ -230,11 +264,15 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
     channels.length = panels.length = controls.length = statuses.length = consoles.length = 0;
     channelIndices.clear();
     for (const [id, spec] of Object.entries(selected.channels ?? {})) registerChannel(id, spec);
-    const targets = { sidebar: ui["sidebar-panels"], main: ui["main-panels"], footer: ui["footer-panels"] };
+    const targets = {
+      topbar: ui["topbar-panels"], sidebar: ui["sidebar-panels"],
+      main: ui["main-panels"], footer: ui["footer-panels"],
+    };
     for (const target of Object.values(targets)) target.replaceChildren();
 
     const main = [];
-    for (const { label, position = "main", columns = 1, mobileColumns = position === "sidebar" ? columns : 1,
+    for (const { label, description, position = "main",
+      columns = 1, mobileColumns = position === "sidebar" ? columns : 1,
       modules } of panelsFor(selected)) {
       const entries = Object.entries(modules ?? {});
       if (!entries.length) continue;
@@ -242,20 +280,12 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
           [columns, mobileColumns].some((count) => !Number.isInteger(count) || count < 1)) {
         throw new Error("面板 " + (label ?? "") + " 的位置或列数无效。");
       }
-      const node = document.createElement("section");
-      node.className = position === "sidebar" ? "registered-panel panel" : "registered-panel";
-      const heading = document.createElement("h2");
       const name = label ?? "面板 " + (panels.length + 1);
-      if (label) {
-        heading.textContent = label;
-        node.setAttribute("aria-label", label);
-        node.append(heading);
-      }
       const grid = document.createElement("div");
       grid.className = "module-grid";
       grid.style.setProperty("--columns", columns);
       grid.style.setProperty("--mobile-columns", mobileColumns);
-      const panel = { node, heading, name, plots: [], data: [], controls: [], usesTimeline: false };
+      const panel = { node: null, heading: null, name, plots: [], data: [], controls: [], usesTimeline: false };
       for (const [key, entry] of entries) {
         const reference = typeof entry === "string";
         if (reference && !Object.hasOwn(selected.modules ?? {}, entry)) {
@@ -272,6 +302,43 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
         }
         grid.append(widget);
       }
+
+      /* 顶栏只放常驻的安全动作（急停），不要卡片外壳，也不参与标签页。 */
+      if (position === "topbar") {
+        const group = document.createElement("div");
+        group.className = "topbar-panel";
+        if (label) {
+          group.setAttribute("role", "group");
+          group.setAttribute("aria-label", label);
+        }
+        for (const widget of [...grid.children]) {
+          widget.classList.remove("wide");
+          widget.style.removeProperty("--span");
+          widget.style.removeProperty("--mobile-span");
+          group.append(widget);
+        }
+        targets.topbar.append(group);
+        panel.node = group;
+        panels.push(panel);
+        continue;
+      }
+
+      const node = document.createElement("section");
+      node.className = position === "sidebar" ? "registered-panel panel" : "registered-panel main-panel";
+      panel.node = node;
+      if (label) {
+        const heading = document.createElement("h2");
+        heading.textContent = label;
+        node.setAttribute("aria-label", label);
+        node.append(heading);
+        panel.heading = heading;
+      }
+      if (description) {
+        const hint = document.createElement("p");
+        hint.className = "panel-description";
+        hint.textContent = description;
+        node.append(hint);
+      }
       addCurvePicker(panel);
       node.append(grid);
       targets[position].append(node);
@@ -283,7 +350,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
     ui["panel-tabs"].hidden = !useTabs;
     if (useTabs) {
       for (const panel of main) {
-        panel.heading.hidden = true;
+        if (panel.heading) panel.heading.hidden = true;
         const button = document.createElement("button");
         button.type = "button";
         button.textContent = panel.name;
@@ -335,6 +402,9 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
     } else if (spec.type === "image" || spec.type === "svg") {
       widget = imageView(document, id, spec);
       widget.node.classList.toggle("wide", Boolean(spec.wide));
+    } else if (spec.type === "note") {
+      widget = noteView(document, spec);
+      widget.node.classList.toggle("wide", spec.wide ?? true);
     } else if (spec.type === "xy") {
       widget = xyView(document, id, spec, requestControl, (action) => canRun(connected, action));
       panel.data.push(widget);
@@ -367,8 +437,11 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
   }
 
   function updateTimeline() {
-    ui["chart-controls"].hidden = !panels.some(({ node, usesTimeline }) => !node.hidden && usesTimeline);
+    const frames = history?.frames.length ?? 0;
+    ui["chart-controls"].hidden = !frames ||
+      !panels.some(({ node, usesTimeline }) => !node.hidden && usesTimeline);
     renderPlots();
+    updateGuidance();
   }
 
   function addCurvePicker({ node, plots }) {
@@ -531,6 +604,9 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
     if (report.running !== undefined) session.mayRun = Boolean(report.running);
     const time = "更新于 " + clock();
     for (const { update } of statuses) update(report.rows ?? [], time);
+    /* 状态轮询也要刷新控件和实时读数：
+     * 合并后的开关、车速/里程等模块都靠 STATUS 回填。 */
+    updateControls();
   }
 
   function statusTime(text) {
@@ -542,7 +618,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
     history.add(sample);
     sampleMessage = "";
     captureNotice("采集中 · " + history.frames.length + " 帧");
-    renderPlots();
+    updateTimeline();
   }
 
   function sampleError(error) {
@@ -583,6 +659,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
       if (connected !== session) return;
       connected = undefined;
       statusTime("连接已断开");
+      captureNotice("未连接设备。");
       notice(closed.status === "fulfilled" ? "设备连接已断开。" : closed.reason.message, closed.status !== "fulfilled");
       updateControls();
       return;
@@ -608,6 +685,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
           session.job?.controller.abort();
           connected = undefined;
           statusTime("连接已断开");
+          captureNotice("连接已断开。");
           notice(session.mayRun ? reason + " 设备状态待确认。" : reason, true);
           void saveCapture();
           updateControls();
@@ -620,6 +698,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
         showStatus(session, report);
       }
       session.ready = true;
+      captureNotice("已连接，可开始采集。");
     } catch (error) {
       await session.wire?.close().catch(() => {});
       if (connected === session) {
@@ -737,7 +816,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
     clearDownloads();
     captureNotice("正在采集。");
     updateControls();
-    renderPlots();
+    updateTimeline();
   }
 
   function download(content, type) {
@@ -783,7 +862,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
       captureNotice("写入日志失败。 " + error.message, true);
     } finally {
       updateControls();
-      renderPlots();
+      updateTimeline();
     }
   }
 
@@ -831,6 +910,9 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
   }, 25);
 
   for (const [key, adapter] of entries) option(ui.adapter, key, adapter.label);
+  /* 只有一个适配器时不必让人再选一次。 */
+  const adapterField = root.querySelector('[data-field="adapter"]');
+  if (adapterField) adapterField.hidden = entries.length < 2;
   for (const button of themeButtons) {
     button.addEventListener("click", () => {
       themeChoice = button.dataset.themeChoice;
@@ -855,6 +937,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
     }
   });
   ui.connect.addEventListener("click", toggleConnection);
+  ui.toast.addEventListener("click", () => { ui.toast.hidden = true; });
   ui.capture.addEventListener("click", () => {
     if (captureState === "idle") startCapture();
     else void saveCapture();
@@ -876,7 +959,9 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
     session?.job?.controller.abort();
     view.clearInterval(timer);
     view.cancelAnimationFrame(plotFrame);
+    clearTimeout(toastTimer);
     observer.disconnect();
+    topbarObserver.disconnect();
     clearDownloads();
     root.classList.remove("pid-visualizer");
     delete root.dataset.pidTheme;

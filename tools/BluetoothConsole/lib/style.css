@@ -17,6 +17,7 @@
   --primary-hover: #424242;
   --primary-ink: #fff;
   --danger: #873e46;
+  --danger-solid: #98323d;
   --danger-bg: #f7eeee;
   --danger-line: #dcc1c2;
   --danger-hover: #f0dfe0;
@@ -53,6 +54,7 @@
   --primary-hover: #f6f6f6;
   --primary-ink: #202020;
   --danger: #d7a1a5;
+  --danger-solid: #b04c57;
   --danger-bg: #332729;
   --danger-line: #62484b;
   --danger-hover: #402e30;
@@ -100,6 +102,14 @@
 .pid-visualizer .primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
 .pid-visualizer .stop { background: var(--danger-bg); color: var(--danger); border-color: var(--danger-line); }
 .pid-visualizer .stop:hover:not(:disabled) { background: var(--danger-hover); border-color: var(--danger); }
+/* 急停是唯一常驻的实心危险按钮：不靠字号和位置猜。 */
+.pid-visualizer .critical {
+  background: var(--danger-solid); border-color: var(--danger-solid);
+  color: #fff; font-weight: 700; letter-spacing: .06em;
+}
+.pid-visualizer .critical:hover:not(:disabled) {
+  background: var(--danger-solid); border-color: var(--danger-solid); filter: brightness(1.14);
+}
 .pid-visualizer .ghost {
   min-height: 26px; padding: 2px 9px; font-size: 12px; font-weight: 400;
   background: transparent; border-color: transparent; color: var(--muted);
@@ -112,8 +122,15 @@
   background: var(--surface-raised); color: var(--muted); border-color: var(--line);
 }
 .pid-visualizer .ghost:disabled { background: transparent; border-color: transparent; opacity: .45; }
+/* 不可用时也保留急停的红色身份，免得和普通按钮混成一片。 */
+.pid-visualizer .critical:disabled {
+  background: var(--danger-bg); color: var(--danger); border-color: var(--danger-line); opacity: .8;
+}
 
-.pid-visualizer .topbar { background: var(--surface); border-bottom: 1px solid var(--line); }
+.pid-visualizer .topbar {
+  position: sticky; top: 0; z-index: 20;
+  background: var(--surface); border-bottom: 1px solid var(--line);
+}
 .pid-visualizer :where(.masthead, .dashboard) { width: min(1380px, calc(100% - 64px)); margin: 0 auto; }
 .pid-visualizer .masthead { min-height: 60px; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-block: 8px; }
 .pid-visualizer .brand { display: flex; align-items: center; gap: 10px; flex: none; }
@@ -133,6 +150,12 @@
 .pid-visualizer .connection-indicator::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
 .pid-visualizer .connection-indicator[data-online="true"] { color: var(--online-ink); }
 .pid-visualizer .header-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 12px; min-width: 0; }
+.pid-visualizer .topbar-panels { display: flex; align-items: center; gap: 6px; flex: none; }
+.pid-visualizer .topbar-panels:empty { display: none; }
+.pid-visualizer .topbar-panel { display: flex; align-items: center; gap: 6px; }
+.pid-visualizer .topbar-panel button {
+  min-height: 32px; padding: 3px 16px; font-size: 12px;
+}
 .pid-visualizer :is(.view-switch, .theme-switch) { display: flex; flex: none; gap: 2px; }
 .pid-visualizer .view-switch { padding-inline-end: 10px; border-inline-end: 1px solid var(--line); }
 .pid-visualizer .theme-switch { padding-inline-start: 10px; border-inline-start: 1px solid var(--line); }
@@ -144,8 +167,16 @@
   color: var(--ink); background: var(--surface-sunken);
 }
 
-.pid-visualizer .dashboard { padding: 24px 0 48px; display: grid; grid-template-columns: 256px minmax(0, 1fr); align-items: start; gap: 24px; }
-.pid-visualizer :where(.sidebar, .main-column) { display: grid; gap: 16px; min-width: 0; }
+.pid-visualizer .dashboard { padding: 20px 0 48px; display: grid; grid-template-columns: 264px minmax(0, 1fr); align-items: start; gap: 20px; }
+.pid-visualizer :where(.sidebar, .main-column) { display: grid; gap: 12px; min-width: 0; }
+/* 侧栏跟着滚动走：调车时连接、平衡、发车这些动作不该被曲线顶出屏幕。 */
+.pid-visualizer .sidebar {
+  position: sticky; top: calc(var(--topbar-height, 61px) + 16px);
+  max-height: calc(100vh - var(--topbar-height, 61px) - 40px);
+  overflow-y: auto; overscroll-behavior: contain;
+  padding-right: 4px; scrollbar-width: thin;
+}
+.pid-visualizer .sidebar > .registered-panels { gap: 10px; }
 
 /* 串口视图：占满顶栏以下的整屏，收发各占一个窗格，各自滚动。 */
 .pid-visualizer .terminal {
@@ -154,6 +185,7 @@
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
 .pid-visualizer :where(.terminal-bar, .terminal-send) { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.pid-visualizer .terminal-bar { justify-content: space-between; }
 .pid-visualizer .terminal-state[data-open="true"] { color: var(--online-ink); }
 .pid-visualizer .terminal-panes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 0; }
 .pid-visualizer .terminal-pane { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 6px; min-height: 0; }
@@ -174,14 +206,19 @@
 .pid-visualizer :is(.panel, .curve-module, .data-module) {
   background: var(--surface); border: 1px solid var(--line); box-shadow: var(--card-shadow);
 }
-.pid-visualizer .panel { padding: 18px; }
+.pid-visualizer .panel { padding: 14px; }
 .pid-visualizer .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.pid-visualizer .setup { display: grid; gap: 12px; }
+.pid-visualizer .setup { display: grid; gap: 8px; }
 .pid-visualizer .setup label { display: grid; gap: 5px; }
 .pid-visualizer .setup h2 { margin-bottom: 2px; }
+.pid-visualizer .setup-hint { color: var(--muted); font-size: 11px; line-height: 1.5; }
 .pid-visualizer :where(label, .help, .status-time) { color: var(--muted); font-size: 12px; }
 .pid-visualizer .help { line-height: 1.65; overflow-wrap: anywhere; }
 .pid-visualizer .help:empty { display: none; }
+.pid-visualizer .module-note { color: var(--muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.pid-visualizer .main-panel .module-note {
+  padding: 9px 12px; border: 1px solid var(--line); background: var(--surface-raised);
+}
 .pid-visualizer [data-error="true"] { color: var(--danger); }
 
 .pid-visualizer .registered-panels { display: grid; gap: 16px; min-width: 0; }
@@ -218,33 +255,62 @@
 }
 .pid-visualizer [data-orientation="vertical"] .slider-range input:not(:disabled) { cursor: ns-resize; }
 
-.pid-visualizer .chart-panel > .panel-heading { margin-bottom: 16px; min-height: 54px; }
-.pid-visualizer .chart-panel > .panel-heading h2 { font-size: 26px; }
-.pid-visualizer .chart-panel .primary { flex-shrink: 0; padding-inline: 17px; }
-.pid-visualizer .capture-meta {
-  display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 13px;
-  margin-top: 4px; font-size: 12px; color: var(--muted);
+/* 采集栏：标签页在左，记录状态和按钮在右，只占一行。 */
+.pid-visualizer .workbar {
+  position: sticky; top: var(--topbar-height, 61px); z-index: 15;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 8px 14px; padding: 6px 0;
+  background: var(--page); border-bottom: 1px solid var(--line);
 }
-.pid-visualizer .log-links { display: flex; flex-wrap: wrap; gap: 3px 13px; }
+.pid-visualizer .workbar-left { display: flex; align-items: center; min-width: 0; }
+.pid-visualizer .capture-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; }
+.pid-visualizer .capture-status { color: var(--muted); font-size: 12px; }
+.pid-visualizer .capture-status[data-error="true"] { color: var(--danger); }
+.pid-visualizer .capture-tools .primary { min-height: 34px; padding-inline: 16px; }
+.pid-visualizer .log-links { display: flex; flex-wrap: wrap; gap: 3px 12px; font-size: 12px; }
 .pid-visualizer .log-links:empty { display: none; }
 .pid-visualizer .log-links a { color: var(--accent); text-underline-offset: 3px; }
-.pid-visualizer .panel-tabs {
-  display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 14px; border-bottom: 1px solid var(--line);
+.pid-visualizer .guidance {
+  padding: 9px 12px; border-left: 3px solid var(--control-line);
+  background: var(--surface-raised); color: var(--ink); font-size: 13px; line-height: 1.55;
 }
+.pid-visualizer .guidance[data-online="true"] { border-left-color: var(--online-ink); }
+.pid-visualizer .panel-tabs { display: flex; flex-wrap: wrap; gap: 2px; margin: 0; border: 0; }
 .pid-visualizer .panel-tabs button {
-  min-height: 36px; padding: 6px 14px; border: 0; border-radius: 0; background: transparent; color: var(--muted);
+  min-height: 34px; padding: 5px 14px; border: 0; border-radius: 2px;
+  background: transparent; color: var(--muted);
 }
+.pid-visualizer .panel-tabs button:hover:not(:disabled) { background: var(--surface-sunken); border-color: transparent; }
 .pid-visualizer .panel-tabs button[aria-pressed="true"] {
-  color: var(--selection); background: var(--selection-fill); box-shadow: inset 0 -1px var(--selection);
+  color: var(--selection); background: var(--selection-fill); box-shadow: none;
 }
+.pid-visualizer .panel-description { color: var(--muted); font-size: 12px; line-height: 1.6; }
+.pid-visualizer .main-panel { gap: 10px; }
+.pid-visualizer .main-panel > h2 { font-size: 18px; }
+.pid-visualizer .main-panel .module-grid { gap: 10px; }
+/* 主区的按钮不跟着一行里最高的卡片拉伸，方向切换这类单按钮保持正常高度。 */
+.pid-visualizer .main-panel .module-grid > button { align-self: start; }
 
 .pid-visualizer .chart-controls {
-  position: sticky; top: 8px; z-index: 1;
-  margin-bottom: 14px; padding: 9px 14px;
-  border: 1px solid var(--line); background: var(--surface); box-shadow: var(--floating-shadow);
+  padding: 8px 12px;
+  border: 1px solid var(--line); background: var(--surface);
 }
-.pid-visualizer .chart-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.pid-visualizer .chart-picker select { min-height: 34px; padding: 4px 9px; max-width: 100%; }
+.pid-visualizer .chart-picker {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end;
+  gap: 8px; color: var(--muted); font-size: 12px;
+}
+.pid-visualizer .chart-picker select { min-height: 30px; padding: 3px 8px; max-width: 100%; }
+
+/* 操作结果浮层：不管滚到哪一页都能看到最近一次动作的结果。 */
+.pid-visualizer .toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+  z-index: 60; max-width: min(92vw, 620px); padding: 10px 16px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  box-shadow: var(--floating-shadow); font-size: 13px; line-height: 1.5; cursor: pointer;
+}
+.pid-visualizer .toast[data-error="true"] {
+  border-color: var(--danger-line); background: var(--danger-bg); color: var(--danger);
+}
 .pid-visualizer .time-controls { display: flex; align-items: center; gap: 14px; min-width: 0; }
 .pid-visualizer .time-controls button { flex-shrink: 0; min-height: 34px; }
 .pid-visualizer .timeline { display: grid; flex: 1; min-width: 0; }
@@ -268,7 +334,7 @@
 }
 .pid-visualizer .plot-toolbar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
-  padding: 12px 17px; border-bottom: 1px solid var(--chart-line);
+  padding: 10px 14px; border-bottom: 1px solid var(--chart-line);
 }
 .pid-visualizer .plot-heading { min-width: 0; overflow-wrap: anywhere; }
 .pid-visualizer .window { display: block; margin-top: 2px; color: var(--chart-muted); font-size: 12px; }
@@ -278,10 +344,10 @@
 .pid-visualizer .readings dt { display: flex; align-items: center; gap: 6px; color: var(--chart-muted); font-size: 12px; overflow-wrap: anywhere; }
 .pid-visualizer .readings i { flex: 0 0 15px; border-top: 2px solid; }
 .pid-visualizer .readings i.stepped { border-top-style: dashed; }
-.pid-visualizer .readings dd { margin-top: 2px; font: 23px/1.2 var(--mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.pid-visualizer .readings dd { margin-top: 2px; font: 20px/1.2 var(--mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .pid-visualizer .plot { position: relative; min-width: 0; }
-.pid-visualizer canvas { display: block; width: 100%; height: clamp(160px, 24vh, 260px); touch-action: pan-y; }
-.pid-visualizer .curve-module[data-single="true"] canvas { height: clamp(220px, 33vh, 400px); }
+.pid-visualizer canvas { display: block; width: 100%; height: clamp(130px, 16vh, 190px); touch-action: pan-y; }
+.pid-visualizer .curve-module[data-single="true"] canvas { height: clamp(240px, 40vh, 420px); }
 .pid-visualizer[data-pid-history="true"] canvas { cursor: grab; }
 .pid-visualizer[data-pid-history="true"] canvas:active { cursor: grabbing; }
 .pid-visualizer .plot-message {
@@ -289,8 +355,8 @@
   color: var(--chart-muted); background: var(--chart-bg);
   padding: 5px 9px; font-size: 12px; text-align: center; max-width: min(84%, 340px); pointer-events: none;
 }
-.pid-visualizer .data-module { min-width: 0; padding: 16px; overflow-wrap: anywhere; }
-.pid-visualizer .data-value { margin-top: 6px; font: 23px/1.35 var(--mono); font-variant-numeric: tabular-nums; }
+.pid-visualizer .data-module { min-width: 0; padding: 12px 14px; overflow-wrap: anywhere; }
+.pid-visualizer .data-value { margin-top: 4px; font: 20px/1.3 var(--mono); font-variant-numeric: tabular-nums; }
 .pid-visualizer .data-bar { position: relative; height: 5px; margin-top: 10px; background: var(--surface-sunken); }
 .pid-visualizer .data-bar span { position: absolute; top: 0; bottom: 0; background: var(--accent); }
 .pid-visualizer .data-bar span.negative { background: var(--danger); }
@@ -334,8 +400,15 @@
 .pid-visualizer .xy-target[aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
 .pid-visualizer .xy-mark, .pid-visualizer .xy-hit { fill: none; stroke: var(--xy-color); stroke-linecap: round; stroke-linejoin: round; }
 .pid-visualizer .xy-mark { stroke-width: var(--xy-stroke, 2.5px); pointer-events: none; }
-/* 圆角化出来的弧段用浅灰色标出，和原始折线区分 */
-.pid-visualizer .xy-muted .xy-mark { stroke: var(--muted); opacity: .8; }
+/* 平滑后的中心线用浅灰显示 */
+.pid-visualizer .xy-muted .xy-mark { stroke: var(--muted); opacity: .85; }
+/* 鼠标悬停整条线时整体加粗，方便确认"点的是哪条" */
+.pid-visualizer .xy-line:hover .xy-mark,
+.pid-visualizer .xy-line:focus-visible .xy-mark { stroke-width: calc(var(--xy-stroke, 2.5px) + 1.8px); }
+/* 方向箭头 */
+.pid-visualizer .xy-arrows { pointer-events: none; }
+.pid-visualizer .xy-arrows path { fill: var(--xy-color); opacity: .5; }
+.pid-visualizer .xy-muted .xy-arrows path { fill: var(--muted); opacity: .85; }
 .pid-visualizer .xy-hit { stroke: transparent; stroke-width: max(18px, calc(var(--xy-stroke, 2.5px) + 8px)); pointer-events: stroke; }
 .pid-visualizer .xy-point .xy-mark { fill: var(--surface); }
 .pid-visualizer .xy-point .xy-hit { fill: transparent; stroke: none; pointer-events: all; }
@@ -370,8 +443,8 @@
   .pid-visualizer .masthead { min-height: 62px; }
   .pid-visualizer .dashboard { grid-template-columns: 1fr; padding-top: 16px; }
   .pid-visualizer :where(.sidebar, .main-column) { gap: 12px; }
+  .pid-visualizer .sidebar { position: static; max-height: none; overflow: visible; padding-right: 0; }
   .pid-visualizer .terminal-panes { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
-  .pid-visualizer .chart-panel > .panel-heading h2 { font-size: 21px; }
   .pid-visualizer .module-grid { grid-template-columns: repeat(var(--mobile-columns), minmax(0, 1fr)); }
   .pid-visualizer .module-grid > * { grid-column: span var(--mobile-span, 1); }
   .pid-visualizer .plot-toolbar { padding: 11px 13px; gap: 10px; }

@@ -203,6 +203,45 @@ export function xyView(document, id, spec, request, canRun) {
     showCoordinates(item, hit);
   }
 
+  /* 沿线方向箭头：每 70px 画一个，方向由 spec.arrowDir() 决定（顺时针/逆时针切换）。
+   * 用来提示"车会朝哪个方向跑"，比单纯看线更直观。 */
+  function drawArrows(item, screen) {
+    if (!item.arrowLayer) {
+      item.arrowLayer = element("g", { class: "xy-arrows", "aria-hidden": "true" });
+      item.node.append(item.arrowLayer);
+    }
+    const layerArrows = item.arrowLayer;
+    layerArrows.replaceChildren();
+    const direction = typeof item.spec.arrowDir === "function"
+      ? (item.spec.arrowDir() >= 0 ? 1 : -1) : 1;
+    const step = 70;
+    let travelled = 0;
+    let next = 34;
+    for (let i = 1; i < screen.length; i++) {
+      const [x0, y0] = screen[i - 1];
+      const [x1, y1] = screen[i];
+      const length = Math.hypot(x1 - x0, y1 - y0);
+      if (length < 1e-6) continue;
+      while (next <= travelled + length) {
+        const t = (next - travelled) / length;
+        const px = x0 + (x1 - x0) * t;
+        const py = y0 + (y1 - y0) * t;
+        let ux = (x1 - x0) / length * direction;
+        let uy = (y1 - y0) / length * direction;
+        const size = 5.2;
+        const tip = [px + ux * size, py + uy * size];
+        const back = [px - ux * size * 0.55, py - uy * size * 0.55];
+        const side = [-uy * size * 0.62, ux * size * 0.62];
+        layerArrows.append(element("path", {
+          d: "M" + tip.join(",") + "L" + [back[0] + side[0], back[1] + side[1]].join(",") +
+             "L" + [back[0] - side[0], back[1] - side[1]].join(",") + "Z",
+        }));
+        next += step;
+      }
+      travelled += length;
+    }
+  }
+
   function showCoordinates(item, position) {
     const text = item.name + "  " + pointText(position);
     if (output.textContent !== text) output.textContent = text;
@@ -307,6 +346,7 @@ export function xyView(document, id, spec, request, canRun) {
         const path = screen.map((pair) => pair.join(",")).join(" ");
         item.mark.setAttribute("points", path);
         item.hit.setAttribute("points", path);
+        if (item.spec.arrows) drawArrows(item, screen);
       }
     }
     if (selected?.kind === "point" && !selected.node.hasAttribute("hidden")) {
