@@ -45,13 +45,14 @@ BalanceCar/
 │   └── stubs/                  主机侧的 HAL/GPIO 桩
 │
 └── tools/                      上位机（PC 端）
-    ├── BluetoothConsole/       ★网页版调参台（同学维护）：地图可视化、选点下发、PID 曲线
+    ├── BluetoothConsole/       ★网页版调参台（同学维护）：赛道可视化、参数下发、PID 曲线
     │   ├── index.html / server.mjs / start.cmd
-    │   ├── adapters/           协议层：把「STATUS/PID/MODE/MAPP…」翻译成界面语义
-    │   └── lib/                串口传输、遥测绘图、样式
+    │   ├── adapters/           本项目协议与面板：BalanceCar 适配器、赛道中心线
+    │   ├── lib/                串口传输、遥测绘图、样式
+    │   ├── runtime/            自带的 node.exe
+    │   └── logs/               采集的 CSV/日志（已 .gitignore）
     ├── track/                  ★赛道中心线模型：track.json（米制坐标）+ dxf + png
-    ├── BalanceCarControl.cs/.exe   旧的 C# 上位机，备用
-    └── logs/                   上位机采集的 CSV/日志（已 .gitignore）
+    └── BalanceCarControl.cs/.exe   旧的 C# 上位机，备用
 ```
 
 **两条循迹路径的关系**（这是本工程最需要看懂的一点）：
@@ -194,7 +195,7 @@ USART1，115200 8N1，命令以 `\r\n` 结尾，ASCII。上电先 `GET` 看 IMU 
 
 `tools/BluetoothConsole` 是网页版调参台。双击 `start.cmd`，用桌面版 Chrome 或 Edge 打开终端地址，选 VG6328A 的 SPP 串口即可。
 
-可以开关平衡和循迹、看状态、画三环曲线、记录 CSV。改完 `App/param.c` 或 `App/line_track.c` 后点「下发配置」，会读这两个文件并逐条发 `SET`，共 33 项（含 `L_KDYAW`）。停止平衡和循迹后点「保存参数」写 Flash。用法见 `tools/BluetoothConsole/README.md`。
+可以开关平衡和循迹、看状态、画三环曲线、记录 CSV、在赛道图上点选起点。改完 `App/param.c` 或 `App/line_track.c` 后点「下发配置」，会读这两个文件并逐条发 `SET`。只写 RAM，从平衡状态停止时固件自动写 Flash。用法见 `tools/BluetoothConsole/README.md`。
 
 `tools/BalanceCarControl.exe` 是旧的 C# 上位机，保留作备用；它的参数表里没有 `L_KDYAW`，用旧版时这一项要单独发 `SET`。
 
@@ -252,14 +253,14 @@ Debug 下装不下 63K，Release 只有 51892 B（80%）。
 
 需要 CMake 3.22 以上、Ninja、arm-none-eabi-gcc，烧录另需 OpenOCD。`cmake/gcc-arm-none-eabi.cmake` 按 `arm-none-eabi-` 前缀找编译器，工具链的 `bin` 要加进 PATH。
 
-    cmake --preset Debug
-    cmake --build --preset Debug
+    cmake --preset Release
+    cmake --build --preset Release
 
-产物在 `build/Debug/`，包括 `.elf`、`.hex`、`.bin`。`Release` 预设用 `-Os`。`Drivers/CMSIS` 里的 DSP、Lib、NN 等未用组件没有进仓库，不影响编译。
+产物在 `build/Release/`，包括 `.elf`、`.hex`、`.bin`。`Release` 预设用 `-Os`；`Debug` 用 `-O0`，Flash 装不下，只用于调试。`Drivers/CMSIS` 里的 DSP、Lib、NN 等未用组件没有进仓库，不影响编译。
 
 烧录用 ST-Link，接 SWDIO、SWCLK、GND、3V3。烧录前断开电机电源。
 
-    openocd -f interface/stlink.cfg -f target/stm32f1x.cfg -c "adapter speed 1000" -c "program build/Debug/BalanceCar.elf verify reset exit"
+    openocd -f interface/stlink.cfg -f target/stm32f1x.cfg -c "adapter speed 1000" -c "program build/Release/BalanceCar.elf verify reset exit"
 
 看到 `Verified OK` 表示写入并校验通过。
 

@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, rename, rmdir, unlink, writeFile } from "node:fs/promises";
-import { join, basename, resolve } from "node:path";
+import { mkdir, mkdtemp, readFile, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { adapters } from "./adapters/index.mjs";
@@ -11,20 +11,56 @@ const defaultPort = 8765;
 let port = Number(configuredPort ?? defaultPort);
 let address = "http://127.0.0.1:" + port;
 const logsDir = process.env.BLUETOOTH_CONSOLE_LOGS ?? join(root, "logs");
-const serverVersion = "3";
+const serverVersion = "4";
 const moduleType = "text/javascript; charset=utf-8";
 const staticFiles = {
   "index.html": "text/html; charset=utf-8",
   "lib/style.css": "text/css; charset=utf-8",
   "lib/visualizer.mjs": moduleType,
   "lib/modules.mjs": moduleType,
+  "lib/graphics.mjs": moduleType,
   "lib/transport.mjs": moduleType,
   "lib/telemetry.mjs": moduleType,
+};
+const assetPrefix = "/adapters/assets/";
+const assetsDir = join(root, "adapters", "assets");
+const assetTypes = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".avif": "image/avif",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".json": "application/json; charset=utf-8",
 };
 
 function json(response, status, data) {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
   response.end(JSON.stringify(data));
+}
+
+async function serveAsset(pathname, response) {
+  let name;
+  try {
+    name = decodeURIComponent(pathname.slice(assetPrefix.length));
+  } catch {
+    return json(response, 400, { error: "素材路径无效。" });
+  }
+  const type = assetTypes[extname(name).toLowerCase()];
+  const segments = name.split("/");
+  if (!type || segments.some((part) => !part || part === "." || part === ".." || /[\\:\x00-\x1f]/.test(part))) {
+    return json(response, 404, { error: "找不到该素材。" });
+  }
+  const file = await realpath(join(assetsDir, ...segments));
+  const fromAssets = relative(assetsDir, file);
+  if (isAbsolute(fromAssets) || fromAssets === ".." || fromAssets.startsWith(".." + sep)) {
+    return json(response, 404, { error: "找不到该素材。" });
+  }
+  const content = await readFile(file);
+  if (type === "image/svg+xml") response.setHeader("Content-Security-Policy", "sandbox");
+  response.writeHead(200, { "Content-Type": type });
+  response.end(content);
 }
 
 async function readJson(request) {
@@ -67,6 +103,7 @@ const server = createServer(async (request, response) => {
   }
   try {
     const pathname = new URL(request.url, address).pathname;
+    if (request.method === "GET" && pathname.startsWith(assetPrefix)) return await serveAsset(pathname, response);
     const file = pathname === "/" ? "index.html" : pathname.slice(1);
     const type = Object.hasOwn(staticFiles, file) ? staticFiles[file] :
       /^adapters\/[a-z0-9][a-z0-9_.-]*\.mjs$/i.test(file) ? moduleType : undefined;
@@ -102,7 +139,7 @@ const server = createServer(async (request, response) => {
     return json(response, 404, { error: "找不到该资源。" });
   } catch (error) {
     return json(response, error.code === "ENOENT" ? 404 : 500, {
-      error: error.code === "ENOENT" ? "找不到适配器配置或日志文件。" : error.message,
+      error: error.code === "ENOENT" ? "找不到请求的文件。" : error.message,
     });
   }
 });
@@ -119,11 +156,11 @@ server.on("error", async (error) => {
     const active = await fetch(address, { signal: AbortSignal.timeout(1500) }).catch(() => null);
     const version = active?.headers.get("x-bluetooth-console");
     if (version === serverVersion) {
-      console.log("BalanceCar 调参台已运行  " + address);
+      console.log("PID 可视化已运行  " + address);
       if (shouldOpen) openBrowser();
       return;
     }
-    if (["1", "2"].includes(version) && configuredPort === undefined && port === defaultPort) {
+    if (["1", "2", "3"].includes(version) && configuredPort === undefined && port === defaultPort) {
       port++;
       address = "http://127.0.0.1:" + port;
       server.listen(port, "127.0.0.1");
@@ -134,7 +171,7 @@ server.on("error", async (error) => {
   process.exitCode = 1;
 });
 server.on("listening", () => {
-  console.log("BalanceCar 调参台已启动  " + address);
+  console.log("PID 可视化已启动  " + address);
   if (shouldOpen) openBrowser();
 });
 server.listen(port, "127.0.0.1");

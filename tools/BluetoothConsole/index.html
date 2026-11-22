@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>BalanceCar 调参</title>
+  <title>PID 可视化</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./lib/style.css">
 </head>
-<body style="margin: 0; background: #f1f4f9">
-  <main id="pid-visualizer"></main>
+<body style="margin: 0">
+  <main id="pid-visualizer" class="pid-page"></main>
   <script type="module">
     import { mountPidVisualizer } from "./lib/visualizer.mjs";
     import { adapters } from "./adapters/index.mjs";

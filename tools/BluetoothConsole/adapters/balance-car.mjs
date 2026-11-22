@@ -1,88 +1,147 @@
-import { advertised, carDefaults, expect, fields, help, literal, withoutComments } from "./car-protocol.mjs";
+/* BalanceCar 自平衡循迹小车。文本命令表见 App/comm.c，
+ * 参数默认值见 App/param.c 与 App/line_track.c。 */
+import { loops as trackLoops } from "./track.mjs";
 
-function balanceReport(data) {
+/* ---- 协议 ---------------------------------------------------------------- */
+
+/* STATUS / MAP 回执是平铺的 KEY=VALUE，空格分隔。 */
+const fields = (line) => Object.fromEntries(
+  [...line.matchAll(/(?:^| )([A-Z][A-Z0-9_]*)=(\S+)/g)].map(([, key, value]) => [key, value]));
+const number = (text) => /^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i.test(text) ? Number(text) : NaN;
+const uint = (text) => /^\d+$/.test(text) && Number(text) <= 0xffffffff ? Number(text) : NaN;
+
+const askLine = (api, command, prefix, timeout) => api.ask(command, (line) => {
+  if (line.startsWith("ERR ")) throw new Error(line);
+  if (line.startsWith(prefix)) return line;
+}, timeout);
+
+/* 发命令并核对回执。prefix 为 true 时只要求前缀相同。 */
+function expect(api, command, expected, prefix = false) {
+  return api.ask(command, (line) => {
+    if (line.startsWith("ERR ")) throw new Error(line);
+    if (prefix ? line.startsWith(expected) : line === expected) return line;
+  });
+}
+
+/* ---- 采样 ---------------------------------------------------------------- */
+
+/* PID 回执：T 是回执时刻，V 是各环是否已计算的位图，
+ * A / S / D 依次为角度环、速度环、转向环的目标与实测，AT / ST 是对应控制时刻。 */
+function parsePid(line) {
+  const data = fields(line);
+  const tick = uint(data.T);
+  const valid = uint(data.V);
+  if (!Number.isFinite(tick) || !Number.isFinite(valid) || valid > 7) throw new Error("PID 回执不完整。");
+  const points = {};
+  ["angle", "speed", "steering"].forEach((id, index) => {
+    if (!(valid & (1 << index))) return;
+    const [target, actual, extra] = (data["ASD"[index]] ?? "").split(",").map(number);
+    const at = uint((index === 0 ? data.AT : data.ST) ?? data.T);
+    if (extra !== undefined || ![target, actual, at].every(Number.isFinite) ||
+        ((tick - at) >>> 0) > 0x7fffffff) {
+      throw new Error("PID 回执的数值或时间无效。");
+    }
+    points[id] = { target, actual, tick: at };
+  });
+  return { tick, points };
+}
+
+const readPid = async (api) => parsePid(await askLine(api, "PID", "PID ", 500));
+
+/* ---- 状态 ---------------------------------------------------------------- */
+
+const MODE_REPLY = { 0: "OK MODE 0 sensor", 1: "OK MODE 1 map open", 2: "OK MODE 2 map+photo" };
+const MODE_LABEL = { 0: "光电循迹", 1: "地图开环", 2: "地图 + 光电" };
+const RUN_LABEL = { 0: "关闭", 1: "起步", 2: "循迹中", 3: "停止" };
+const WHY_LABEL = { 0: "—", 1: "手动停止", 2: "倾角超限", 3: "IMU 失联", 4: "电机堵转" };
+
+async function readStatus(api) {
+  const line = fields(await askLine(api, "STATUS", "STATUS "));
+  const map = fields(await askLine(api, "MAP", "MAP "));
+  const enabled = line.EN === "1";
+  const run = Number(line.RUN);
+  const mode = Number(map.MODE);
+  const values = {
+    leftMotor: Number(line.PL),
+    rightMotor: Number(line.PR),
+    linePos: Number(line.POS),
+    mapX: Number(map.X) / 1000,
+    mapY: Number(map.Y) / 1000,
+    mapMode: mode,
+  };
+  /* 循迹基础速度没有单条读回命令：LP 按 150 字节分成多行，只认带 L_BASE 的那一行。 */
+  if (!api.memory.lineBase) {
+    try {
+      const text = await api.ask("LINE P", (reply) =>
+        (reply.startsWith("LP ") && reply.includes("L_BASE=") ? reply : undefined), 300);
+      const base = Number(fields(text).L_BASE);
+      if (Number.isFinite(base)) values.lineBase = base;
+    } catch {
+      api.signal.throwIfAborted();
+    }
+    api.memory.lineBase = true;
+  }
   return {
-    running: data.EN === "1" || data.RUN !== "0",
-    values: { leftMotor: Number(data.PL), rightMotor: Number(data.PR) },
+    running: enabled || run !== 0,
+    values,
     rows: [
-      ["工作状态", data.EN === "1" ? "平衡已开启" : "平衡已停止"],
-      ["循迹状态", ({ 0: "关闭", 1: "起步", 2: data.STA === "1" ? "丢线" : "循迹中", 3: "停止" })[data.RUN]],
-      ["倾角", data.P && data.P + "°"],
-      ["左右轮速", data.SL != null && data.SR != null ? data.SL + " / " + data.SR + " 计数/10 ms" : undefined],
-      ["速度目标", data.SP && data.SP + " 计数/10 ms"],
-      ["探头位图", data.B && "0x" + data.B],
-      ["电机输出", data.PL != null && data.PR != null ? data.PL + " / " + data.PR + " %" : undefined],
-      ["停机原因", ({ 0: "—", 1: "手动停止", 2: "倾角超限", 3: "IMU 失联", 4: "电机堵转" })[data.WHY] ?? data.WHY],
+      ["平衡", enabled ? "已开启" : "已停止"],
+      ["循迹", RUN_LABEL[run] + (line.STA === "1" ? "（丢线）" : "")],
+      ["运行模式", MODE_LABEL[mode] ?? map.MODE],
+      ["倾角", line.P + "°"],
+      ["轮速", line.SL + " / " + line.SR + " 计数/10ms"],
+      ["光电", "0x" + line.B + " · 偏差 " + line.POS],
+      ["地图", map.RDY === "1"
+        ? "路径 " + map.N + " 点 · 前视 " + map.WP + (map.FIN === "1" ? " · 已走完" : "")
+        : "无路径"],
+      ["推算位姿", "(" + map.X + ", " + map.Y + ") mm · " + map.HD + "°"],
+      ["里程", map.ODO + " mm"],
+      ["电机", line.PL + " / " + line.PR + " %"],
+      ["停机原因", WHY_LABEL[line.WHY] ?? line.WHY],
     ],
   };
 }
 
-async function queryBalanceStatus({ ask, memory }) {
-  for (let attempt = 0; attempt < 2 && !memory.legacyStatus; attempt++) {
-    const line = await ask("STATUS", (reply) => {
-      if (help(reply)) return reply;
-      if (!reply.startsWith("STATUS ")) return;
-      const data = fields(reply);
-      if (/^[01]$/.test(data.EN) && /^[0-3]$/.test(data.RUN)) return reply;
-    });
-    if (!help(line)) return balanceReport(fields(line));
-    memory.legacyStatus = !advertised(line, "STATUS");
-  }
+/* ---- 参数下发 ------------------------------------------------------------ */
 
-  const prefixes = ["PHOTO RAW=", "IMU ST=", "IMU A=", "ATT P=", "ENC L=", "BAL EN=", "OUT L=", "LINE EN="];
-  const report = [];
-  return ask("GET", (line) => {
-    if (line.startsWith(prefixes[0])) report.length = 0;
-    if (!line.startsWith(prefixes[report.length])) return;
-    report.push(fields(line));
-    if (report.length !== prefixes.length) return;
-    const [photo, , , attitude, wheels, balance, output, tracking] = report;
-    if (!/^[01]$/.test(balance.EN) || !/^[0-3]$/.test(tracking.RUN)) {
-      throw new Error("BalanceCar 的 GET 回执不完整。");
-    }
-    return balanceReport({ ...balance, ...tracking, P: attitude.P, SL: wheels.SL, SR: wheels.SR,
-      PL: output.L, PR: output.R, B: photo.M });
-  });
-}
-
-async function balanceStatus(api) {
-  const report = await queryBalanceStatus(api);
-  if (!api.memory.checkedLineBase) {
-    try {
-      const lineBase = await api.ask("LINE P", (line) => {
-        if (help(line)) return null;
-        if (!line.startsWith("LP ")) return;
-        const value = Number(fields(line).L_BASE);
-        if (Number.isFinite(value)) return value;
-      }, 500);
-      if (lineBase !== null) report.values.lineBase = lineBase;
-    } catch {
-      api.signal.throwIfAborted();
-    }
-    api.memory.checkedLineBase = true;
-  }
-  return report;
-}
-
+/* 只登记固件 SET 认得的参数；其余字段（输出限幅等）由固件默认值管。 */
 const balanceKeys = {
-  A_KP: "angle_kp", A_KI: "angle_ki", A_KD: "angle_kd", A_IMAX: "angle_integral_max",
-  A_OFFSET: "angle_out_offset", A_SOFT: "angle_out_soft_zone",
-  S_KP: "speed_kp", S_KI: "speed_ki", S_KD: "speed_kd", S_IMAX: "speed_integral_max",
-  TURN: "turn_kp", T_KI: "turn_ki", T_KD: "turn_kd",
-  FALL: "fall_angle_deg", PZERO: "pitch_zero_deg", PSIGN: "pitch_sign", PAXIS: "pitch_axis",
+  angle_kp: "A_KP", angle_ki: "A_KI", angle_kd: "A_KD",
+  angle_integral_max: "A_IMAX", angle_out_offset: "A_OFFSET", angle_out_soft_zone: "A_SOFT",
+  speed_kp: "S_KP", speed_ki: "S_KI", speed_kd: "S_KD", speed_integral_max: "S_IMAX",
+  turn_kp: "TURN", turn_ki: "T_KI", turn_kd: "T_KD",
+  fall_angle_deg: "FALL", pitch_zero_deg: "PZERO", pitch_sign: "PSIGN", pitch_axis: "PAXIS",
+  map_cpm: "M_CPM", map_track_mm: "M_TRACK", map_ld_mm: "M_LD",
+  map_kff: "M_KFF", map_kpos: "M_KPOS", map_speed: "M_SPEED",
 };
 const trackingKeys = {
-  L_KP: "kp", L_KD: "kd", L_KDYAW: "kd_yaw", L_POSA: "pos_alpha", L_DA: "d_alpha", L_DEAD: "pos_dead",
-  L_STEERMAX: "steer_max", L_RAMP: "steer_ramp", L_BASE: "speed_base", L_STRAIGHT: "speed_straight",
-  L_STRAIGHTMS: "straight_ms", L_LOSTMS: "lost_ms", L_SEARCH: "search_steer",
-  L_SEARCHMS: "search_timeout_ms", L_STARTMS: "start_ramp_ms", L_STOPMS: "stop_ramp_ms",
+  kp: "L_KP", kd: "L_KD", kd_yaw: "L_KDYAW", pos_alpha: "L_POSA", d_alpha: "L_DA", pos_dead: "L_DEAD",
+  steer_max: "L_STEERMAX", steer_ramp: "L_RAMP",
+  speed_base: "L_BASE", speed_straight: "L_STRAIGHT", straight_ms: "L_STRAIGHTMS",
+  lost_ms: "L_LOSTMS", search_steer: "L_SEARCH", search_timeout_ms: "L_SEARCHMS",
+  start_ramp_ms: "L_STARTMS", stop_ramp_ms: "L_STOPMS",
 };
 
-function setCommands(text, prefix, keys) {
+const withoutComments = (text) => text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g,
+  (comment) => comment.replace(/[^\r\n]/g, " "));
+
+function literal(source, field) {
+  let text = (source ?? "").trim();
+  while (text.startsWith("(") && text.endsWith(")")) text = text.slice(1, -1).trim();
+  text = text.replace(/[ufl]+$/i, "");
+  const special = /^([+-]?)(0x[0-9a-f]+|0[0-7]+)$/i.exec(text);
+  const value = special
+    ? (special[1] === "-" ? -1 : 1) * parseInt(special[2], /x/i.test(special[2]) ? 16 : 8)
+    : number(text);
+  if (!Number.isFinite(value)) throw new Error(field + " 需要填写有效数值。");
+  return value;
+}
+
+function setCommands(text, struct, keys) {
   const source = withoutComments(text);
-  return Object.entries(keys).map(([key, field]) => {
-    const match = source.match(new RegExp("^\\s*" + prefix + "\\." + field + "\\s*=\\s*([^;]+);", "m"));
-    return "SET " + key + " " + literal(match?.[1], field, false);
+  return Object.entries(keys).map(([field, key]) => {
+    const match = source.match(new RegExp("^\\s*" + struct + "\\." + field + "\\s*=\\s*([^;]+);", "m"));
+    return "SET " + key + " " + literal(match?.[1], field);
   });
 }
 
@@ -106,47 +165,150 @@ async function applyConfig(api) {
   return "已确认 " + applied + " 项配置。";
 }
 
+/* ---- 操作 ---------------------------------------------------------------- */
+
+async function setMode(api, mode) {
+  const reply = await expect(api, "MODE " + mode, MODE_REPLY[mode]);
+  api.publish({ mapMode: mode });
+  return reply;
+}
+
+/* 地图模式下目标速度由 Map_Step 给出，STOP 改不动它，先退回光电模式。 */
+async function stopRun(api) {
+  if (api.values.mapMode > 0) await expect(api, "MODE 0", MODE_REPLY[0]);
+  return expect(api, "STOP", "OK STOP ", true);
+}
+
+/* SET 只回 OK SET 不回数值，用下发的值当滑块的确认值。 */
+async function setLineBase(api, value) {
+  await expect(api, "SET L_BASE " + value, "OK SET");
+  return value;
+}
+
+/* ---- 赛道起点 ------------------------------------------------------------ */
+
+/* 有向面积 > 0 是逆时针。三条环线统一成逆时针后，「顺时针」只改朝向的正负。 */
+const area = (points) => points.reduce((sum, [x, y], index) => {
+  const [nextX, nextY] = points[(index + 1) % points.length];
+  return sum + (x * nextY - nextX * y);
+}, 0) / 2;
+const loops = trackLoops.map((loop) =>
+  (area(loop.points) > 0 ? loop : { ...loop, points: [...loop.points].reverse() }));
+
+/* 点中的坐标落在哪一段上，返回线段起点的下标。 */
+function segmentAt(points, x, y) {
+  let best = 0;
+  let shortest = Infinity;
+  for (let index = 0; index + 1 < points.length; index++) {
+    const [ax, ay] = points[index];
+    const [bx, by] = points[index + 1];
+    const dx = bx - ax;
+    const dy = by - ay;
+    const fraction = Math.max(0, Math.min(1,
+      ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+    const distance = Math.hypot(x - ax - fraction * dx, y - ay - fraction * dy);
+    if (distance < shortest) {
+      shortest = distance;
+      best = index;
+    }
+  }
+  return best;
+}
+
+/* 点一下中心线就把车摆到那里：位置取点中的点，朝向取所在线段的方向。
+ * MPOS 的朝向单位是 0.1°，位置单位是 mm。 */
+async function setPose(api, { x, y, points }) {
+  const index = segmentAt(points, x, y);
+  const [ax, ay] = points[index];
+  const [bx, by] = points[index + 1];
+  const sign = api.values.clockwise ? -1 : 1;
+  const deg = (Math.atan2((by - ay) * sign, (bx - ax) * sign) * 180 / Math.PI + 360) % 360;
+  const xmm = Math.round(x * 1000);
+  const ymm = Math.round(y * 1000);
+  await expect(api, "MPOS " + xmm + " " + ymm + " " + (Math.round(deg * 10) % 3600), "OK MPOS");
+  api.publish({ mapX: x, mapY: y });
+  return "起点 (" + xmm + ", " + ymm + ") mm · " + deg.toFixed(1) + "°";
+}
+
+/* ---- 适配器 -------------------------------------------------------------- */
+
 export const balance = {
-  ...carDefaults,
   label: "BalanceCar",
+  transports: { serial: { baudRate: 115200 } },
   files: { params: "../../App/param.c", tracking: "../../App/line_track.c" },
-  status: balanceStatus,
+  channels: {
+    angle: { label: "角度环", unit: "°" },
+    speed: { label: "速度环", unit: "计数/10ms" },
+    steering: { label: "转向环", unit: "计数/10ms" },
+  },
+  sample: readPid,
+  status: readStatus,
+  command: (api, text) => api.send(text),
   panels: [
     {
-      label: "运行控制", position: "sidebar", columns: 2,
-      modules: {
+      label: "运行控制", position: "sidebar", columns: 2, modules: {
         enable: { label: "开启平衡", motion: true, run: (api) => expect(api, "ENABLE", "OK ENABLE") },
-        disable: { label: "停止平衡", stop: true, run: (api) => expect(api, "\r\nDISABLE", "OK DISABLE") },
-        startLine: { label: "开始循迹", motion: true, record: true, run: (api) => expect(api, "START", "OK START") },
-        stopLine: { label: "停止循迹", run: (api) => expect(api, "STOP", "OK STOP ", true) },
-        config: { label: "下发配置", wide: true, run: applyConfig },
+        disable: { label: "停止平衡", run: (api) => expect(api, "DISABLE", "OK DISABLE") },
+        start: { label: "发车", motion: true, record: true, run: (api) => expect(api, "START", "OK START") },
+        halt: { label: "停车", run: stopRun },
+        estop: { label: "急停", stop: true, wide: true, run: (api) => expect(api, "ESTOP", "OK ESTOP ", true) },
         save: { label: "保存参数", wide: true, run: (api) => expect(api, "SAVE", "OK SAVE") },
+        config: { label: "下发配置", wide: true, run: applyConfig },
       },
     },
     {
-      label: "循迹调试", columns: 2,
-      modules: {
+      label: "运行模式", position: "sidebar", columns: 3, modules: {
+        sensor: { label: "光电", run: (api) => setMode(api, 0) },
+        mapOpen: { label: "地图", run: (api) => setMode(api, 1) },
+        hybrid: { label: "混合", run: (api) => setMode(api, 2) },
+      },
+    },
+    {
+      label: "标定", position: "sidebar", columns: 2, modules: {
+        zero: { label: "零点标定", run: (api) => expect(api, "ZERO", "OK ZERO") },
+        gyro: { label: "陀螺校准", run: (api) => expect(api, "CALGYRO", "OK CALGYRO ", true) },
+      },
+    },
+    {
+      label: "调试", columns: 2, modules: {
         lineBase: {
-          type: "slider", orientation: "vertical", label: "循迹基础速度",
-          min: 0, max: 60, step: 0.5, unit: "计数/10 ms",
-          run: (api, value) => expect(api, "SET L_BASE " + value, "OK SET"),
+          type: "slider", label: "循迹基础速度", wide: false, initial: 8,
+          min: 0, max: 60, step: 0.5, unit: "计数/10ms",
+          run: setLineBase,
         },
-        speedSample: { type: "table", label: "速度环采样", span: 1, rows: [
-          { label: "目标", source: { curve: "speed", series: "target" }, unit: "计数/10 ms" },
-          { label: "实测", source: { curve: "speed", series: "actual" }, unit: "计数/10 ms" },
-        ] },
-        angle: { type: "curve", label: "角度环", unit: "°" },
-        speed: { type: "curve", label: "速度环", unit: "计数/10 ms" },
-        steering: { type: "curve", label: "转向环", unit: "计数/10 ms" },
+        linePos: { type: "bar", label: "光电偏差", source: "linePos", min: -100, max: 100 },
+        angle: { type: "curve", channel: "angle" },
+        speed: { type: "curve", channel: "speed" },
+        steering: { type: "curve", channel: "steering" },
       },
     },
     {
-      label: "设备监控", columns: 2,
-      modules: {
+      label: "赛道", modules: {
+        clockwise: {
+          type: "toggle", label: "顺时针方向", initial: false,
+          /* 只决定点选起点时的朝向，不发给设备。 */
+          run: (_api, value) => value,
+        },
+        map: {
+          type: "xy", label: "中心线与推算位姿", equalScale: true,
+          style: { height: 520 },
+          x: { label: "X（m）", min: -0.2, max: 3.2 },
+          y: { label: "Y（m）", min: -0.2, max: 2.7 },
+          lines: loops.map((loop) => ({ ...loop, run: setPose })),
+          points: [
+            { id: "J1", label: "J1", x: 1.414, y: 2.134, radius: 5 },
+            { id: "J2", label: "J2", x: 2.566, y: 1.510, radius: 5 },
+            { id: "car", label: "车", x: "mapX", y: "mapY", radius: 6 },
+          ],
+        },
+      },
+    },
+    {
+      label: "设备监控", columns: 2, modules: {
         leftMotor: { type: "bar", label: "左电机输出", source: "leftMotor", min: -100, max: 100, unit: "%" },
         rightMotor: { type: "bar", label: "右电机输出", source: "rightMotor", min: -100, max: 100, unit: "%" },
-        status: { type: "status" },
-        console: { type: "console" },
+        status: { type: "status", label: "设备状态" },
+        console: { type: "console", label: "原始报文" },
       },
     },
   ],

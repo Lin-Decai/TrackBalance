@@ -1,12 +1,19 @@
 import { connectDevice } from "./transport.mjs";
-import { Capture, chartFor, drawPlot, formatValue, frameIndexAt } from "./telemetry.mjs";
+import { Capture, channelFor, chartFor, drawPlot, formatValue, frameIndexAt } from "./telemetry.mjs";
 import { consoleView, controlView, dataView, definition, panelsFor, statusView } from "./modules.mjs";
+import { imageView, xyView } from "./graphics.mjs";
 
 const dashboard = `
   <header class="topbar">
     <div class="masthead">
-      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><h1>BalanceCar 调参</h1></div>
-      <div class="connection-indicator" data-ui="connection" role="status"></div>
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><h1>PID 可视化</h1></div>
+      <div class="header-tools">
+        <div class="connection-indicator" data-ui="connection" role="status"></div>
+        <div class="theme-switch" role="group" aria-label="界面主题">
+          <button type="button" data-theme-choice="light" aria-pressed="false">浅色</button>
+          <button type="button" data-theme-choice="dark" aria-pressed="false">深色</button>
+        </div>
+      </div>
     </div>
   </header>
   <div class="dashboard">
@@ -48,10 +55,13 @@ const dashboard = `
     </div>
   </div>`;
 
-const transportLabels = { serial: "蓝牙 SPP / COM 串口" };
+const transportLabels = { ble: "低功耗蓝牙（BLE）", serial: "蓝牙 SPP / COM 串口" };
 const clock = () => new Date().toLocaleTimeString("zh-CN", { hour12: false });
 const chartLabel = ({ label, unit }) => unit ? label + "（" + unit + "）" : label;
 const dataTypes = new Set(["value", "bar", "table"]);
+const themeKey = "pid-visualizer.theme";
+const isConfirmedValue = (value) => typeof value === "boolean" || Number.isFinite(value);
+const sourceChannel = (source) => source?.channel ?? source?.curve;
 
 function chartView(document, chart) {
   const node = document.createElement("article");
@@ -66,14 +76,16 @@ function chartView(document, chart) {
   node.querySelector(".window").textContent = chart.windowMs / 1000 + " 秒窗口";
   const readings = node.querySelector(".readings");
   const values = new Map();
-  for (const { key, label, color, stepped } of chart.series) {
+  for (const [index, { key, label, color, stepped }] of chart.series.entries()) {
+    const property = "--pid-series-" + index;
+    node.style.setProperty(property, color);
     const cell = definition(document, label, "—");
     const swatch = document.createElement("i");
-    swatch.style.borderColor = color;
+    swatch.style.borderColor = "var(" + property + ")";
     swatch.classList.toggle("stepped", stepped);
     swatch.setAttribute("aria-hidden", "true");
     cell.firstElementChild.prepend(swatch);
-    cell.lastChild.style.color = color;
+    cell.lastChild.style.color = "var(" + property + ")";
     values.set(key, cell.lastChild);
     readings.append(cell);
   }
@@ -97,6 +109,13 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
   root.classList.add("pid-visualizer");
   root.innerHTML = dashboard;
   const ui = Object.fromEntries([...root.querySelectorAll("[data-ui]")].map((node) => [node.dataset.ui, node]));
+  const themeButtons = [...root.querySelectorAll("[data-theme-choice]")];
+  const systemTheme = view.matchMedia("(prefers-color-scheme: dark)");
+  let themeChoice;
+  try {
+    const saved = view.localStorage.getItem(themeKey);
+    if (saved === "light" || saved === "dark") themeChoice = saved;
+  } catch { /* 浏览器禁用存储时仍可切换主题。 */ }
   const option = (select, value, label) => select.add(new view.Option(label, value));
   const messages = [];
   const downloads = [];
@@ -107,13 +126,22 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
   let captureState = "idle";
   let sampleMessage = "";
   let plotFrame = 0;
-  const charts = [];
-  const chartIndices = new Map();
+  const channels = [];
+  const channelIndices = new Map();
   const panels = [];
   const controls = [];
   const statuses = [];
   const consoles = [];
   const observer = new view.ResizeObserver(renderPlots);
+
+  function updateTheme() {
+    const theme = themeChoice ?? (systemTheme.matches ? "dark" : "light");
+    root.dataset.pidTheme = theme;
+    for (const button of themeButtons) {
+      button.setAttribute("aria-pressed", String(button.dataset.themeChoice === theme));
+    }
+    renderPlots();
+  }
 
   function notice(text, error = false) {
     ui.notice.textContent = text;
@@ -133,7 +161,8 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
     if (!session?.ready || !enabledByAdapter(session, action)) return false;
     const kind = session.job?.kind;
     if (action.stop) return kind !== "stop" && !session.queue.some(({ action }) => action.stop);
-    return !session.queue.length && !session.held.has(action) && kind !== "control" && kind !== "stop";
+    const held = action.key !== undefined && Array.from(session.held.keys()).some((item) => item.key === action.key);
+    return !session.queue.length && !held && kind !== "control" && kind !== "stop";
   }
 
   function updateControls() {
@@ -144,7 +173,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
     ui.adapter.disabled = Boolean(connected) || captureState !== "idle";
     ui.transport.disabled = Boolean(connected);
     const kind = ui.transport.value;
-    const connectLabel = kind === "serial" ? "选择并连接串口" : "连接设备";
+    const connectLabel = kind === "ble" ? "扫描并连接" : kind === "serial" ? "选择并连接串口" : "连接设备";
     ui.connect.textContent = connected ? (ready ? "断开连接" : connected.closing ? "正在断开…" : "连接中…") : connectLabel;
     ui.connect.disabled = connected ? !ready || connected.mayRun || busy || Boolean(queued || connected.held.size) : !kind;
     ui.connection.textContent = ready ? "已连接 · " + connected.wire.name : connected ?
@@ -154,7 +183,8 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
     ui.capture.disabled = captureState === "saving" || (captureState === "idle" && !ready);
     for (const { enable } of consoles) enable(ready && !busy && !queued);
     for (const { action, update } of controls) {
-      update(connected?.values[action.key], canRun(connected, action), connected?.held.has(action));
+      update(connected?.values[action.key], canRun(connected, action), connected?.held.has(action),
+        connected?.unconfirmed.has(action.key));
     }
     if (panels.some(({ node, data }) => !node.hidden && data.length)) renderPlots();
   }
@@ -183,16 +213,19 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
 
   function mountPanels() {
     observer.disconnect();
-    charts.length = panels.length = controls.length = statuses.length = consoles.length = 0;
-    chartIndices.clear();
+    channels.length = panels.length = controls.length = statuses.length = consoles.length = 0;
+    channelIndices.clear();
+    for (const [id, spec] of Object.entries(selected.channels ?? {})) registerChannel(id, spec);
     const targets = { sidebar: ui["sidebar-panels"], main: ui["main-panels"], footer: ui["footer-panels"] };
     for (const target of Object.values(targets)) target.replaceChildren();
 
     const main = [];
-    for (const { label, position = "main", columns = 1, modules } of panelsFor(selected)) {
+    for (const { label, position = "main", columns = 1, mobileColumns = position === "sidebar" ? columns : 1,
+      modules } of panelsFor(selected)) {
       const entries = Object.entries(modules ?? {});
       if (!entries.length) continue;
-      if (!Object.hasOwn(targets, position) || !Number.isInteger(columns) || columns < 1) {
+      if (!Object.hasOwn(targets, position) ||
+          [columns, mobileColumns].some((count) => !Number.isInteger(count) || count < 1)) {
         throw new Error("面板 " + (label ?? "") + " 的位置或列数无效。");
       }
       const node = document.createElement("section");
@@ -207,13 +240,21 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
       const grid = document.createElement("div");
       grid.className = "module-grid";
       grid.style.setProperty("--columns", columns);
+      grid.style.setProperty("--mobile-columns", mobileColumns);
       const panel = { node, heading, name, plots: [], data: [], controls: [], usesTimeline: false };
-      for (const [id, spec] of entries) {
-        const widget = mountModule(panel, id, spec);
+      for (const [key, entry] of entries) {
+        const reference = typeof entry === "string";
+        if (reference && !Object.hasOwn(selected.modules ?? {}, entry)) {
+          throw new Error("面板 " + name + " 引用了未注册的组件 " + entry + "。");
+        }
+        const id = reference && Array.isArray(modules) ? entry : key;
+        const spec = reference ? selected.modules[entry] : entry;
+        const widget = mountModule(panel, id, spec, reference ? entry : id);
         if (spec.span !== undefined) {
           if (!Number.isInteger(spec.span) || spec.span < 1) throw new Error("模块 " + id + " 的跨度无效。");
           widget.classList.remove("wide");
           widget.style.setProperty("--span", Math.min(spec.span, columns));
+          widget.style.setProperty("--mobile-span", Math.min(spec.span, mobileColumns));
         }
         grid.append(widget);
       }
@@ -240,16 +281,28 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
     } else updateTimeline();
   }
 
-  function mountModule(panel, id, spec) {
+  function registerChannel(id, spec) {
+    const index = channels.length;
+    channelIndices.set(id, index);
+    channels.push(channelFor(id, spec));
+    return index;
+  }
+
+  function mountModule(panel, id, spec, moduleId) {
     let widget;
     if (spec.type === "curve") {
-      if (chartIndices.has(id)) throw new Error("曲线 ID 重复 " + id);
-      const chart = chartFor(id, spec, selected.intervalMs);
+      const channelId = spec.channel ?? moduleId;
+      let index = channelIndices.get(channelId);
+      if (index === undefined) {
+        if (spec.channel !== undefined || selected.channels !== undefined) {
+          throw new Error("曲线 " + id + " 引用了未注册的采样通道 " + channelId + "。");
+        }
+        index = registerChannel(channelId, spec);
+      }
+      const chart = chartFor(id, spec, selected.intervalMs, channels[index]);
       widget = chartView(document, chart);
-      panel.plots.push({ ...widget, chart, index: charts.length });
+      panel.plots.push({ ...widget, chart, index });
       panel.usesTimeline = true;
-      chartIndices.set(id, charts.length);
-      charts.push(chart);
       bindPlotNavigation(widget.canvas, chart.windowMs);
       observer.observe(widget.canvas);
       widget.node.classList.toggle("wide", spec.wide ?? true);
@@ -265,12 +318,21 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
       widget.node.addEventListener("toggle", refreshConsole);
       consoles.push(widget);
       widget.node.classList.toggle("wide", spec.wide ?? true);
+    } else if (spec.type === "image" || spec.type === "svg") {
+      widget = imageView(document, id, spec);
+      widget.node.classList.toggle("wide", Boolean(spec.wide));
+    } else if (spec.type === "xy") {
+      widget = xyView(document, id, spec, requestControl, (action) => canRun(connected, action));
+      panel.data.push(widget);
+      panel.usesTimeline ||= Boolean(spec.points?.some(({ x, y }) => sourceChannel(x) || sourceChannel(y)));
+      observer.observe(widget.svg);
+      widget.node.classList.toggle("wide", spec.wide ?? true);
     } else if (dataTypes.has(spec.type)) {
       widget = dataView(document, id, spec);
       panel.data.push(widget);
-      panel.usesTimeline ||= Boolean(spec.source?.curve || spec.rows?.some(({ source }) => source?.curve));
+      panel.usesTimeline ||= Boolean(sourceChannel(spec.source) || spec.rows?.some(({ source }) => sourceChannel(source)));
     } else {
-      widget = controlView(document, id, spec, requestControl);
+      widget = controlView(document, moduleId, spec, requestControl);
       panel.controls.push(widget);
       controls.push(widget);
     }
@@ -365,7 +427,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
       const range = review ?? { time: latest, frameIndex: frames.length - 1 };
       const frame = frames[range.frameIndex];
       const read = (source) => typeof source === "string" ? connected?.values[source] :
-        frame?.points[chartIndices.get(source?.curve)]?.values[source?.series];
+        frame?.points[channelIndices.get(sourceChannel(source))]?.values[source?.series];
       const slider = ui["time-slider"];
       slider.min = first;
       slider.max = latest;
@@ -415,7 +477,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
       values: session.values,
       publish(values) {
         signal.throwIfAborted();
-        Object.assign(session.values, values);
+        publishValues(session, values);
         updateControls();
       },
       ask: (command, accept, timeout) => wire.ask(command, accept, signal, timeout),
@@ -439,8 +501,19 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
     };
   }
 
+  function publishValues(session, values) {
+    for (const [key, value] of Object.entries(values ?? {})) {
+      const expectedType = session.unconfirmed.get(key);
+      if (expectedType) {
+        if (typeof value !== expectedType || !isConfirmedValue(value)) continue;
+        session.unconfirmed.delete(key);
+      }
+      session.values[key] = value;
+    }
+  }
+
   function showStatus(session, report) {
-    Object.assign(session.values, report.values);
+    publishValues(session, report.values);
     if (report.running !== undefined) session.mayRun = Boolean(report.running);
     const time = "更新于 " + clock();
     for (const { update } of statuses) update(report.rows ?? [], time);
@@ -451,7 +524,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
   }
 
   function addSample(sample) {
-    if (captureState !== "recording" || !charts.length) return;
+    if (captureState !== "recording" || !channels.length) return;
     history.add(sample);
     sampleMessage = "";
     captureNotice("采集中 · " + history.frames.length + " 帧");
@@ -472,7 +545,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
       const report = session.adapter.onFrame(frame, session.memory);
       if (report?.status || report?.values) {
         if (report.status) showStatus(session, report.status);
-        Object.assign(session.values, report.values);
+        publishValues(session, report.values);
         updateControls();
       }
       if (report?.sample) addSample(report.sample);
@@ -502,7 +575,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
 
     const kind = ui.transport.value;
     const session = {
-      id: ui.adapter.value, adapter: selected, memory: {}, values: Object.create(null),
+      id: ui.adapter.value, adapter: selected, memory: {}, values: Object.create(null), unconfirmed: new Map(),
       nextStatus: Infinity, nextSample: 0, opening: new AbortController(), queue: [], held: new Map(),
     };
     connected = session;
@@ -606,17 +679,23 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
   }
 
   function runControl(session, { action, value }) {
+    const key = action.key;
+    if (key !== undefined) session.unconfirmed.set(key, typeof value);
     void perform(session, action.stop ? "stop" : "control", async (api) => {
       try {
         notice("正在" + action.label + "…");
         if (action.motion) session.mayRun = true;
         const result = await action.run(api, value);
         api.signal.throwIfAborted();
-        if (action.key !== undefined) session.values[action.key] = value;
+        const confirmed = result?.value ?? result;
+        if (key !== undefined && typeof confirmed === typeof value && isConfirmedValue(confirmed)) {
+          publishValues(session, { [key]: confirmed });
+        }
         if (action.stop) session.mayRun = false;
         const autoRecord = typeof action.record === "function" ? action.record(result) : action.record;
         if (autoRecord) startCapture();
-        notice(typeof result === "string" ? result : "操作已完成。");
+        const message = typeof result === "string" ? result : result?.message;
+        notice(message ?? (session.unconfirmed.has(key) ? "等待设备确认。" : "操作已完成。"));
       } finally {
         session.nextStatus = 0;
       }
@@ -625,12 +704,12 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
 
   function startCapture() {
     if (!connected?.ready || captureState !== "idle") return;
-    history = new Capture(connected.adapter.label, connected.wire.name, charts);
+    history = new Capture(connected.adapter.label, connected.wire.name, channels);
     review = undefined;
     captureState = "recording";
     connected.sampleUnavailable = false;
     connected.nextSample = 0;
-    connected.nextStatus = charts.length && connected.adapter.sample ? performance.now() +
+    connected.nextStatus = channels.length && connected.adapter.sample ? performance.now() +
       (connected.adapter.statusIntervalMs ?? 500) : 0;
     sampleMessage = "";
     clearDownloads();
@@ -706,7 +785,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
     const session = connected;
     if (!session?.ready || session.job) return;
     const now = performance.now();
-    const sampleDue = captureState === "recording" && charts.length && session.adapter.sample &&
+    const sampleDue = captureState === "recording" && channels.length && session.adapter.sample &&
       !session.sampleUnavailable && now >= session.nextSample;
     if (session.adapter.status && now >= session.nextStatus && (!sampleDue || session.nextStatus <= session.nextSample)) {
       void perform(session, "status", async (api) => {
@@ -724,6 +803,16 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
   }, 25);
 
   for (const [key, adapter] of entries) option(ui.adapter, key, adapter.label);
+  for (const button of themeButtons) {
+    button.addEventListener("click", () => {
+      themeChoice = button.dataset.themeChoice;
+      try {
+        view.localStorage.setItem(themeKey, themeChoice);
+      } catch { /* 当前页面保留选择。 */ }
+      updateTheme();
+    });
+  }
+  systemTheme.addEventListener("change", updateTheme, { signal: lifetime.signal });
   ui.adapter.addEventListener("change", selectAdapter);
   ui.transport.addEventListener("change", updateControls);
   ui["time-slider"].addEventListener("input", (event) => seekTime(event.target.valueAsNumber));
@@ -745,6 +834,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
   view.addEventListener("beforeunload", (event) => {
     if (captureState !== "idle" || connected?.mayRun || connected?.held.size) event.preventDefault();
   }, { signal: lifetime.signal });
+  updateTheme();
   selectAdapter();
 
   return async function unmount() {
@@ -761,6 +851,7 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs } = {
     observer.disconnect();
     clearDownloads();
     root.classList.remove("pid-visualizer");
+    delete root.dataset.pidTheme;
     delete root.dataset.pidHistory;
     root.replaceChildren();
     await session?.wire?.close();

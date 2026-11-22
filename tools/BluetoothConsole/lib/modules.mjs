@@ -64,8 +64,10 @@ export function controlView(document, id, spec, request) {
     node,
     action,
     release: contact?.finish,
-    update(value, enabled, held) {
+    update(value, enabled, held, unconfirmed) {
       node.disabled = !enabled && !held;
+      const label = action.label + (unconfirmed ? " · 待确认" : "");
+      if (node.textContent !== label) node.textContent = label;
       if (toggle) {
         active = Boolean(value ?? spec.initial ?? false);
         node.setAttribute("aria-pressed", String(active));
@@ -165,16 +167,18 @@ function sliderView(document, id, action, request) {
   node.append(heading, track);
 
   let confirmed = initial;
+  let awaiting = false;
   let editing = false;
-  function show(value) {
-    const text = valueText(value, unit);
+  function show(value, pending = false) {
+    const text = valueText(value, unit) + (pending ? " · 待确认" : "");
     output.textContent = text;
+    output.dataset.unconfirmed = String(pending);
     field.setAttribute("aria-valuetext", text);
   }
   function restore() {
     editing = false;
     field.value = confirmed ?? min;
-    show(confirmed);
+    show(confirmed, awaiting);
   }
   field.addEventListener("input", () => {
     editing = true;
@@ -190,8 +194,9 @@ function sliderView(document, id, action, request) {
   return {
     node,
     action,
-    update(value, enabled) {
+    update(value, enabled, held, unconfirmed) {
       confirmed = Number.isFinite(value) ? value : initial;
+      awaiting = unconfirmed;
       field.disabled = !enabled;
       if (!editing || field.disabled) restore();
     },

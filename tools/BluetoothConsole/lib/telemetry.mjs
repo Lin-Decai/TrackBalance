@@ -1,21 +1,35 @@
 const pidSeries = {
-  target: { label: "目标", color: "#f7bd73", stepped: true },
-  actual: { label: "实测", color: "#61dfc4" },
+  target: { label: "目标", color: "var(--plot-target)", stepped: true },
+  actual: { label: "实测", color: "var(--plot-actual)" },
 };
-const palette = ["#61dfc4", "#f7bd73", "#8ac4ff", "#f59cbf", "#c2a9ff", "#d3df85"];
+const palette = ["--plot-actual", "--plot-target", "--plot-blue", "--plot-pink", "--plot-violet", "--plot-olive"];
 const uint32 = (value) => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 
-export function chartFor(id, spec, intervalMs = 50) {
-  const series = Object.entries(spec.series ?? pidSeries).map(([key, line], index) => ({
-    key,
-    label: line.label ?? key,
-    color: line.color ?? palette[index % palette.length],
-    stepped: Boolean(line.stepped),
-  }));
+export function channelFor(id, spec) {
   return {
     id,
     label: spec.label ?? id,
     unit: spec.unit ?? "",
+    series: Object.entries(spec.series ?? pidSeries).map(([key, line]) => ({ ...line, key })),
+  };
+}
+
+export function chartFor(id, spec, intervalMs = 50, channel = channelFor(id, spec)) {
+  const lines = spec.series === undefined ? channel.series : Object.entries(spec.series).map(([key, line]) => {
+    const field = channel.series.find((item) => item.key === key);
+    if (!field) throw new Error("曲线 " + id + " 引用了通道 " + channel.id + " 中不存在的序列 " + key + "。");
+    return { ...field, ...line, key };
+  });
+  const series = lines.map(({ key, label, color, stepped }, index) => ({
+    key,
+    label: label ?? key,
+    color: color ?? "var(" + palette[index % palette.length] + ")",
+    stepped: Boolean(stepped),
+  }));
+  return {
+    id,
+    label: spec.label ?? channel.label,
+    unit: spec.unit ?? channel.unit,
     windowMs: Number.isFinite(spec.windowMs) && spec.windowMs >= 1 ? spec.windowMs : 10000,
     gapMs: spec.gapMs ?? Math.max(500, 3 * intervalMs),
     series,
@@ -29,10 +43,10 @@ function csvField(value) {
 }
 
 export class Capture {
-  constructor(profile, device, charts) {
+  constructor(profile, device, channels) {
     this.profile = profile;
     this.device = device;
-    this.charts = charts;
+    this.channels = channels;
     this.frames = [];
     this.raw = [];
   }
@@ -48,7 +62,7 @@ export class Capture {
     const last = this.frames.at(-1);
     const delta = last ? (tick - last.tick) >>> 0 : 0;
     const newSegment = last && delta > 0x7fffffff;
-    const points = this.charts.map(({ id, series }) => {
+    const points = this.channels.map(({ id, series }) => {
       const point = Object.hasOwn(sample.points, id) ? sample.points[id] : null;
       if (!point) return null;
       const values = Object.create(null);
@@ -76,7 +90,7 @@ export class Capture {
   }
 
   files() {
-    const keys = new Set(this.charts.flatMap(({ series }) => series.map(({ key }) => key)));
+    const keys = new Set(this.channels.flatMap(({ series }) => series.map(({ key }) => key)));
     const hasPid = keys.has("target") || keys.has("actual");
     const extras = [...keys].filter((key) => key !== "target" && key !== "actual");
     const header = ["接收时间", "设备", "时间段", "回执时刻_ms", "控制时刻_ms", "曲线时间_ms", "控制环", "单位", "有效"];
@@ -84,7 +98,7 @@ export class Capture {
     header.push(...extras);
     const csv = this.frames.length ? [header.map(csvField).join(",")] : [];
     for (const frame of this.frames) {
-      this.charts.forEach(({ label, unit }, index) => {
+      this.channels.forEach(({ label, unit }, index) => {
         const point = frame.points[index];
         const columns = [frame.received, this.device, frame.segment, frame.tick, point?.tick ?? "",
           point?.time ?? frame.elapsed, label, unit, Number(Boolean(point))];
@@ -123,12 +137,13 @@ export function frameIndexAt(frames, time) {
 
 const pointTime = (frame, point) => frame.timelineMs - frame.elapsed + point.time;
 
-export function drawPlot(canvas, frames, chart, chartIndex, { time, frameIndex }) {
+export function drawPlot(canvas, frames, chart, channelIndex, { time, frameIndex }) {
   const { gapMs, windowMs } = chart;
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   if (!width || !height) return false;
-  const scale = canvas.ownerDocument.defaultView.devicePixelRatio || 1;
+  const view = canvas.ownerDocument.defaultView;
+  const scale = view.devicePixelRatio || 1;
   const pixelWidth = Math.round(width * scale);
   const pixelHeight = Math.round(height * scale);
   if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
@@ -151,9 +166,11 @@ export function drawPlot(canvas, frames, chart, chartIndex, { time, frameIndex }
   let low = Infinity;
   let high = -Infinity;
   for (const frame of visible) {
-    const point = frame.points[chartIndex];
+    const point = frame.points[channelIndex];
     if (!point || pointTime(frame, point) < from) continue;
-    for (const value of Object.values(point.values)) {
+    for (const { key } of chart.series) {
+      const value = point.values[key];
+      if (value === undefined) continue;
       low = Math.min(low, value);
       high = Math.max(high, value);
     }
@@ -172,11 +189,12 @@ export function drawPlot(canvas, frames, chart, chartIndex, { time, frameIndex }
   const x = (ms) => left + (right - left) * (ms - from) / windowMs;
   const y = (value) => bottom - (bottom - top) * (value / step - first) / (last - first);
 
-  ctx.font = '12px "Consolas", monospace';
+  const style = view.getComputedStyle(canvas);
+  ctx.font = "12px " + style.getPropertyValue("--mono");
   ctx.lineWidth = 1;
   ctx.textBaseline = "middle";
-  ctx.strokeStyle = "#25334b";
-  ctx.fillStyle = "#9dadc5";
+  ctx.strokeStyle = style.getPropertyValue("--chart-line").trim();
+  ctx.fillStyle = style.getPropertyValue("--chart-muted").trim();
   ctx.textAlign = "right";
   ctx.beginPath();
   for (let tick = first; tick <= last; tick++) {
@@ -200,16 +218,18 @@ export function drawPlot(canvas, frames, chart, chartIndex, { time, frameIndex }
   ctx.beginPath();
   ctx.rect(left, top - 2, right - left, bottom - top + 4);
   ctx.clip();
-  for (const { key, color, stepped } of [...chart.series].reverse()) {
-    ctx.strokeStyle = color;
-    ctx.fillStyle = color;
+  for (let index = chart.series.length - 1; index >= 0; index--) {
+    const { key, color, stepped } = chart.series[index];
+    const paint = style.getPropertyValue("--pid-series-" + index).trim() || color;
+    ctx.strokeStyle = paint;
+    ctx.fillStyle = paint;
     ctx.lineWidth = 2;
     ctx.lineJoin = "round";
     ctx.setLineDash(stepped ? [5, 5] : []);
     ctx.beginPath();
     let previous;
     for (const frame of visible) {
-      const point = frame.points[chartIndex];
+      const point = frame.points[channelIndex];
       const value = point?.values[key];
       if (value === undefined || (previous && (frame.segment !== previous.segment ||
           frame.timelineMs - previous.received > gapMs))) previous = undefined;

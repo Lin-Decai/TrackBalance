@@ -13,6 +13,50 @@ export const textLines = {
   },
 };
 
+async function openBle(config, receive, lost) {
+  if (!navigator.bluetooth) throw new Error("当前浏览器无法访问 BLE。请用桌面版 Chrome 或 Edge 打开本地网址。");
+  const chunkSize = config.chunkSize ?? 20;
+  if (!Number.isInteger(chunkSize) || chunkSize < 1) throw new Error("适配器的 BLE 分包长度必须为正整数。");
+  const device = await navigator.bluetooth.requestDevice({
+    ...(config.filters?.length ? { filters: config.filters } : { acceptAllDevices: true }),
+    optionalServices: [config.service],
+  });
+  const disconnected = () => lost("蓝牙连接已断开。");
+  device.addEventListener("gattserverdisconnected", disconnected);
+  let notify;
+  const notification = ({ target: { value } }) =>
+    receive(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+
+  function close() {
+    device.removeEventListener("gattserverdisconnected", disconnected);
+    notify?.removeEventListener("characteristicvaluechanged", notification);
+    device.gatt.disconnect();
+  }
+
+  try {
+    const gatt = await device.gatt.connect();
+    const service = await gatt.getPrimaryService(config.service);
+    const write = await service.getCharacteristic(config.write);
+    notify = await service.getCharacteristic(config.notify);
+    notify.addEventListener("characteristicvaluechanged", notification);
+    await notify.startNotifications();
+    return {
+      name: device.name || "BLE 设备",
+      close,
+      async write(bytes) {
+        for (let start = 0; start < bytes.length; start += chunkSize) {
+          const chunk = bytes.subarray(start, start + chunkSize);
+          if (write.properties.writeWithoutResponse) await write.writeValueWithoutResponse(chunk);
+          else await write.writeValueWithResponse(chunk);
+        }
+      },
+    };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
 async function openSerial(config, receive, lost) {
   if (!navigator.serial) throw new Error("当前浏览器无法访问串口。请用桌面版 Chrome 或 Edge 打开本地网址。");
   const { chooser, label, ...settings } = config;
@@ -67,7 +111,7 @@ async function openSerial(config, receive, lost) {
   };
 }
 
-const openers = { serial: openSerial };
+const openers = { ble: openBle, serial: openSerial };
 
 export async function connectDevice(kind, config, codec = textLines, { onReceive, onSend, onLost }) {
   let link;
