@@ -84,13 +84,89 @@ static float cos_deg(float d)
 #define MAP_FINISH_MM 60.0f    /* 距终点这么近就认为走完了 */
 #define MAP_DIF_RATIO 0.8f     /* 差速 / 平均速度 上限，保证内轮不反转 */
 
-typedef struct {
-    int16_t x;
-    int16_t y;
-} MapPt;
+/* loop Main: 37 pts (closed), length 14.803 m */
+static const int16_t kMain[37][2] = {
+    { 1414, 2134},   /* J1 */
+    { 1175, 2408},   /* M01 */
+    {  108, 1483},   /* M02 */
+    {   64, 1062},   /* M03 */
+    {  212,  901},   /* M04 */
+    {   36,  732},   /* M05 */
+    {  198,  554},   /* M06 */
+    {   17,  393},   /* M07 */
+    {    0,   94},   /* M08 */
+    {  612,   62},   /* M09 */
+    {  867,  331},   /* M10 */
+    {  697,  514},   /* M11 */
+    {  884,  683},   /* M12 */
+    {  718,  861},   /* M13 */
+    {  737, 1206},   /* M14 */
+    { 1309, 1196},   /* M15 */
+    { 1288,  850},   /* M16 */
+    { 1718,  836},   /* M17 */
+    { 1702,  443},   /* M18 */
+    { 1261,  463},   /* M19 */
+    { 1243,  163},   /* M20 */
+    { 1436,    0},   /* M21 */
+    { 1632,  153},   /* M22 */
+    { 1846,   13},   /* M23 */
+    { 2035,  144},   /* M24 */
+    { 2246,   17},   /* M25 */
+    { 2914,   13},   /* M26 */
+    { 2923,  543},   /* M27 */
+    { 2331,  556},   /* M28 */
+    { 2181,  693},   /* M29 */
+    { 2180, 1042},   /* M30 */
+    { 2566, 1510},   /* J2 */
+    { 2968, 1969},   /* M32 */
+    { 2946, 2297},   /* M33 */
+    { 2814, 2421},   /* M34 */
+    { 1719, 2400},   /* M35 */
+    { 1414, 2134},   /* J1 (closed) */
+};
 
-static MapPt    s_pts[MAP_MAX_PTS];
+/* loop Left: 7 pts (closed), length 1.924 m */
+static const int16_t kLeft[7][2] = {
+    { 1414, 2134},   /* J1 */
+    { 1668, 1857},   /* L01 */
+    { 1640, 1586},   /* L02 */
+    { 1371, 1439},   /* L03 */
+    { 1109, 1612},   /* L04 */
+    { 1134, 1902},   /* L05 */
+    { 1414, 2134},   /* J1 (closed) */
+};
+
+/* loop Right: 7 pts (closed), length 1.989 m */
+static const int16_t kRight[7][2] = {
+    { 2566, 1510},   /* J2 */
+    { 2585, 1828},   /* R01 */
+    { 2356, 2071},   /* R02 */
+    { 2053, 1948},   /* R03 */
+    { 1986, 1627},   /* R04 */
+    { 2236, 1404},   /* R05 */
+    { 2566, 1510},   /* J2 (closed) */
+};
+
+typedef struct {
+    const char *name;
+    const int16_t (*pts)[2];
+    uint16_t n;
+} MapLoop;
+
+static const MapLoop kLoops[] = {
+    { "main",  kMain,  (uint16_t)(sizeof(kMain)  / sizeof(kMain[0]))  },
+    { "left",  kLeft,  (uint16_t)(sizeof(kLeft)  / sizeof(kLeft[0]))  },
+    { "right", kRight, (uint16_t)(sizeof(kRight) / sizeof(kRight[0])) },
+};
+#define MAP_LOOP_COUNT (sizeof(kLoops) / sizeof(kLoops[0]))
+
+/* 手工下发的路径缓冲（MAPP）。为空时使用内置环线。 */
+static int16_t  s_pts[MAP_MAX_PTS][2];
 static uint16_t s_n;
+
+/* 当前实际使用的路径：指向手工缓冲或内置环线 */
+static const int16_t (*s_path)[2];
+static uint16_t s_path_n;
 static MapStatus s_st;
 static uint32_t s_last_ms;
 
@@ -117,10 +193,61 @@ static float map_cpm(void)
     return (g_params.map_cpm > 0.1f) ? g_params.map_cpm : 10.0f;
 }
 
+/* 按给定位置挑出最近的环线与线段下标（内置赛道用）。 */
+static void map_select_loop(float x, float y)
+{
+    float best = 1e9f;
+    const int16_t (*best_pts)[2] = 0;
+    uint16_t best_n = 0U;
+    uint16_t best_i = 0U;
+
+    for (uint16_t l = 0U; l < MAP_LOOP_COUNT; ++l) {
+        const MapLoop *lp = &kLoops[l];
+        for (uint16_t i = 0U; (i + 1U) < lp->n; ++i) {
+            float ax = (float)lp->pts[i][0];
+            float ay = (float)lp->pts[i][1];
+            float ex = (float)lp->pts[i + 1U][0] - ax;
+            float ey = (float)lp->pts[i + 1U][1] - ay;
+            float dx = x - ax;
+            float dy = y - ay;
+            float den = (ex * ex) + (ey * ey);
+            float t = (den > 1.0f) ? (((dx * ex) + (dy * ey)) / den) : 0.0f;
+            float px;
+            float py;
+            float qx;
+            float qy;
+            float d2;
+
+            if (t < 0.0f) {
+                t = 0.0f;
+            } else if (t > 1.0f) {
+                t = 1.0f;
+            }
+            px = ax + (t * ex);
+            py = ay + (t * ey);
+            qx = x - px;
+            qy = y - py;
+            d2 = (qx * qx) + (qy * qy);
+            if (d2 < best) {
+                best = d2;
+                best_pts = lp->pts;
+                best_n = lp->n;
+                best_i = i;
+            }
+        }
+    }
+
+    s_path = best_pts;
+    s_path_n = best_n;
+    s_st.wp = best_i;
+}
+
 void Map_Init(void)
 {
     memset(&s_st, 0, sizeof(s_st));
     s_n = 0U;
+    s_path = 0;
+    s_path_n = 0U;
     s_last_ms = 0U;
     s_x = 0.0f;
     s_y = 0.0f;
@@ -142,7 +269,7 @@ void Map_SetMode(MapMode m)
     s_st.mode = (uint8_t)m;
     s_st.finished = 0U;
     s_st.wp = 0U;
-    s_st.ready = (s_n >= 2U) ? 1U : 0U;
+    s_st.ready = (s_path_n >= 2U) ? 1U : 0U;
     s_last_ms = 0U;          /* 下一拍重新对齐时间基准，避免一次大 dt */
 }
 
@@ -154,6 +281,8 @@ MapMode Map_GetMode(void)
 void Map_ClearPath(void)
 {
     s_n = 0U;
+    s_path = 0;
+    s_path_n = 0U;
     s_st.total = 0U;
     s_st.wp = 0U;
     s_st.ready = 0U;
@@ -165,9 +294,11 @@ uint8_t Map_AddPoint(int16_t x_mm, int16_t y_mm)
     if (s_n >= MAP_MAX_PTS) {
         return 0U;
     }
-    s_pts[s_n].x = x_mm;
-    s_pts[s_n].y = y_mm;
+    s_pts[s_n][0] = x_mm;
+    s_pts[s_n][1] = y_mm;
     ++s_n;
+    s_path = s_pts;              /* 一旦手工下发，就用手工路径 */
+    s_path_n = s_n;
     s_st.total = s_n;
     s_st.ready = (s_n >= 2U) ? 1U : 0U;
     return 1U;
@@ -181,8 +312,18 @@ void Map_SetPose(int16_t x_mm, int16_t y_mm, float hd_deg)
     s_odo = 0.0f;
     s_st.wp = 0U;
     s_st.finished = 0U;
-    s_st.ready = (s_n >= 2U) ? 1U : 0U;
     s_last_ms = 0U;
+
+    if (s_n >= 2U) {
+        /* 手工下发过路径：优先用它 */
+        s_path = s_pts;
+        s_path_n = s_n;
+    } else {
+        /* 否则按位置从内置的三条环线里选最近的一段 */
+        map_select_loop(s_x, s_y);
+    }
+    s_st.total = s_path_n;
+    s_st.ready = (s_path_n >= 2U) ? 1U : 0U;
 }
 
 void Map_ResetOdometer(void)
@@ -234,7 +375,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
     s_st.speed = 0.0f;
     s_st.kappa = 0.0f;
 
-    if (s_st.mode == MAP_OFF || s_n < 2U) {
+    if ((s_st.mode == MAP_OFF) || (s_path == 0) || (s_path_n < 2U)) {
         return;
     }
     if (s_st.finished != 0U) {
@@ -249,9 +390,9 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
         float dy;
         float dist2;
 
-        while (i + 1U < s_n) {
-            dx = (float)s_pts[i].x - s_x;
-            dy = (float)s_pts[i].y - s_y;
+        while ((i + 1U) < s_path_n) {
+            dx = (float)s_path[i][0] - s_x;
+            dy = (float)s_path[i][1] - s_y;
             if ((dx * dx) + (dy * dy) >= (ld * ld)) {
                 break;
             }
@@ -259,12 +400,12 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
         }
         s_st.wp = i;
 
-        dx = (float)s_pts[i].x - s_x;
-        dy = (float)s_pts[i].y - s_y;
+        dx = (float)s_path[i][0] - s_x;
+        dy = (float)s_path[i][1] - s_y;
         dist2 = (dx * dx) + (dy * dy);
 
         /* ---------- 终点判定 ---------- */
-        if ((i + 1U >= s_n) && (dist2 < (MAP_FINISH_MM * MAP_FINISH_MM))) {
+        if (((i + 1U) >= s_path_n) && (dist2 < (MAP_FINISH_MM * MAP_FINISH_MM))) {
             s_st.finished = 1U;
             return;
         }

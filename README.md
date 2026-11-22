@@ -164,7 +164,7 @@ USART1，115200 8N1，命令以 `\r\n` 结尾，ASCII。上电先 `GET` 看 IMU 
 | `MODE 0` / `MODE 1` / `MODE 2` | 切换循迹方式：0 纯感知 / 1 地图开环 / 2 地图+光电闭环 |
 | `MAPC` | 清空地图路径缓冲 |
 | `MAPP x y` | 追加一个路径点（**mm**，int16，坐标系与 `tools/track/track.json` 一致） |
-| `MPOS x y h` | 设置起跑位姿：位置(mm) 与朝向(**0.1°**，逆时针为正) |
+| `MPOS x y h` | 设置起跑位姿：位置(mm) 与朝向(**0.1°**，逆时针为正)。**没手工下发路径时，会按这个位置自动选中最近的环线与线段** |
 | `MAP` | 打印地图循迹状态：`MODE RDY N WP FIN X Y HD ODO K ST SP` |
 | `MILEC` / `MILE` | 里程标定：清零 / 回读 `CNT`（原始计数）和 `MM`（按当前 CPM 折算） |
 | `CALGYRO` | 标定陀螺零偏，静止、未使能，约 1s |
