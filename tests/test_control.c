@@ -296,6 +296,7 @@ static void test_map_track(void)
     Map_SetPose(500, 0, 45.0f);
     Map_SetMode(MAP_OPEN);
     Map_RunStart();
+    Map_Step(&photo, &enc, 0.0f, 100U);     /* 建立发车斜坡基准 */
     Map_Step(&photo, &enc, 0.0f, 1000U);
     m = Map_Get();
     assert(m->kappa > 0.0f);
@@ -308,6 +309,7 @@ static void test_map_track(void)
     Map_SetPose(500, 0, -45.0f);
     Map_SetMode(MAP_OPEN);
     Map_RunStart();
+    Map_Step(&photo, &enc, 0.0f, 110U);
     Map_Step(&photo, &enc, 0.0f, 1010U);
     m = Map_Get();
     assert(m->kappa < 0.0f);
@@ -320,6 +322,7 @@ static void test_map_track(void)
     Map_SetPose(500, 0, 270.0f);
     Map_SetMode(MAP_OPEN);
     Map_RunStart();
+    Map_Step(&photo, &enc, 0.0f, 120U);
     Map_Step(&photo, &enc, 0.0f, 1020U);
     m = Map_Get();
     assert(m->blocked == 1U);
