@@ -35,6 +35,7 @@ typedef struct {
     uint8_t  mode;        /* MapMode */
     uint8_t  ready;       /* 1 = 有路径且已设起点 */
     uint8_t  finished;    /* 1 = 已走到路径末端 */
+    uint8_t  running;     /* 1 = 已发车（MODE 只是选中来源） */
     uint16_t wp;          /* 当前前视点索引（诊断） */
     uint16_t total;       /* 路径点总数 */
     float    x_mm;        /* 推算位置 */
@@ -52,6 +53,12 @@ void     Map_Init(void);
 /* ---- 模式与路径（由蓝牙命令调用）---- */
 void     Map_SetMode(MapMode m);
 MapMode  Map_GetMode(void);
+
+/* 发车闸门：MODE 只负责"选来源"，真正开始走要 START。
+ * 这样可以先把车放好、点好位姿、确认 MAP 数值都对了，再发车。 */
+void     Map_RunStart(void);
+void     Map_RunStop(void);
+uint8_t  Map_IsRunning(void);
 void     Map_ClearPath(void);
 uint8_t  Map_AddPoint(int16_t x_mm, int16_t y_mm);
 void     Map_SetPose(int16_t x_mm, int16_t y_mm, float hd_deg);

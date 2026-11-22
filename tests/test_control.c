@@ -294,6 +294,7 @@ static void test_map_track(void)
     Map_AddPoint(500, 300);
     Map_SetPose(500, 0, 0.0f);
     Map_SetMode(MAP_OPEN);
+    Map_RunStart();
     Map_Step(&photo, &enc, 0.0f, 1000U);
     m = Map_Get();
     assert(m->kappa > 0.0f);
@@ -305,6 +306,7 @@ static void test_map_track(void)
     Map_AddPoint(500, -300);
     Map_SetPose(500, 0, 0.0f);
     Map_SetMode(MAP_OPEN);
+    Map_RunStart();
     Map_Step(&photo, &enc, 0.0f, 1010U);
     m = Map_Get();
     assert(m->kappa < 0.0f);

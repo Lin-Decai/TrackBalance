@@ -73,6 +73,10 @@ export function controlView(document, id, spec, request) {
       if (toggle) {
         active = Boolean(value ?? spec.initial ?? false);
         node.setAttribute("aria-pressed", String(active));
+      } else if (typeof action.selectedWhen === "function") {
+        /* 单选组：同一个 bind 键的多个按钮，用各自的 selectedWhen 决定谁高亮。
+         * 样式复用已有的 [aria-pressed="true"] 规则，不需要新 CSS。 */
+        node.setAttribute("aria-pressed", String(Boolean(action.selectedWhen(value))));
       }
       if (hold) {
         node.dataset.held = String(Boolean(held));

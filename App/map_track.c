@@ -176,6 +176,7 @@ static uint16_t s_n;
 /* 当前实际使用的路径：指向手工缓冲或内置环线 */
 static const int16_t (*s_path)[2];
 static uint8_t  s_rev;                 /* 1 = 逆着点序走（上位机选了另一个环绕方向） */
+static uint8_t  s_run;                 /* 1 = 已发车（MODE 只选来源，START 才走） */
 static uint16_t s_path_n;
 static MapStatus s_st;
 static uint32_t s_last_ms;
@@ -303,10 +304,37 @@ void Map_Init(void)
     s_odo = 0.0f;
     s_cnt = 0.0f;
     s_st.mode = MAP_OFF;
+    s_st.running = 0U;
+    s_run = 0U;
+}
+
+void Map_RunStart(void)
+{
+    s_run = 1U;
+    s_st.running = 1U;
+    s_st.finished = 0U;
+    s_last_ms = 0U;
+}
+
+void Map_RunStop(void)
+{
+    s_run = 0U;
+    s_st.running = 0U;
+    s_st.steer = 0.0f;
+    s_st.speed = 0.0f;
+}
+
+uint8_t Map_IsRunning(void)
+{
+    return s_run;
 }
 
 void Map_SetMode(MapMode m)
 {
+    /* 切模式一律回到"已选来源但未发车"，必须再按 START 才会动。 */
+    s_run = 0U;
+    s_st.running = 0U;
+
     if (m == MAP_OFF) {
         s_st.mode = MAP_OFF;
         s_st.steer = 0.0f;
@@ -434,7 +462,8 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
     s_st.speed = 0.0f;
     s_st.kappa = 0.0f;
 
-    if ((s_st.mode == MAP_OFF) || (s_path == 0) || (s_path_n < 2U)) {
+    if ((s_st.mode == MAP_OFF) || (s_path == 0) || (s_path_n < 2U) ||
+        (s_run == 0U)) {
         return;
     }
     if (s_st.finished != 0U) {

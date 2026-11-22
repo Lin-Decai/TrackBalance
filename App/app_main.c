@@ -135,12 +135,12 @@ void App_Poll(void)
         /* 位姿推算永远在跑：里程标定（MILE 命令）和模式切换都需要连续的里程。 */
         Map_Step(ph, enc, yaw_dps, now);
 
-        if (Map_GetMode() != MAP_OFF) {
+        if ((Map_GetMode() != MAP_OFF) && (Map_IsRunning() != 0U)) {
             const MapStatus *ms = Map_Get();
             Balance_SetLineMode(1U);
             Balance_SetLineSteer(ms->steer);
             Balance_SetLineSpeed(ms->speed);
-        } else if (Line_IsEnabled() != 0U) {
+        } else if ((Map_GetMode() == MAP_OFF) && (Line_IsEnabled() != 0U)) {
             const LineStatus *line = Line_Get();
             Balance_SetLineMode(1U);
             Balance_SetLineSteer(line->steer);

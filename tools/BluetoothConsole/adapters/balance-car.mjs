@@ -258,9 +258,20 @@ export const balance = {
     },
     {
       label: "运行模式", position: "sidebar", columns: 3, modules: {
-        sensor: { label: "光电", run: (api) => setMode(api, 0) },
-        mapOpen: { label: "地图", run: (api) => setMode(api, 1) },
-        hybrid: { label: "混合", run: (api) => setMode(api, 2) },
+        /* 三个按钮是单选组：共用 mapMode 这个值，各自决定是否高亮。
+         * MODE 只切换"循迹来源"，不会让车动；发车仍然要点「发车」(START)。 */
+        sensor: {
+          label: "光电", bind: "mapMode", selectedWhen: (v) => (v ?? 0) === 0,
+          run: (api) => setMode(api, 0),
+        },
+        mapOpen: {
+          label: "地图", bind: "mapMode", selectedWhen: (v) => v === 1,
+          run: (api) => setMode(api, 1),
+        },
+        hybrid: {
+          label: "混合", bind: "mapMode", selectedWhen: (v) => v === 2,
+          run: (api) => setMode(api, 2),
+        },
       },
     },
     {

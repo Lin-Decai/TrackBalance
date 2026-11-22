@@ -517,9 +517,10 @@ static void comm_command(const char *text)
         const MapStatus *m = Map_Get();
         char msg[120];
         (void)snprintf(msg, sizeof(msg),
-                       "MAP MODE=%u RDY=%u N=%u WP=%u FIN=%u X=%.0f Y=%.0f "
+                       "MAP MODE=%u RUN=%u RDY=%u N=%u WP=%u FIN=%u X=%.0f Y=%.0f "
                        "HD=%.1f ODO=%.0f DS=%.0f K=%.5f ST=%.1f SP=%.1f YB=%.2f\r\n",
-                       (unsigned)m->mode, (unsigned)m->ready, (unsigned)m->total,
+                       (unsigned)m->mode, (unsigned)m->running,
+                       (unsigned)m->ready, (unsigned)m->total,
                        (unsigned)m->wp, (unsigned)m->finished,
                        (double)m->x_mm, (double)m->y_mm, (double)m->hd_deg,
                        (double)m->odo_mm, (double)m->tgt_d2, (double)m->kappa,
@@ -549,21 +550,29 @@ static void comm_command(const char *text)
         /* 一条命令完成“使能平衡 + 软起步循迹”，适合比赛发车。 */
         if (Imu_GetStatus()->init_code < 0 || Imu_Get()->ready == 0U) {
             Comm_SendText("ERR IMU no data, send RECOVER\r\n");
-        } else if (Line_IsRunning() != 0U) {
+        } else if (Map_IsRunning() != 0U || Line_IsRunning() != 0U) {
             Comm_SendText("ERR already running, STOP first\r\n");
         } else {
             if (Balance_IsEnabled() == 0U) {
                 Balance_Enable();
             }
             g_params.target_speed = 0.0f;
-            Line_Start(HAL_GetTick());
+            if (Map_GetMode() != MAP_OFF) {
+                Map_RunStart();          /* 地图模式：只开地图这一路 */
+            } else {
+                Line_Start(HAL_GetTick());
+            }
             Comm_SendText("OK START\r\n");
         }
     } else if (strcmp(text, "STOP") == 0 || strcmp(text, "HALT") == 0) {
         /* 软停车：速度斜坡到 0，然后退出循迹；平衡环保持运行，
          * 所以车会原地直立，而不是 Motor_Stop 后倒下。 */
         g_params.target_speed = 0.0f;
-        if (Line_IsRunning() != 0U) {
+        if (Map_IsRunning() != 0U) {
+            Map_RunStop();
+            Balance_SetLineMode(0U);
+            Comm_SendText("OK STOP map, balance keeps running\r\n");
+        } else if (Line_IsRunning() != 0U) {
             Line_Stop(HAL_GetTick());
             Comm_SendText("OK STOP ramping, balance keeps running\r\n");
         } else {
