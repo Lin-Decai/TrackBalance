@@ -59,7 +59,8 @@ typedef struct {
     float    ring_side_cnt;       /* 每段里程（编码器计数，320mm≈1100） */
     float    ring_pos_trig;       /* |pos| 超过它也算到角了 */
     float    ring_speed_k;        /* 进场速度系数 */
-    float    ring_turn_out;       /* 进场强转的差速量（接近满舵） */
+    float    ring_turn_out;       /* 进场强转的差速量（当前未使用，保留键位） */
+    float    ring_radius_mm;      /* 环内纯陀螺跑圆的半径 mm（六边形内切圆约 280） */
     uint32_t ring_hold;           /* 进场强制转向的里程（计数） */
     uint32_t ring_cool;           /* 退出后冷却里程（计数） */
     uint32_t ring_timeout_ms;     /* 环内超时 */

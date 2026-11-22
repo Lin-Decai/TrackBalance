@@ -635,84 +635,50 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
             side = 0;
         }
 
-        if (s_ring_dist == 0U && s_ring_cool == 0U &&
+        if (s_ring_mode == 0U && s_ring_cool == 0U &&
             s_st.state == TRACK_ST_NORMAL && two_group != 0U && side != 0) {
             s_ring_side = side;
-            s_ring_dist = 1U;
-            s_ring_hd = 0.0f;   /* 进场强转的陀螺累计，从 0 开始 */
+            s_ring_mode = 1U;   /* 直接进入"纯陀螺跑圆"，不再单独做进场强转 */
+            s_ring_hd = 0.0f;   /* 环内航向累计从 0 开始 */
+            s_ring_ms = now_ms;
             s_head = 0.0f;      /* 进场后重新计朝向，避免旧积分干扰 */
         }
     }
 
-    if (s_ring_dist != 0U) {
-        /* 环岛进场：强制转向，不走 PD。 */
-        uint16_t step;
-        float turned;
-
-        /* 检测到 Y 口后【完全忽略光电】，满舵往环岛一侧转，
-         * 转够 ring_turn_deg（60°）立刻收手交给环内模式。
+    if (s_ring_mode != 0U) {
+        /* ---------- 环岛内：完全忽略光电，纯陀螺跑一个圆 ----------
+         * 检测到 Y 口后不再找线，按给定半径跑满 360°，然后退出重新找线。
          *
-         * 原来按"指令里程"计时（ring_hold=400 计数≈117mm），
-         * 在半径约 65mm 的满舵下相当于转 103°，而环岛第一条边只需要 60°
-         * —— 转过头了，车拐出去又拐回来。
-         * 改成按【陀螺累计角度】判断，不受摩擦/打滑影响。 */
-        speed = s_p.speed_base * g_params.ring_speed_k;
-        steer = (float)s_ring_side * g_params.ring_turn_out;   /* 接近满舵 */
-        turned = s_yaw_dps * ((float)dt * 0.001f);
-        if ((s_ring_side < 0) ? (turned < 0.0f) : (turned > 0.0f)) {
-            s_ring_hd += (turned < 0.0f) ? -turned : turned;   /* 只累计朝环岛方向的转动 */
-        }
+         * 半径换算：圆周运动要求 v_r - v_l = ω·W，ω = v/R
+         *   -> 速差 = v · W / R     （只需轮距/半径之比，不需要 cpm）
+         * 方向：side<0 表示线在左边 -> 向左转（速差为正）。
+         *
+         * 早先的实现有两个问题：
+         *   ① 进场强转 steer = side * …,side=-1 时 steer<0 = 右转，
+         *      与环内模式对 side<0 的"左转"预期相反 —— 进环方向就是反的；
+         *   ② 进场按里程计时，满舵下转过头约 40°。 */
+        float dif;
+        float turned = s_yaw_dps * ((float)dt * 0.001f);
 
-        step = (uint16_t)(speed * ((float)dt / 10.0f));
-        if (step == 0U) {
-            step = 1U;
-        }
-        s_ring_dist = (uint16_t)(s_ring_dist + step);
-        if ((s_ring_hd >= g_params.ring_turn_deg) ||
-            (s_ring_dist >= (uint16_t)g_params.ring_hold)) {
-            /* 转够角度（或里程保险）→ 进入环岛内模式，交棒给陀螺 */
-            s_ring_dist = 0U;
-            s_ring_mode = 1U;
-            s_ring_hd = g_params.ring_turn_deg;   /* 环内从"已转 60°"继续 */
-            s_ring_k = 1U;
-            s_ring_ms = now_ms;
-            s_ring_turn_ms = now_ms;
-        }
-    } else if (s_ring_mode != 0U) {
-        /* ---------- 环岛内：陀螺主导 + 光电微调，不跑任何普通循迹逻辑 ---------- */
-        float hd_err;
-        float mag_pos;
+        s_ring_hd += turned;
 
-        s_ring_hd += s_yaw_dps * ((float)dt * 0.001f);
-        /* 绕环方向：左分支(side=-1)时车头朝左转，航向积分增大。 */
-        hd_err = ((s_ring_side < 0) ? 1.0f : -1.0f)
-               * g_params.ring_turn_deg * (float)s_ring_k - s_ring_hd;
-        mag_pos = (s_pos_f < 0.0f) ? -s_pos_f : s_pos_f;
-
-        /* 换段：上一段已转完（航向误差小）且横向偏差变大（到角了）。
-         * 2026-11-22 20:26 曾改成"纯里程驱动"，实车反而跑不出环；
-         * 现恢复为 bb44976（11-22 11:15，昨天确认能进环）的原始判据。 */
-        if (s_ring_k < RING_SEGS &&
-            ((hd_err < 0.0f) ? -hd_err : hd_err) < RING_TURN_DONE &&
-            mag_pos > g_params.ring_pos_trig &&
-            (uint32_t)(now_ms - s_ring_turn_ms) > 1000U) {
-            ++s_ring_k;
-            s_ring_turn_ms = now_ms;
-            hd_err = ((s_ring_side < 0) ? 1.0f : -1.0f)
-                   * g_params.ring_turn_deg * (float)s_ring_k - s_ring_hd;
-        }
-
-        steer = g_params.ring_hd_k * hd_err + g_params.ring_pos_k * s_pos_f;
+        dif = g_params.ring_speed *
+              (g_params.map_track_mm / ((g_params.ring_radius_mm > 50.0f)
+                                         ? g_params.ring_radius_mm : 50.0f));
+        steer = (s_ring_side < 0) ? dif : -dif;   /* 线在左就左转 */
         speed = g_params.ring_speed;
 
-        /* 走完六边形或超时 → 退出环岛模式 */
-        if (s_ring_k >= RING_SEGS ||
-            (uint32_t)(now_ms - s_ring_ms) >= g_params.ring_timeout_ms) {
-            s_ring_mode = 0U;
-            s_ring_cool = (uint16_t)g_params.ring_cool;
-            s_head = 0.0f;
-            s_lost_ms = 0U;
-            set_state(TRACK_ST_NORMAL, now_ms);
+        /* 跑满 360°（或超时）就退出，交回普通循迹重新找线 */
+        {
+            float mag = (s_ring_hd < 0.0f) ? -s_ring_hd : s_ring_hd;
+            if ((mag >= 360.0f) ||
+                ((uint32_t)(now_ms - s_ring_ms) >= g_params.ring_timeout_ms)) {
+                s_ring_mode = 0U;
+                s_ring_cool = (uint16_t)g_params.ring_cool;
+                s_head = 0.0f;
+                s_lost_ms = 0U;
+                set_state(TRACK_ST_NORMAL, now_ms);
+            }
         }
     } else if (s_st.state == TRACK_ST_NORMAL) {
         float mag = (err < 0.0f) ? -err : err;
@@ -877,7 +843,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
                          ((photo->mask & 0x1FU) == 0x03U) ||
                          ((photo->mask & 0x1FU) == 0x18U)) ? 1U : 0U;
         float ratio = ((s_off_ms > 400U) || (s_st.state == TRACK_ST_LOST) ||
-                       (sharp != 0U) || (s_ring_dist != 0U) || (s_ring_cool > 0U))
+                       (sharp != 0U) || (s_ring_mode != 0U) || (s_ring_cool > 0U))
                     ? LINE_CURVE_DIFF_RATIO : 1.9f;
         float lim = speed * ratio;
         steer = clampf(steer, -lim, lim);
@@ -903,8 +869,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     s_st.head_deg = s_head;
     s_st.recover_ms = s_recover_ms;
     s_st.off_ms = s_off_ms;
-    s_st.ring = (s_ring_dist != 0U) ? 1U
-              : ((s_ring_mode != 0U) ? 3U : ((s_ring_cool > 0U) ? 2U : 0U));
+    s_st.ring = (s_ring_mode != 0U) ? 3U : ((s_ring_cool > 0U) ? 2U : 0U);
     s_st.ring_k = s_ring_k;
 }
 
