@@ -96,6 +96,13 @@ async function readStatus(api) {
         : "无路径"],
       ["推算位姿", "(" + map.X + ", " + map.Y + ") mm · " + map.HD + "°"],
       ["里程", map.ODO + " mm"],
+      /* 地图控制器真正在用的量：转向、目标速度、曲率、前视距离。
+       * 车"该拐不拐"时看这一行就知道是没算出来，还是算出来了没执行。 */
+      ["地图输出", "转向 " + map.ST + " · 速度 " + map.SP +
+        " · 曲率 " + map.K],
+      ["前视点", "第 " + map.WP + " 段 · " +
+        (Number.isFinite(Math.sqrt(Number(map.DS))) ? Math.round(Math.sqrt(Number(map.DS))) : "—") +
+        " mm · " + (map.SRV === "1" ? "反向" : "正向") + " · " + (map.RUN === "1" ? "已发车" : "未发车")],
       ["电机", line.PL + " / " + line.PR + " %"],
       ["停机原因", WHY_LABEL[line.WHY] ?? line.WHY],
     ],
