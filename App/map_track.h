@@ -1,0 +1,69 @@
+#ifndef MAP_TRACK_H
+#define MAP_TRACK_H
+
+#include <stdint.h>
+#include "encoder.h"
+#include "photoelectric.h"
+
+/* ============================================================================
+ * 预建图循迹（航位推算 + Pure Pursuit），可与五路光电闭环叠加。
+ *
+ * 与 line_track 是并列的两种循迹来源，输出同样的两种量：
+ *   目标速差 steer（counts/10ms）+ 目标速度 speed（counts/10ms）
+ * 由 app_main 按 MapMode 选择，balance.c 完全不参与选择。
+ *
+ * 三种模式：
+ *   MAP_OFF     不使用（走 line_track 的纯感知循迹）
+ *   MAP_OPEN    纯开环：只用里程+陀螺推算位姿，按路径走，不看线
+ *   MAP_HYBRID  开环 + 光电闭环：地图给前馈，光电把横向偏差拉回 0
+ *
+ * ⚠ 符号约定（与 line_track 一致，必须实车验证）：
+ *   steer > 0  → 左轮更快 → 车头右转（CW）
+ *   pos   > 0  → 黑线在车右侧
+ *   hd_deg     → 航向，逆时针为正（与陀螺 GZ>0 同向）
+ * ==========================================================================*/
+
+typedef enum {
+    MAP_OFF = 0,
+    MAP_OPEN,
+    MAP_HYBRID
+} MapMode;
+
+#define MAP_MAX_PTS 96U   /* 路径点上限（RAM，每点 4 字节） */
+
+typedef struct {
+    uint8_t  mode;        /* MapMode */
+    uint8_t  ready;       /* 1 = 有路径且已设起点 */
+    uint8_t  finished;    /* 1 = 已走到路径末端 */
+    uint16_t wp;          /* 当前前视点索引（诊断） */
+    uint16_t total;       /* 路径点总数 */
+    float    x_mm;        /* 推算位置 */
+    float    y_mm;
+    float    hd_deg;      /* 推算航向 */
+    float    odo_mm;      /* 累计里程 */
+    float    kappa;       /* 当前期望曲率 1/mm（诊断） */
+    float    steer;       /* 输出：目标速差 */
+    float    speed;       /* 输出：目标速度 */
+} MapStatus;
+
+void     Map_Init(void);
+
+/* ---- 模式与路径（由蓝牙命令调用）---- */
+void     Map_SetMode(MapMode m);
+MapMode  Map_GetMode(void);
+void     Map_ClearPath(void);
+uint8_t  Map_AddPoint(int16_t x_mm, int16_t y_mm);
+void     Map_SetPose(int16_t x_mm, int16_t y_mm, float hd_deg);
+
+/* ---- 每 10ms 控制拍调用 ---- */
+/* yaw_dps：偏航角速度（°/s，逆时针为正），调用方传 Imu_GyrToDps(gz) */
+void     Map_Step(const PhotoState *photo, const EncoderState *enc,
+                  float yaw_dps, uint32_t now_ms);
+
+const MapStatus *Map_Get(void);
+
+/* 里程标定：清空累计计数，用于"推车 1 米、读计数" */
+void     Map_ResetOdometer(void);
+float    Map_GetOdoMm(void);
+
+#endif /* MAP_TRACK_H */

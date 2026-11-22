@@ -8,6 +8,7 @@
 #include "balance.h"
 #include "photoelectric.h"
 #include "line_track.h"
+#include "map_track.h"
 
 HostGpio g_host_gpio_b;
 static uint32_t now_ms;
@@ -250,6 +251,69 @@ static void test_pid_feedback(void)
     puts("PASS: PID feedback pairs, angle target timing and re-enable");
 }
 
+/* 预建图循迹：里程积分 + Pure Pursuit 的符号 */
+static void test_map_track(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+
+    Param_Init();
+    g_params.map_cpm = 10.0f;        /* 10 counts/mm */
+    g_params.map_track_mm = 100.0f;
+    g_params.map_ld_mm = 100.0f;
+    g_params.map_kff = 1.0f;
+    g_params.map_kpos = 0.0f;
+    g_params.map_speed = 8.0f;
+
+    Map_Init();
+    Map_ClearPath();
+
+    /* 路径沿 +X 直行 2 米，车放在原点朝 0 度 */
+    Map_AddPoint(0, 0);
+    Map_AddPoint(1000, 0);
+    Map_AddPoint(2000, 0);
+    Map_SetPose(0, 0, 0.0f);
+
+    /* 每拍左右各 100 计数 = 10mm；跑 50 拍 = 500mm */
+    enc.speed_l = 100;
+    enc.speed_r = 100;
+    for (uint32_t i = 1U; i <= 50U; ++i) {
+        Map_Step(&photo, &enc, 0.0f, i * 10U);
+    }
+    m = Map_Get();
+    nearf(m->odo_mm, 500.0f);
+    nearf(m->x_mm, 500.0f);
+    nearf(m->y_mm, 0.0f);
+    /* 沿直线走：期望曲率应接近 0，转向量很小 */
+    nearf(m->kappa, 0.0f);
+
+    /* 前视点朝左（+Y）→ 应当左转 → steer < 0（steer>0 是右转） */
+    Map_ClearPath();
+    Map_AddPoint(500, 0);
+    Map_AddPoint(500, 300);
+    Map_SetPose(500, 0, 0.0f);
+    Map_SetMode(MAP_OPEN);
+    Map_Step(&photo, &enc, 0.0f, 1000U);
+    m = Map_Get();
+    assert(m->kappa > 0.0f);
+    assert(m->steer < 0.0f);
+
+    /* 前视点朝右（−Y）→ 应当右转 → steer > 0 */
+    Map_ClearPath();
+    Map_AddPoint(500, 0);
+    Map_AddPoint(500, -300);
+    Map_SetPose(500, 0, 0.0f);
+    Map_SetMode(MAP_OPEN);
+    Map_Step(&photo, &enc, 0.0f, 1010U);
+    m = Map_Get();
+    assert(m->kappa < 0.0f);
+    assert(m->steer > 0.0f);
+
+    Map_SetMode(MAP_OFF);
+    puts("PASS: map odometry integration and pure-pursuit steer sign");
+}
+
 int main(void)
 {
     test_compensation();
@@ -257,6 +321,7 @@ int main(void)
     test_photo_and_route();
     test_line_derivative();
     test_pid_feedback();
+    test_map_track();
     puts("All host checks passed; physical vehicle behavior remains unverified.");
     return 0;
 }

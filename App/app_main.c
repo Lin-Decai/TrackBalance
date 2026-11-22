@@ -8,6 +8,7 @@
 #include "imu_bmi320.h"
 #include "led.h"
 #include "line_track.h"
+#include "map_track.h"
 #include "motor.h"
 #include "param.h"
 #include "photoelectric.h"
@@ -37,6 +38,7 @@ void App_Init(void)
     Encoder_Init();
     Photo_Init();
     Line_Init();
+    Map_Init();
 
     /* IMU 未焊/损坏时不让整机卡死：失败后由 Imu_Task 每秒重试。 */
     (void)Imu_Init();
@@ -116,14 +118,25 @@ void App_Poll(void)
         }
 #endif
 
-        /* 陀螺 Z 轴角速度（°/s）送给循迹层做阻尼。IMU 失效时送 0，避免继续积分旧角速度。 */
-        Line_SetYawRate(att->valid != 0U ? Imu_GyrToDps(Imu_Get()->gz) : 0.0f);
+        /* 陀螺 Z 轴角速度（°/s）。IMU 失效时送 0，避免继续积分旧角速度。 */
+        float yaw_dps = (att->valid != 0U) ? Imu_GyrToDps(Imu_Get()->gz) : 0.0f;
+        Line_SetYawRate(yaw_dps);
 
-        /* 五路光电 -> 循迹状态机 -> 差速/速度目标。 */
+        /* 纯感知循迹：五路光电 -> 状态机 -> 差速/速度目标。
+         * 即使不在使用，也要跑一拍，保证 LINE ON 后切回来时状态是新的。 */
         Line_Step(ph, now);
 
-        const LineStatus *line = Line_Get();
-        if (Line_IsEnabled() != 0U) {
+        /* 模式仲裁：谁在开车只有这一处决定。
+         *   地图模式（OPEN/HYBRID）优先，输出同样单位的目标速差/速度；
+         *   否则走纯感知；两者都不用时退出循迹模式。 */
+        if (Map_GetMode() != MAP_OFF) {
+            Map_Step(ph, enc, yaw_dps, now);
+            const MapStatus *ms = Map_Get();
+            Balance_SetLineMode(1U);
+            Balance_SetLineSteer(ms->steer);
+            Balance_SetLineSpeed(ms->speed);
+        } else if (Line_IsEnabled() != 0U) {
+            const LineStatus *line = Line_Get();
             Balance_SetLineMode(1U);
             Balance_SetLineSteer(line->steer);
             Balance_SetLineSpeed(line->speed);

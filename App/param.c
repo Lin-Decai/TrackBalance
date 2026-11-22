@@ -48,4 +48,14 @@ void Param_Init(void)
 
     g_params.target_speed = 0.0f;
     g_params.test_speed = 10.0f;
+
+    /* ---- 预建图循迹 ----
+     * map_cpm 必须实测：手推车走 1000mm，读编码器累计计数，
+     * cpm = 计数 / 1000。它同时出现在位姿积分和转向换算两处。 */
+    g_params.map_cpm = 10.0f;        /* 占位值，标定后改 */
+    g_params.map_track_mm = 110.0f;  /* 轮距，待实测 */
+    g_params.map_ld_mm = 80.0f;
+    g_params.map_kff = 0.7f;
+    g_params.map_kpos = 0.15f;
+    g_params.map_speed = 8.0f;
 }

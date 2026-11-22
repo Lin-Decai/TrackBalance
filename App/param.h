@@ -47,7 +47,15 @@ typedef struct {
     float target_speed;
 
     /* 测试触发 */
-    float test_speed;            /* GO 命令使用的速度 */
+    float test_speed;            /* 测试速度（counts/10ms） */
+
+    /* ---- 预建图循迹（map_track）---- */
+    float map_cpm;               /* counts/mm：里程当量，必须先标定 */
+    float map_track_mm;          /* 轮距 mm，用于把角速度换成左右轮速差 */
+    float map_ld_mm;             /* Pure Pursuit 前视距离 mm */
+    float map_kff;               /* 地图前馈权重 0~1 */
+    float map_kpos;              /* 光电横向修正增益 */
+    float map_speed;             /* 地图模式基础速度 counts/10ms */
 } AppParams;
 
 extern AppParams g_params;

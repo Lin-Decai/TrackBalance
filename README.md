@@ -94,6 +94,11 @@ USART1，115200 8N1，命令以 `\r\n` 结尾，ASCII。上电先 `GET` 看 IMU 
 | `SET KEY VALUE` | 改参数 |
 | `ZERO` | 把当前俯仰角设为零点 |
 | `SAVE` | 把当前参数写入 Flash；平衡中 / 循迹中会拒绝 |
+| `MODE 0` / `MODE 1` / `MODE 2` | 切换循迹方式：0 纯感知 / 1 地图开环 / 2 地图+光电闭环 |
+| `MAPC` | 清空地图路径缓冲 |
+| `MAPP x y` | 追加一个路径点（**mm**，int16，坐标系与 `tools/track/track.json` 一致） |
+| `MPOS x y h` | 设置起跑位姿：位置(mm) 与朝向(**0.1°**，逆时针为正) |
+| `MAP` | 打印地图循迹状态：`MODE RDY N WP FIN X Y HD ODO K ST SP` |
 | `CALGYRO` | 标定陀螺零偏，静止、未使能，约 1s |
 | `RECOVER` | 重新初始化 IMU 和 I2C |
 | `ESTOP` | 立即断输出，车会倒 |
@@ -127,6 +132,43 @@ USART1，115200 8N1，命令以 `\r\n` 结尾，ASCII。上电先 `GET` 看 IMU 
 `tools/BalanceCarControl.exe` 是旧的 C# 上位机，保留作备用；它的参数表里没有 `L_KDYAW`，用旧版时这一项要单独发 `SET`。
 
 `GET`、`STATUS` 和 `PID` 的回执字段见 `comm.c`。未使能平衡时 `PID` 的 `V=0`。
+
+## 预建图循迹（map_track）
+
+除了纯感知循迹，还有一条基于**赛道地图 + 里程/陀螺推算**的循迹路径，两者输出同样的
+「目标速差 + 目标速度」，由 `app_main.c` 里唯一的一处仲裁选择，`balance.c` 不参与。
+
+| 模式 | 用了什么 | 特点 |
+|---|---|---|
+| `MODE 0` | 五路光电 | 现有方案，绝对参考但**没有预瞄** |
+| `MODE 1` | 里程 + 陀螺 + 地图 | 纯开环，**会因航向漂移越走越偏**，用于验证推算精度 |
+| `MODE 2` | 上面两者 | 地图给**前馈**（提前知道要转弯），光电给**横向闭环** |
+
+### 算法
+
+```
+位姿：Δs = (SL+SR)/2 / CPM ；θ += GZ·dt ；x,y 按 θ 投影
+前视：沿路径找第一个与车距离 ≥ Ld 的点
+曲率：把「车→前视点」转到车体系取左向分量 left
+      κ = 2·left / Ld²            （小角近似，不需要 atan2）
+差速：ω = v·κ ；目标速差 = −ω·轮距·CPM/100   （负号：ω>0 是左转，steer>0 是右转）
+闭环：MODE 2 时 目标速差 += Kpos · pos
+```
+
+**为了不引入 libm（`sinf/cosf/atan2f` 会多占约 9KB Flash），三角函数用 64 段查表，
+曲率用向量法。** 所以本工程烧的是 **Release(-Os)** 构建：
+Debug 下 73628 B 装不下，Release 只有 51668 B（80%）。
+
+### 新增参数（`SET` 可调、`SAVE` 可存）
+
+| KEY | 含义 | 备注 |
+|---|---|---|
+| `M_CPM` | counts/mm，里程当量 | **必须实测**：推车走 1000mm 读编码器计数 |
+| `M_TRACK` | 轮距 mm | 角速度换左右轮速差用 |
+| `M_LD` | 前视距离 mm | 太小画龙、太大抄近道 |
+| `M_KFF` | 地图前馈权重 0~1 | 小一点让光电多纠正 |
+| `M_KPOS` | 光电横向增益 | 只在 `MODE 2` 生效 |
+| `M_SPEED` | 地图模式基础速度 | 曲率大时自动降速 |
 
 ## 构建与烧录
 
@@ -167,7 +209,7 @@ USART1，115200 8N1，命令以 `\r\n` 结尾，ASCII。上电先 `GET` 看 IMU 
 
 ## 目录
 
-    App/             手写代码（13 个模块，含 settings 参数掉电保存）
+    App/             手写代码（14 个模块，含 settings 参数掉电保存、map_track 地图循迹）
     Core/            CubeMX 生成的 main / gpio / i2c / tim / usart / it
     Drivers/         STM32F1 HAL 和 CMSIS
     cmake/           工具链文件和 CubeMX 源文件清单

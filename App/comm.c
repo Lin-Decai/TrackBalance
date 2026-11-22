@@ -5,6 +5,7 @@
 #include "encoder.h"
 #include "imu_bmi320.h"
 #include "line_track.h"
+#include "map_track.h"
 #include "motor.h"
 #include "param.h"
 #include "photoelectric.h"
@@ -163,6 +164,50 @@ static const LpDef kLpDefs[] = {
 
 #define LP_COUNT (sizeof(kLpDefs) / sizeof(kLpDefs[0]))
 
+static float lp_get(const LpDef *d)
+{
+    const uint8_t *base = (const uint8_t *)Line_GetParams();
+    switch (d->type) {
+    /* 用 memcpy 而不是指针强转：避免严格别名规则下的未定义行为。 */
+    case LP_F32: {
+        float value;
+        memcpy(&value, base + d->off, sizeof(value));
+        return value;
+    }
+    case LP_U16: return (float)*(const uint16_t *)(base + d->off);
+    case LP_I16: return (float)*(const int16_t *)(base + d->off);
+    default:     return 0.0f;
+    }
+}
+
+/* LINE P：把所有循迹参数按行打印，便于记录旧值/新值。
+ * 上位机 tools/BluetoothConsole 读取当前参数用的就是这条。 */
+static void comm_line_params(void)
+{
+    char buf[150];
+    uint32_t len = (uint32_t)snprintf(buf, sizeof(buf), "LP ");
+    char item[40];
+
+    for (uint32_t i = 0U; i < LP_COUNT; ++i) {
+        (void)snprintf(item, sizeof(item), "%s=%.4g ",
+                       kLpDefs[i].name, (double)lp_get(&kLpDefs[i]));
+        uint32_t item_len = (uint32_t)strlen(item);
+        if (len + item_len >= (sizeof(buf) - 1U)) {
+            buf[len] = '\0';
+            Comm_SendText(buf);
+            Comm_SendText("\r\n");
+            len = (uint32_t)snprintf(buf, sizeof(buf), "LP ");
+        }
+        (void)snprintf(buf + len, sizeof(buf) - len, "%s", item);
+        len += item_len;
+    }
+    if (len > 3U) {
+        buf[len] = '\0';
+        Comm_SendText(buf);
+        Comm_SendText("\r\n");
+    }
+}
+
 
 static uint8_t lp_set(const LpDef *d, float v)
 {
@@ -274,6 +319,42 @@ static void comm_set(const char *arg)
         g_params.turn_ki = v;
     } else if (strcmp(key, "T_KD") == 0) {
         g_params.turn_kd = v;
+    } else if (strcmp(key, "M_CPM") == 0) {
+        if (v < 0.5f || v > 200.0f) {
+            Comm_SendText("ERR M_CPM 0.5..200\r\n");
+            return;
+        }
+        g_params.map_cpm = v;
+    } else if (strcmp(key, "M_TRACK") == 0) {
+        if (v < 30.0f || v > 400.0f) {
+            Comm_SendText("ERR M_TRACK 30..400\r\n");
+            return;
+        }
+        g_params.map_track_mm = v;
+    } else if (strcmp(key, "M_LD") == 0) {
+        if (v < 20.0f || v > 600.0f) {
+            Comm_SendText("ERR M_LD 20..600\r\n");
+            return;
+        }
+        g_params.map_ld_mm = v;
+    } else if (strcmp(key, "M_KFF") == 0) {
+        if (v < 0.0f || v > 2.0f) {
+            Comm_SendText("ERR M_KFF 0..2\r\n");
+            return;
+        }
+        g_params.map_kff = v;
+    } else if (strcmp(key, "M_KPOS") == 0) {
+        if (v < 0.0f || v > 1.0f) {
+            Comm_SendText("ERR M_KPOS 0..1\r\n");
+            return;
+        }
+        g_params.map_kpos = v;
+    } else if (strcmp(key, "M_SPEED") == 0) {
+        if (v < 0.0f || v > 40.0f) {
+            Comm_SendText("ERR M_SPEED 0..40\r\n");
+            return;
+        }
+        g_params.map_speed = v;
     } else if (strcmp(key, "TSPEED") == 0) {
         g_params.target_speed = v;
     } else if (strcmp(key, "FALL") == 0) {
@@ -383,6 +464,59 @@ static void comm_command(const char *text)
         } else {
             Comm_SendText("ERR SAVE flash\r\n");
         }
+    } else if (strcmp(text, "LINE P") == 0) {
+        comm_line_params();
+    } else if (strcmp(text, "MODE 0") == 0) {
+        Map_SetMode(MAP_OFF);
+        Line_Disable();
+        Comm_SendText("OK MODE 0 sensor\r\n");
+    } else if (strcmp(text, "MODE 1") == 0) {
+        Line_Disable();
+        Map_SetMode(MAP_OPEN);
+        Comm_SendText("OK MODE 1 map open\r\n");
+    } else if (strcmp(text, "MODE 2") == 0) {
+        Line_Disable();
+        Map_SetMode(MAP_HYBRID);
+        Comm_SendText("OK MODE 2 map+photo\r\n");
+    } else if (strcmp(text, "MAPC") == 0) {
+        Map_ClearPath();
+        Comm_SendText("OK MAPC\r\n");
+    } else if (strncmp(text, "MAPP ", 5U) == 0) {
+        char *end = 0;
+        long x = strtol(text + 5, &end, 10);
+        long y = (end != 0) ? strtol(end, &end, 10) : 0;
+        if (end == 0 || *end != '\0' || x < -30000 || x > 30000 ||
+            y < -30000 || y > 30000) {
+            Comm_SendText("ERR MAPP x y (mm)\r\n");
+        } else if (Map_AddPoint((int16_t)x, (int16_t)y) == 0U) {
+            Comm_SendText("ERR path full\r\n");
+        } else {
+            Comm_SendText("OK MAPP\r\n");
+        }
+    } else if (strncmp(text, "MPOS ", 5U) == 0) {
+        char *end = 0;
+        long x = strtol(text + 5, &end, 10);
+        long y = (end != 0) ? strtol(end, &end, 10) : 0;
+        float h = (end != 0) ? (float)strtod(end, &end) : 0.0f;
+        if (end == 0 || *end != '\0' || x < -30000 || x > 30000 ||
+            y < -30000 || y > 30000 || !isfinite(h)) {
+            Comm_SendText("ERR MPOS x y h(0.1deg)\r\n");
+        } else {
+            Map_SetPose((int16_t)x, (int16_t)y, h * 0.1f);
+            Comm_SendText("OK MPOS\r\n");
+        }
+    } else if (strcmp(text, "MAP") == 0) {
+        const MapStatus *m = Map_Get();
+        char msg[120];
+        (void)snprintf(msg, sizeof(msg),
+                       "MAP MODE=%u RDY=%u N=%u WP=%u FIN=%u X=%.0f Y=%.0f "
+                       "HD=%.1f ODO=%.0f K=%.5f ST=%.1f SP=%.1f\r\n",
+                       (unsigned)m->mode, (unsigned)m->ready, (unsigned)m->total,
+                       (unsigned)m->wp, (unsigned)m->finished,
+                       (double)m->x_mm, (double)m->y_mm, (double)m->hd_deg,
+                       (double)m->odo_mm, (double)m->kappa,
+                       (double)m->steer, (double)m->speed);
+        Comm_SendText(msg);
     } else if (strncmp(text, "MOTOR=", 6U) == 0) {
         const char *p = text + 6;
         int which = (*p == 'L') ? 0 : (*p == 'R') ? 1 : (*p == 'B') ? 2 : -1;
@@ -472,7 +606,8 @@ static void comm_command(const char *text)
     } else {
         Comm_SendText("HELP: GET|STATUS|PID|SAVE|MOTOR=|E(nable)|D(isable)|START|STOP|ESTOP|ZERO|CALGYRO|"
                       "RECOVER|SET KEY VAL|LINE ON|OFF|RESET|P|"
-                      "GO ms|TURN bias ms|MOTOR=L|R|B:duty[:ms]\r\n");
+                      "MODE 0|1|2|MAPC|MAPP x y|MPOS x y h|MAP|"
+                      "MOTOR=L|R|B:duty[-100..100]\r\n");
     }
 }
 
