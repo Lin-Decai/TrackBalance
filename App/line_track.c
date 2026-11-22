@@ -51,6 +51,7 @@ static float    s_flip_head;
 
 /* 最近一次出现直角弯形状（0x07/0x1C）的时刻，用于时序防误触发。 */
 static uint32_t s_sharp_ms;
+static float    s_sharp_head;   /* 急弯判据触发瞬间的朝向，误触发时用来把角度还回去 */
 
 /* 环岛：进场已走的里程 / 冷却里程 / 分支方向（-1 左，+1 右）。 */
 static uint16_t s_ring_dist;
@@ -303,6 +304,7 @@ static void Line_Reset(void)
     s_corner_sharp = 0U;
     s_flip_head = 0.0f;
     s_sharp_ms = 0U;
+    s_sharp_head = 0.0f;
     s_ring_dist = 0U;
     s_ring_cool = 0U;
     s_ring_side = 0;
@@ -741,12 +743,22 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
                 if (LINE_SHARP_GAIN > kp_gain) {
                     kp_eff = s_p.kp * LINE_SHARP_GAIN;   /* 三路连压同侧 = 90° 直角弯 */
                 }
+                /* 新一次急弯判据：记录触发瞬间的朝向。
+                 * 上一次判据已经超时（不是连续同一个弯）才重新记录。 */
+                if ((uint32_t)(now_ms - s_sharp_ms) > LINE_SHARP_CANCEL_MS) {
+                    s_sharp_head = s_head;
+                }
                 s_corner_sharp = 1U;            /* 掉头阈值用 135° */
                 s_sharp_ms = now_ms;
             } else if (photo->active >= 4U) {
-                /* 时序防误触发：刚出现过 0x07/0x1C，紧接着变成宽掩码 = 十字斜穿。 */
+                /* 时序防误触发：刚出现过 0x07/0x1C，紧接着变成宽掩码 = 十字斜穿。
+                 * 取消判定之外，还要把"误触发这段时间里转过去的角度"还回去 ——
+                 * 否则车已经按 90° 弯转弯了，只把标志清掉，多转的角度还在，
+                 * 车头就歪了，接着按宽掩码的质心去修正也纠不回来。
+                 * 做法：把朝向积分退回触发瞬间的值，PH 项自然会反打回来。 */
                 if ((uint32_t)(now_ms - s_sharp_ms) <= LINE_SHARP_CANCEL_MS) {
                     s_corner_sharp = 0U;
+                    s_head = s_sharp_head;
                 }
             } else if (((photo->mask & 0x1FU) == 0x03U) ||
                        ((photo->mask & 0x1FU) == 0x18U)) {
