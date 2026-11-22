@@ -3,15 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>BalanceCar 控制台</title>
+  <meta name="author" content="kimy">
+  <title>kimy Device Console</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="./lib/style.css">
 </head>
 <body style="margin: 0">
   <main id="pid-visualizer" class="pid-page"></main>
   <script type="module">
-    import { mountPidVisualizer } from "./lib/visualizer.mjs";
-    import { mountTerminal } from "./lib/terminal.mjs";
+    import { mountDeviceConsole } from "./lib/visualizer.mjs";
+    import { openNetworkTransport } from "./lib/transport.mjs";
     import { adapters } from "./adapters/index.mjs";
 
     async function request(path, options) {
@@ -21,11 +22,8 @@
       return body;
     }
 
-    const root = document.getElementById("pid-visualizer");
-    let view = "tune";
-    let terminal;
-
-    mountPidVisualizer(root, adapters, {
+    mountDeviceConsole(document.getElementById("pid-visualizer"), adapters, {
+      openNetwork: openNetworkTransport,
       readSources: (id, signal) => request("/api/sources/" + encodeURIComponent(id), { signal }),
       saveLogs: (data, signal) => request("/api/logs", {
         signal,
@@ -33,35 +31,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       }),
-      /* 两个视图共用一条链路：串口视图里停掉轮询，日志才不会被 STATUS / PID 刷屏。 */
-      paused: () => view === "serial",
-      onFrame: (text) => {
-        if (view === "serial") terminal?.write(text);
-      },
-      onLink: (link) => terminal?.setLink(link),
     });
-
-    terminal = mountTerminal(root.querySelector('[data-ui="terminal"]'), () => {
-      showView("tune");
-      root.querySelector('[data-ui="connect"]').focus();
-    });
-
-    const dashboard = root.querySelector(".dashboard");
-    const views = [...root.querySelectorAll("[data-view]")];
-
-    function showView(name) {
-      view = name;
-      dashboard.hidden = name === "serial";
-      terminal.show(name === "serial");
-      for (const button of views) {
-        button.setAttribute("aria-pressed", String(button.dataset.view === name));
-      }
-    }
-
-    for (const button of views) {
-      button.addEventListener("click", () => showView(button.dataset.view));
-    }
-    showView("tune");
   </script>
 </body>
 </html>

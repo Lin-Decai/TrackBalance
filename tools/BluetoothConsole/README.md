@@ -1,178 +1,148 @@
-# BalanceCar 控制台
+# kimy Device Console
 
-顶栏左边切「调参 / 串口」，右边常驻连接状态、急停和主题。调参视图通过项目适配器注册面板，在每个面板中放入曲线、图表、控件和状态，界面负责连接、实时绘图、历史回看、记录报文和导出 CSV。使用原生 JavaScript 和 Node.js 标准库。
+### 让 AI 一键适配设备，在浏览器里直接调试
 
-## 使用
+面向电赛智能小车、电机实验台和传感器节点等设备的多协议调试控制台。可通过串口或 BLE 现场接入，也可经 TCP/UDP 或 WebSocket 远程连接网络设备，查看状态与实时曲线、读写参数、发送指令，并保存报文和采样数据。
 
-1. 双击 `start.cmd`，用桌面版 Edge 或 Chrome 打开终端显示的地址。仓库自带 `runtime\node.exe`，不需要安装 Node。默认端口为 `8765`，旧版服务占用时改用 `8766`。
-2. 在左侧「连接设备」选连接方式，点「选择并连接串口」，在浏览器列表中选设备。小车经 VG6328A 透传，在系统里表现为一个已配对的蓝牙 SPP／COM 串口。
-3. 点「开启平衡」扶正车辆；点「发车」会自动开启平衡并起步。两个都是带状态的开关：连上后按钮显示当前状态（开启平衡／关闭平衡、发车／停车）。
-4. 主区三个页签——「平衡调参」看三环曲线和实时读数，「循迹与赛道」选三种循迹来源并在地图上摆位，「设备状态」看 14 项状态和原始报文。主区顶部的一句话提示会按当前设备状态告诉你下一步。
-5. 点右上「开始采集」，或点「发车」，都会开始记录。虚线是目标值，实线是实测值。点「暂停画面」可固定当前画面，拖动时间轴回看；「回到实时」恢复跟随。
-6. 点「停止采集」后仍可回看本轮数据。本轮记录会保存到 `logs/` 的独立目录。页面提供 `status.log` 和 `pid.csv` 下载链接。有通道样本时生成 CSV。
+把协议文档、固件源码或通信日志交给 AI Agent，再复制「完整适配器」或「简易适配器」提示词。Agent 会先研究项目代码和已有资料，生成设备适配层；资料缺少关键协议时会列出待确认项。
 
-顶栏「急停」始终可见，立即断电机并退出平衡，车会倒下；侧栏「停车」是软停，只退循迹并保持直立。「下发配置」读取 `App/param.c` 和 `App/line_track.c`，把 39 项参数逐条 `SET` 到运行内存；要掉电保存再点「保存参数」。这两项在平衡或行驶时不可用。
+浏览器界面和本地 Node.js 服务均使用原生 API，无需安装 npm 依赖。
 
-「光电 / 地图 / 混合」三个按钮只切换**循迹来源**，不会让车动；发车仍然要点「发车」（`START`），停车点「停车」（`STOP`），地图模式下同样有效。运行中切换来源会被拒绝，需先停车。
+## 本项目：BalanceCar
 
-侧栏顺序按操作流程排列：连接设备 → 运行控制 → 运行模式 → 标定 → 参数。侧栏吸顶并独立滚动，主区滚到曲线或赛道图时，连接、平衡、发车仍留在屏幕上。操作结果统一显示在底部浮层，不会跑到侧栏顶端。窄屏时侧栏移到主区上方。
+`adapters/balance-car.mjs` 是这台自平衡循迹小车的适配器，界面只有它一个项目。
 
-「循迹与赛道」顶行是方向和车速／里程／路段，下面左栏是基础速度和光电偏差，右侧两栏是按 `tools/track/track.json` 画出的赛道图，地图尽量放大。先点「方向」切换顺时针／逆时针，再点中心线上的位置，就把车摆到该点、朝向沿该段中心线，发一条 `MPOS x y h`（毫米、0.1°）。浅灰线是平滑后的实际中心线，沿线箭头表示当前行驶方向；采集时「车」点跟随地图推算位姿移动。
+- 连接：VG6328A 透传，选「串口（USB／COM／蓝牙 SPP）」，115200；另注册了 `ble`，三个 UUID 留空时自动匹配 Nordic UART 或 FFE0/FFE1。
+- 回读：`STATUS` + `MAP` + `PARAM` + `LINE P`，参数键就是固件 `SET` 认的名字（`A_`／`S_`／`T_`／`M_`／`R_`／`L_`）。
+- 写入：逐条 `SET 键 值`，写完控制台自动回读，参数面板显示设备真实值。
+- 赛道：中心线来自 `adapters/track.mjs`（由 `tools/track/round_corners.py` 从 `track.json` 生成），侧栏「赛道起点」先选顺／逆时针，再在赛道页点位置发 `MPOS`。
 
-## 串口视图
+## 给使用者
 
-顶栏点「串口」切过去，跟普通串口助手一样：左边「发送」窗格是你发出去的命令，右边「接收」窗格是设备的回执，各自带字节数，右上角各有一组「复制」和「清空」；底下是输入框和发送。
+### 启动
 
-两个视图共用同一条连接——先在「调参」里连上设备，切到串口视图直接就能用，不用断开重连。未连接时，顶部有「去『调参』连接」按钮。串口视图开着时轮询会停掉，两个窗格里只有你手敲的收发；切回调参后轮询自动恢复。
+需要 Node.js 24。Windows 用户可双击 `start.cmd`，脚本优先运行项目中的 `runtime/node.exe`，否则使用系统安装的 Node.js。也可在项目目录运行以下命令。
 
-## 接入项目
-
-在 `adapters/` 下新增一个 `.mjs` 文件，把导出的适配器登记到 [适配器入口](adapters/index.mjs)。下例假定设备收到 `READ` 后回复 `PID 目标值 实测值`，写入速度后回复 `OK SPEED 实际值`。
-
-```js
-export const motor = {
-  label: "电机调试",
-  transports: { serial: { baudRate: 115200 } },
-  channels: { speed: { label: "转速环", unit: "rpm" } },
-  modules: {
-    speedCommand: {
-      type: "slider", label: "转速指令", max: 300, unit: "rpm", span: 1,
-      run: (api, value) => api.ask("SPEED " + value, (line) => {
-        if (line.startsWith("ERR ")) throw new Error(line);
-        const match = /^OK SPEED (\d+)$/.exec(line);
-        if (match) return Number(match[1]);
-      }),
-    },
-    speedPlot: { type: "curve", channel: "speed" },
-    actual: { type: "bar", label: "实测转速", source: { channel: "speed", series: "actual" }, max: 300, unit: "rpm" },
-  },
-  panels: [
-    { label: "转速调试", columns: 2, modules: ["speedCommand", "actual", "speedPlot"] },
-    { label: "运行监控", modules: ["actual"] },
-  ],
-  sample: ({ ask }) => ask("READ", (line) => {
-    if (!line.startsWith("PID ")) return;
-    const [target, actual] = line.slice(4).trim().split(/\s+/).map(Number);
-    return { points: { speed: { target, actual } } };
-  }),
-};
+```sh
+node server.mjs
 ```
 
-### 面板与联动
+用桌面版 Chrome 或 Edge 打开终端显示的本机地址，默认是 `http://127.0.0.1:8765`。如果默认端口被其他程序占用，服务会尝试 `8766`。可用 `DEVICE_CONSOLE_PORT` 指定端口，用 `DEVICE_CONSOLE_LOGS` 指定日志目录。修改适配器后重启服务并刷新页面。
 
-最简注册只需一个带 `label` 和 `modules` 的面板，模块用 ID 和 `type` 声明。面板和模块按登记顺序排布，关联模块可以放在一起。
+### 工作原理
 
-组件可直接写在面板的 `modules` 对象里，也可先在适配器顶层的 `modules` 登记，再按 ID 引用。同一组件可以挂在多个面板。面板的 `modules` 对象可同时包含内联定义和组件 ID，引用组件时默认使用登记 ID 作为状态键或采样通道名。
-
-| 配置 | 布局 |
-| --- | --- |
-| 面板的 `position` | `main` 为主区，也是默认位置。可用 `sidebar` 放入侧栏，`footer` 放在主区面板下方，或 `topbar` 固定到顶栏。顶栏面板不显示标题和卡片，只适合急停这类常驻动作。 |
-| 面板的 `description` | 显示在标签页标题下方的一句说明，标签页模式下不会隐藏。 |
-| 项目的 `panelMode` | 主区有多个面板时默认使用标签页。设为 `"stack"` 可依次展开。 |
-| 面板的 `columns`、`mobileColumns` | `columns` 设置桌面列数，默认一列。`mobileColumns` 设置窄屏列数，主区和底部默认一列，侧栏默认沿用桌面列数。 |
-| 模块的 `span`、`wide` | `span` 指定占几列，`wide: true` 占整行。曲线、表格、状态和原始报文默认占整行。 |
-
-曲线用 `type: "curve"`，通过 `channel` 指定通道，省略时使用与组件同名的通道。可设 `unit`、`windowMs`（默认 10000）和 `gapMs`。默认画出通道的全部序列，包含 `target` 和 `actual` 时显示误差。曲线也可用 `series` 指定其中一部分序列，并调整 `label`、`color` 和 `stepped`。
-
-图表用 `value`（数值卡）、`bar`（条形图，可设 `min`、`max`）或 `table`（`rows` 中每行填 `label`、`source`、可选 `unit`）。`status` 显示设备状态，`console` 显示原始报文，可用 `open: true` 默认展开。`note` 是静态说明，写 `text`，用来在控件旁边解释"这一步会发生什么"。
-
-`stack` 用 `type: "stack"`、`modules` 和可选 `columns`（默认 1）把若干模块竖着叠成一栏，栏内 `columns: 3` 可让三个读数并排。加 `card: true` 会把整栏合成一张面板，子项之间用分隔线隔开；`label` 给这张卡加标题；`fill: true` 让它和同排的地图等高，内部各行均匀铺开。外层面板按需要设 `columns`，再用模块的 `span` 跨栏；例如 `columns: 3` 时左栏卡占 1 栏、地图占 2 栏，地图（`span: 2, wide: false`）就能尽量放大。窄屏时 stack 自动收成一列。
-
-使用 `bind` 指定控件的共享状态键，省略时采用控件 ID。返回设备确认的数字、布尔值或 `{ value, message }`，控件会回显实际值。也可以用 `api.publish` 发布确认值，或通过 `status`、`onFrame` 的 `values` 更新。等待设备确认时，控件保留最近一次确认值并显示「待确认」。控件可用 `enabledWhen(values)` 声明启用条件。
-
-图表通过 `source: "状态键"` 读取共享状态，或通过 `source: { channel: "通道 ID", series: "序列 ID" }` 读取采样值。后者随时间轴同步回看。
-
-### 采样通道
-
-在适配器顶层用 `channels` 登记通道。每项可设置用于显示和导出的 `label`、`unit`，默认序列为 `target`、`actual`。也可用 `series: { value: { label: "名称" } }` 登记单值通道。采样消息的 `points` 按通道 ID 提供数据。
-
-曲线、图表和坐标图可以引用同一个通道，也可把它们放到不同面板。采集和 CSV 导出由通道决定，面板中只放读数或坐标点时也可以回看。
-
-### 图片、SVG 和二维坐标图
-
-在面板的 `modules` 下登记所需组件。
-
-```js
-trackImage: {
-  type: "image", label: "赛道参考图", span: 1,
-  src: new URL("./assets/balance/track.png", import.meta.url),
-  alt: "标有两个交会点的赛道俯视图",
-  style: { width: "90%", height: 320, align: "center", fit: "contain" },
-},
-axes: {
-  type: "svg", alt: "坐标方向示意",
-  markup: '<svg viewBox="0 0 80 60"><path d="M15 10V45H70 M10 15L15 10L20 15 M65 40L70 45L65 50" fill="none" stroke="black" stroke-width="2"/></svg>',
-  style: { width: 120, height: 90, align: "center", color: "var(--accent)" },
-},
-map: {
-  type: "xy", label: "路径", equalScale: true,
-  style: { height: 320, color: "var(--accent)", gridColor: "var(--line)" },
-  x: { label: "X（m）", min: -1, max: 3 },
-  y: { label: "Y（m）", min: -1, max: 2 },
-  points: [{ id: "start", label: "起点", x: 0, y: 0, radius: 6 }],
-  lines: [{
-    id: "main", label: "主线", points: [[0, 0], [1, 1], [2, 1]], strokeWidth: 3,
-    run(api, { id, x, y }) {
-      api.publish({ selectedRoute: id, selectedX: x, selectedY: y });
-    },
-  }],
-},
+```mermaid
+flowchart LR
+  UI[浏览器组件] --> A[设备适配器]
+  A --> T[传输与协议编解码]
+  T --> D[设备]
+  D --> T
+  A --> V[共享设备状态]
+  V --> UI
 ```
 
-- `image` 用 `src` 加载图片。SVG 用 `type: "svg"`，可传文件的 `src` 或完整的 `markup`。项目素材可放入 `adapters/assets/`，在适配器中用 `new URL(..., import.meta.url)` 引用。SVG 以矢量图片显示。
-- 三种组件均可通过 `style` 设置显示区的 `width`、`height`、`align`（`left`、`center`、`right`）和 `background`。数字宽高使用像素，也可填写 CSS 长度，宽度还支持百分比。面板的 `columns`、模块登记顺序和 `span` 控制模块排布。
-- 图片和 SVG 还可以设置 `fit`（`contain` 或 `cover`）和 CSS `filter`。项目内 SVG 和内嵌 SVG 可以用 `color` 统一着色，也可直接在 SVG 源中指定各部分的颜色。
-- 二维坐标图在省略轴范围时按数据自动定范围，`equalScale: true` 让两轴采用相同的单位长度。点的 `x` 和 `y` 可以是数值、共享状态键或 `{ channel, series }`。两轴可引用不同通道，点会跟随时间轴回看。
-- 坐标图的 `gridColor`、`axisColor` 和 `selectionColor` 设在 `style` 中。点和线可单独设 `color` 和 `strokeWidth`，点还可设 `radius`。坐标图的 `hint` 设置底部提示语，例如"点击中心线设定起点"。
-- 点击点或线会高亮并显示坐标，也可用 Tab 聚焦后按 Enter 或空格选中。点返回自身坐标，点击线返回线上离点击处最近的坐标。用键盘选线时返回首点。需要联动或发送命令时，给对应点或线注册 `run(api, { id, kind, label, x, y })`，线还会提供 `points`。带回调的图元在连接后可按队列执行，可用 `enabledWhen(values)` 控制启用条件。
+主程序负责界面、连接、采集和日志。适配器负责把设备协议转换成统一的状态和操作。设备参数、滑块、开关和工况点共用适配器写入流程，写入后固定回读设备状态，再同步所有组件。
 
-### 控件类型
+### 让 Agent 接入设备
 
-| 类型 | 回调参数和交互 |
+1. 直接复制下面的完整或简易提示词，交给当前仓库中的 Agent。
+2. Agent 会先阅读代码、README 和工作区中已有的设备资料，再自行研究适配方式。
+3. 如果有未放入工作区的资料或额外要求，可自行补充到提示词末尾。
+
+如果需求只是协议、设备参数、状态或控制方式不同，先让 Agent 修改适配器。适配器确实无法表达时，再新增通用组件；只有组件无法满足页面组织需求时，才新增面板。
+
+### 完整适配器
+
+```text
+按照本仓库 README 中「给 AI Agent」部分的规范，先阅读项目代码和工作区或当前对话中的设备资料，自行了解项目后，为目标设备构建完整适配器并完成验证。
+```
+
+### 简易适配器
+
+```text
+按照本仓库 README 中「给 AI Agent」部分的规范，先阅读项目代码和工作区或当前对话中的设备资料，自行了解项目后，为目标设备构建简易适配器，只保留基础必需功能并完成验证。
+```
+
+## 给 AI Agent
+
+以下部分是适配器实现契约。实现设备接入时以这些接口和现有代码为准，协议细节以用户提供的资料为准。
+
+### 修改范围与入口
+
+- `index.html` 和 `server.mjs` 都从 `adapters/index.mjs` 导入 `adapters`。单设备优先修改该文件。增加独立适配器文件时，更新这两个入口，让浏览器和本地服务使用同一份适配器映射。
+- 适配器映射的键是项目 ID，值至少包含 `label`。按需提供 `transports`、`codec`、`channels`、`panels`、`status`、`write`、`sample`、`onFrame` 和 `command`。
+- 不新增 npm 依赖。设备素材放在 `adapters/assets/`，通过 `new URL("./assets/file", import.meta.url)` 引用。
+
+实现新需求时按此顺序判断：先看适配器回调和配置能否完成；现有组件无法表达所需交互时，再实现可复用组件；已有组件无法满足页面组织时，通过适配器的 `panels` 组合面板。不要把单个设备的协议和行为写进通用组件或主界面。
+
+### 配置写入与回读
+
+所有结构化配置写入都调用 `api.configure(changes)`。固定顺序如下：
+
+1. 控制台标记被修改的配置项为待确认，并暂停其他配置写入。
+2. 调用适配器唯一的 `write(api, changes)` 回调发送配置。`changes` 可包含多项配置，每项的值可以是数值、布尔值或文本。回调使用 `api.ask` 或 `api.send` 与设备通信。
+3. 写入成功后调用 `status(api)`，读取设备当前状态。写入回执失败时也会尝试回读，以处理设备已应用但回执丢失的情况。
+4. 将 `status` 返回的 `values` 合并到共享状态。调参区的设备值和绑定这些键的滑块、开关、图表随之更新。
+
+`status(api)` 必须返回 `{ values, rows, running }` 中适用的字段。`values` 必须是对象，并包含需要同步的全部配置键。回读缺少待确认配置项时，控制台会保留待确认状态并重试状态查询。回读确认后恢复写入。部分写入失败且成功回读时，调参组件会保留仍与设备值不同的输入，供下次提交。
+
+面板中的参数组件只登记数值参数。「读取设备」调用 `api.readback()`，「应用修改」将已改的参数合并为 `changes`，并调用一次 `api.configure(changes)`。普通滑块、开关和工况点的 `run(api, value)` 也应调用 `api.configure`。配置回调通过该入口写入并回读设备值。
+
+设备主动上报可通过 `onFrame(frame, memory)` 返回 `{ status, values, sample }`。待确认的配置键不会被异步上报覆盖，最终以统一状态回读为准。
+
+### 适配器回调
+
+| 回调 | 用途 |
 | --- | --- |
-| `button` | 普通按钮，默认类型。点击调用 `run(api)`。 |
-| `normally-open` | 常开触点。按下传入 `true`（闭合），松开传入 `false`（断开）。 |
-| `normally-closed` | 常闭触点。按下传入 `false`（断开），松开传入 `true`（闭合）。 |
-| `momentary` | 点动按键。按下传入 `true`，松开传入 `false`。 |
-| `toggle` | 交替按键。每次点击传入当前确认状态的反值，回执确认后更新状态。可用 `initial` 设置初始显示。 |
-| `slider` | 通过 `orientation: "horizontal"` 或 `"vertical"` 设置方向。可设 `min`、`max`、`step`、`initial` 和 `unit`。拖动时预览数值，松开时提交，也可用键盘调节。 |
+| `status(api)` | 读取设备状态，返回 `{ values, rows, running }`。连接时调用，采集期间按 `statusIntervalMs` 刷新，默认 500 ms。 |
+| `write(api, changes)` | 配置的唯一协议写入口。校验并发送 `changes`，等待设备写入回执后返回。控制台随后自动调用 `status(api)`。回调中使用 `api.ask` 或 `api.send` 完成实际协议交互，不要在其中再调用 `api.configure`。 |
+| `command(api, text)` | 解析控制台中的文本命令。识别为配置修改时调用 `api.configure(changes)`，普通操作可调用 `api.ask` 或 `api.send`。 |
+| `sample(api)` | 采集期间读取一帧数据，返回 `{ points, tick }`。返回 `undefined` 跳过本帧，返回 `null` 停止轮询。 |
+| `onFrame(frame, memory)` | 同步处理设备主动上报，可返回 `{ status, values, sample }`。不要声明为 `async`。 |
 
-按下和松开串行发送。指针取消、失去焦点或页面隐藏时，按住的按钮会发出松开事件。普通按钮可设 `stop`，它的回调接管停机，正在按住的控件和排队的动作随之取消。可设 `motion` 标记动作可能启动设备，或设 `record` 在动作成功后开启采集（布尔值或接收动作结果的函数）。
+控件的 `run(api, value)` 可以调用 `api.ask(command, parse, timeoutMs)` 等待回执。`parse(frame)` 返回 `undefined` 表示继续等待，返回其他值表示请求完成。`command` 设为 `null` 时只等待回执。`timeoutMs` 包含写入等待和回执等待。单个连接同一时间只能有一个 `api.ask` 请求。
 
-按钮有四种样式：默认描边、`variant: "primary"` 实心强调、`variant: "ghost"` 文字按钮，以及 `stop` 的危险配色。四种都有悬停和按下反馈，按下时压暗一档并下沉 1px。`variant: "critical"` 是实心危险按钮，用于顶栏急停；禁用时仍保留红色身份，不会和普通按钮混在一起。
+用 `api.publish(values)` 合并状态，用 `api.log(text)` 记录事件，用 `api.progress(text)` 更新操作提示。`api.values` 是当前连接的共享状态，`api.memory` 在一次连接内共享，`api.signal` 用于取消操作。`api.send(command)` 按适配器编码发送，`api.sendRaw(bytes, label)` 原样发送 `Uint8Array`。`api.sources()` 读取适配器登记的项目文件。
 
-`toggle` 可以用 `labelOf(value)` 根据当前值改文字（例如「发车／停车」），用 `stopWhen(value)` 在行驶时套用危险色，用 `primaryWhen(value)` 在停止时套用实心主按钮。`title` 可给按钮加悬停说明。
+### 连接与协议
 
-### 接收数据和调用设备
-
-| 注册项 | 用途 |
+| 配置 | 用法 |
 | --- | --- |
-| `chartMode` | 面板默认同时展示其中的所有曲线。设为 `"select"` 时默认显示各面板的第一条曲线，也可从下拉框切回全部。 |
-| `sample(api)` | 采集时轮询并返回 `{ tick, points }`，可设 `intervalMs`（默认 50）。返回 `undefined` 可跳过当前样本，返回 `null` 则停止本轮的采样轮询。 |
-| `onFrame(frame, memory)` | 处理设备主动上报。同步返回 `{ sample, status, values }`，按需提供字段。未识别的帧返回 `undefined`。 |
-| `status(api)` | 连接时查询状态。采集期间按 `statusIntervalMs`（默认 500）刷新。返回 `{ rows, running, values }`，其中 `rows` 是 `[名称, 值]` 列表，`values` 是共享状态的键值映射。可用 `running` 标记设备运行中，界面会禁用断开按钮。 |
-| `guidance(values)` | 返回主区顶部那句"现在该做什么"。按 `values` 里的连接状态、平衡/运行状态给下一步提示；未连接时的通用引导由界面提供。 |
-| `transports` | `ble` 填 `service`、`write`、`notify`，可选 `filters` 和 `chunkSize`。`serial` 填 `baudRate` 等串口选项。其他连接方式注册 `{ label, open({ receive, lost }) }`，返回 `{ name, write(bytes), close() }`。收到字节调用 `receive(bytes)`，意外断开调用 `lost(原因)`。 |
-| `codec` | 默认按 UTF-8 文本行收发。自定义 `encode(payload)` 生成字节，`decoder(emit)` 返回分包处理函数，拼出完整帧后调用 `emit(frame)`。可用 `format(value)` 定义日志文本。 |
-| `command` | 注册 `command(api, text)` 可在原始报文模块中输入命令。采集始终记录收发报文。 |
-| `files` | 配置文件名与路径的映射。自带服务按项目根目录解析路径，适配器通过 `api.sources()` 读取文本。修改映射后重启本地服务。 |
+| `transports.serial` | USB 串口、系统 COM 口或蓝牙 SPP。常用参数是 `baudRate`。浏览器使用端口选择器。 |
+| `transports.ble` | 可配置 `service`、`write`、`notify`、`filters` 和 `chunkSize`。省略三个 UUID 时自动匹配 Nordic UART 或 FFE0/FFE1。 |
+| `transports.tcp` | 提供 `host` 和 `port`。由本地 Node.js 服务连接设备。 |
+| `transports.udp` | 提供对端 `host`、`port`，可选 `localPort` 接收设备主动上报。 |
+| `transports.websocket` | 提供 `url`，可选 `protocols`。默认发送文本，设置 `binary: true` 时发送二进制。 |
+| 自定义连接 | `open({ receive, lost, signal })` 返回 `{ name, write(bytes), close() }`。收到字节调用 `receive(bytes)`，意外断开调用 `lost(reason)`。 |
+| `codec` | 默认是 UTF-8 换行文本。自定义时提供 `encode(payload)` 和 `decoder(emit)`，解码出完整帧后调用 `emit(frame)`，可选 `format(value)` 定义日志文本。 |
 
-`points` 以通道 ID 为键，每项包含已注册序列的数值。某个通道在该帧无有效样本时可省略。样本和通道数据均可提供 `tick`，为 32 位无符号毫秒数，分别表示回执与控制时刻。省略时使用浏览器时钟或该样本的回执时刻。CSV 每帧按通道写一行，附带有效位。自定义序列按 ID 增加列。
+串口文本输入在提供 `command` 回调时由适配器解析；未提供时直接透传文本。十六进制输入按原始字节发送，适配器提供 `status` 时发送后会回读状态。配置命令应由适配器解析后调用 `api.configure`。
 
-`api.ask(command, parse, timeoutMs)` 发送并等待匹配帧。传 `null` 可单独等帧。解析函数返回 `undefined` 时继续等待，返回其他值时结束。`api.send(command)` 直接发送，`api.progress(text)` 更新提示，`api.log(text)` 记录事件，`api.memory` 在同一次连接内共享。通过 `api.values` 读取当前共享状态，用 `api.publish({ 键: 值 })` 从回调更新多个状态。
+### 面板与组件
 
-原有适配器仍可使用顶层 `charts` 和 `actions`，或用 `panels.curves`、`panels.charts`、`panels.controls` 注册。省略顶层 `channels` 时，旧曲线按组件 ID 自动登记同名通道，`{ curve, series }` 也可作为同名通道的引用。
+用 `panels` 数组登记面板，`modules` 对象按 ID 配置组件。也可在顶层登记 `modules` 后由面板引用。
 
-## 界面主题
+| 组件 | 配置要点 |
+| --- | --- |
+| `curve` | 用 `channel` 指定通道，可设 `windowMs`、`gapMs`、`unit` 和 `series`。 |
+| `value`、`bar`、`table` | 数据源 `source` 可用共享状态键或 `{ channel, series }`。条形图可设 `min`、`max`，表格以 `rows` 登记。 |
+| `status`、`console` | 状态组件显示 `rows`。控制台显示收发日志，可设 `open: true` 默认展开。 |
+| `alarms` | `source` 指向共享状态中的告警数组。告警可含 `id`、`code`、`label`、`severity`、`message`、`timestamp`、`active`、`acknowledged`。等级为 `critical`、`warning` 或 `info`。可提供 `acknowledge(api, alarm)`。 |
+| `parameters` | 用 `parameters` 登记 `{ key, label, min, max, step, unit }`，面板显示设备值和新值输入框，支持批量应用修改。键不能重复。适配器需实现 `write` 和完整 `status.values`。 |
+| `diagnostics` | 自动显示连接状态、收发字节与帧数、请求超时、解析错误、写入失败和响应延迟。 |
+| `button` | 点击执行 `run(api)`。可设 `stop: true`、`motion: true`、`enabledWhen(values)` 和 `record`。配置修改应走 `api.configure`。 |
+| `normally-open`、`momentary` | 按下和松开分别向 `run(api, value)` 传入 `true`、`false`。 |
+| `normally-closed` | 按下和松开分别传入 `false`、`true`。 |
+| `toggle`、`slider` | 交替按键可设 `initial`。滑块可设 `min`、`max`、`step`、`initial`、`unit` 和方向。绑定键应是 `status.values` 中的配置项。 |
+| `xy` | 可用常量、共享状态键或采样通道配置点和线。交互回调收到 `{ id, kind, label, x, y }`，配置修改应走 `api.configure`。 |
+| `image`、`svg` | 素材放在 `adapters/assets/`。项目内 SVG 可通过 `new URL(..., import.meta.url)` 引用。 |
 
-右上角可以切换浅色和深色主题。首次打开时跟随系统设置，手动选择会保存在浏览器中。组件表面、文字和图表默认配色随主题切换。适配器可用 `var(--accent)`、`var(--surface)` 和 `var(--line)` 等颜色来适配两个主题。
+用面板的 `position` 选择 `main`、`sidebar` 或 `footer`，用 `columns` 和 `mobileColumns` 指定列数。组件可设 `wide: true` 占整行，或用 `span` 指定跨列数。适配器设为 `panelMode: "stack"` 时，主区面板依次展示。图片样式可配置宽高、对齐、背景和 `fit`。
 
-## 嵌入其他网页
+### 验收清单
 
-引入 `lib/style.css`，从 `lib/visualizer.mjs` 导入 `mountPidVisualizer`。传入页面容器和适配器映射即可挂载。可选参数 `readSources(id, signal)` 提供配置文本，`saveLogs({ log, csv }, signal)` 保存日志并返回下载链接 `{ log, csv }`。省略 `saveLogs` 时，页面生成浏览器下载链接。挂载函数返回异步卸载函数，卸载时返回当前记录的日志内容。
-
-## 分发
-
-仓库自带 `runtime\node.exe`（约 86 MB），`start.cmd` 优先使用它。把整个目录复制给同学，双击 `start.cmd` 就能用，不用安装 Node，也不用联网。浏览器同样要求桌面版 Edge 或 Chrome。
-
-适配器的 `files` 映射指向本仓库的 `App/param.c` 与 `App/line_track.c`（`../../App/...`）。只复制 `tools\BluetoothConsole` 时其余功能照常，点「下发配置」会提示找不到源文件。
+- 运行 `node --check adapters/index.mjs`，并检查其他修改过的 `.mjs` 文件。
+- 启动 `node server.mjs`，在浏览器连上设备，检查状态回读、配置写入和面板排布。
+- 一次应用多项参数，确认 `write(api, changes)` 收到修改项，参数框、滑块等绑定组件随后显示回读值。
+- 模拟部分写入失败，检查回读后仍有差异的输入可重试。回读缺少待确认的配置键时，检查待确认提示与回读重试。
+- 只有用户要求并提供实物设备时，才进行硬件连接验证。

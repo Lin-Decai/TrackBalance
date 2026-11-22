@@ -45,14 +45,13 @@ BalanceCar/
 │   └── stubs/                  主机侧的 HAL/GPIO 桩
 │
 └── tools/                      上位机（PC 端）
-    ├── BluetoothConsole/       ★网页版控制台（同学维护）：调参、发车、赛道可视化、串口助手
+    ├── BluetoothConsole/       ★网页版控制台（kimy Device Console）：调参、发车、赛道、串口
     │   ├── index.html / server.mjs / start.cmd
-    │   ├── adapters/           本项目协议与面板：BalanceCar 适配器、赛道中心线
-    │   ├── lib/                串口传输、遥测绘图、样式
+    │   ├── adapters/           balance-car.mjs 本项目适配器、track.mjs 赛道中心线
+    │   ├── lib/                连接、组件、遥测绘图、样式
     │   ├── runtime/            自带的 node.exe
     │   └── logs/               采集的 CSV/日志（已 .gitignore）
-    ├── track/                  ★赛道中心线模型：track.json（米制坐标）+ dxf + png
-    └── BalanceCarControl.cs/.exe   旧的 C# 上位机，备用
+    └── track/                  ★赛道中心线模型：track.json（米制坐标）+ dxf + png
 ```
 
 **两条循迹路径的关系**（这是本工程最需要看懂的一点）：
@@ -119,7 +118,7 @@ BalanceCar/
 - 转向量由位置 P、微分 D、陀螺阻尼和车头朝向积分四项相加。偏差大时 P 增益翻倍，过弯、急弯再按位图放大。
 - 差速限幅：常态 1.9 倍目标速度，内轮还剩 5% 速度；过弯和丢线搜索时放到 3.0 倍，允许内轮短暂反转，用原地转把角度转够。
 - 丢线：上次压的是内三路时按探头间隙处理，位置冻结，不判丢线。否则 120ms 后进入 LOST，满舵搜索，按弯型在 80° / 135° 掉头；8s 找不到就停车原地平衡。
-- 环岛入口按“位图有洞”判定，命中后强制转向 400 计数，冷却 800 计数。
+- 环岛入口按“位图有洞”判定，命中后改用纯陀螺跑圆（速差 = 速度 × 轮距 / 半径），满 360° 再盲走 3s 把车带离 Y 口，30s 内不再识别环岛。
 - 弯道减速连续，|pos|=100 时减掉 45% 基础速度，回正时每 10ms 放 0.3。
 
 实现要点：
@@ -171,12 +170,6 @@ USART1，115200 8N1，命令以 `\r\n` 结尾，ASCII。上电先 `GET` 看 IMU 
 | `RECOVER` | 重新初始化 IMU 和 I2C |
 | `ESTOP` | 立即断输出，车会倒 |
 
-`LOG ON` 后每 50ms 输出一行 CSV，`LOG OFF` 关闭：
-
-    L,pos_raw,pos,steer,speed,A,SL,SR,TUR
-
-依次是原始位置、滤波位置、目标速差、目标速度、压线路数、左右轮速、转向环输出。
-
 ## 上电与保护
 
 `APP_AUTO_START` 默认 0，上电不驱动电机，正常跑车要发 `ENABLE` 或 `START`。
@@ -193,11 +186,17 @@ USART1，115200 8N1，命令以 `\r\n` 结尾，ASCII。上电先 `GET` 看 IMU 
 
 ## 上位机
 
-`tools/BluetoothConsole` 是网页版控制台，顶栏分「调参」和「串口」两个视图。双击 `start.cmd`，用桌面版 Chrome 或 Edge 打开终端地址，选 VG6328A 的 SPP 串口即可。
+`tools/BluetoothConsole` 是网页版控制台，基于 kimy Device Console，适配层在 `adapters/balance-car.mjs`。双击 `start.cmd`，用桌面版 Chrome 或 Edge 打开终端地址，选 VG6328A 的 SPP 串口，波特率 115200。
 
-调参视图能开关平衡和循迹、发车与急停、切光电／地图／混合模式、看状态和三条控制环曲线、记录 CSV、在赛道图上点选起点；改完 `App/param.c` 或 `App/line_track.c` 后点「下发配置」，会读这两个文件并逐条发 `SET`，只写 RAM，从平衡状态停止时固件自动写 Flash。串口视图就是普通串口助手，手动发命令、看收发和字节数。用法见 `tools/BluetoothConsole/README.md`。
+连上以后：
+- 侧栏「运行控制」：开启／停止平衡、发车、停车、急停。
+- 侧栏「运行模式」：光电 / 地图 / 混合。
+- 侧栏「赛道起点」：先选顺／逆时针，再在「赛道」页点位置，就把车摆到那里（发 `MPOS`）。
+- 「调参」页：光电偏差、位姿与运行读数、三条控制环曲线，可记录 CSV。
+- 「参数」页：48 项运行时可调参数两列排布，改完点「应用修改」，写完自动回读设备值。
+- 底部：设备状态、串口调试（可发任意命令，接收内容可复制）。
 
-`tools/BalanceCarControl.exe` 是旧的 C# 上位机，保留作备用；它的参数表里没有 `L_KDYAW`，用旧版时这一项要单独发 `SET`。
+参数只写 RAM，从平衡状态停止时固件自动写 Flash。用法见 `tools/BluetoothConsole/README.md`。
 
 `GET`、`STATUS` 和 `PID` 的回执字段见 `comm.c`。未使能平衡时 `PID` 的 `V=0`。
 
@@ -290,4 +289,4 @@ Debug 下装不下 63K，Release 只有 51892 B（80%）。
 
 - `Drivers/` 是 ST 和 ARM 的官方文件，遵循各自许可，不改。`Core/` 只动 USER CODE 区域，手写代码都放 `App/`。
 - 控制结构参考江协科技平衡车教程和 TAOtao-66-hub/stm32-pd-line-follower，循迹速差闭环参考掘金《让小车沿线转得顺：循迹位置环 PID》，代码按本车硬件和符号重写。
-- `tools/BalanceCarControl`（C#）和 `tools/BluetoothConsole`（网页版），以及固件里的 `STATUS`、`PID` 接口由同学提供，2026-11-21 合入。
+- `tools/BluetoothConsole`（网页版）和固件里的 `STATUS`、`PID` 接口由同学提供，2026-11-21 合入。

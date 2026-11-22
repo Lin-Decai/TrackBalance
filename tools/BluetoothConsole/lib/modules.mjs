@@ -37,8 +37,7 @@ function valueText(value, unit = "") {
 export function controlView(document, id, spec, request) {
   const type = spec.type ?? "button";
   const hold = contacts.has(type);
-  /* 普通按钮默认不绑定状态；但显式写了 bind 的（例如单选组）要尊重它。 */
-  const key = spec.bind ?? (type === "button" ? undefined : id);
+  const key = type === "button" ? undefined : (spec.bind ?? id);
   const action = { ...spec, label: spec.label ?? id, key, hold };
   if (typeof spec.run !== "function" || (spec.stop && type !== "button")) {
     throw new Error("控件 " + id + " 需要 run 回调，优先停止使用普通按钮。");
@@ -49,13 +48,9 @@ export function controlView(document, id, spec, request) {
   const node = document.createElement("button");
   node.type = "button";
   node.dataset.module = id;
-  node.textContent = spec.label ?? id;
+  node.textContent = action.label;
   node.classList.toggle("stop", Boolean(spec.stop));
-  node.classList.toggle("primary", spec.variant === "primary");
-  node.classList.toggle("ghost", spec.variant === "ghost");
-  node.classList.toggle("critical", spec.variant === "critical");
   node.classList.toggle("wide", Boolean(spec.wide));
-  if (spec.title) node.title = spec.title;
   const toggle = type === "toggle";
   let active = false;
   let contact;
@@ -71,30 +66,17 @@ export function controlView(document, id, spec, request) {
     release: contact?.finish,
     update(value, enabled, held, unconfirmed) {
       node.disabled = !enabled && !held;
-      /* labelOf 可以让按钮文字跟着当前值变（例如"方向：逆时针/顺时针"）。 */
-      const base = typeof action.labelOf === "function"
-        ? String(action.labelOf(value)) : action.label;
-      const label = base + (unconfirmed ? " · 待确认" : "");
-      if (node.textContent !== label) node.textContent = label;
-      if (toggle) {
-        active = Boolean(value ?? spec.initial ?? false);
-        node.setAttribute("aria-pressed", String(active));
-        /* 发车开关在"行驶中"时显示成停车按钮：文字和危险色一起变，
-         * 避免状态和动作混在一起看不出来。 */
-        if (typeof action.stopWhen === "function") {
-          node.classList.toggle("stop", Boolean(action.stopWhen(value)));
-        }
-        if (typeof action.primaryWhen === "function") {
-          node.classList.toggle("primary", Boolean(action.primaryWhen(value)));
-        }
-      } else if (typeof action.selectedWhen === "function") {
-        /* 单选组：同一个 bind 键的多个按钮，用各自的 selectedWhen 决定谁高亮。
-         * 样式复用已有的 [aria-pressed="true"] 规则，不需要新 CSS。 */
-        node.setAttribute("aria-pressed", String(Boolean(action.selectedWhen(value))));
-      }
+      if (!hold && !toggle) return;
+      const pending = unconfirmed ? "待确认" : "";
+      node.title = pending;
       if (hold) {
         node.dataset.held = String(Boolean(held));
+        const position = held ? "按住" : "松开";
+        node.setAttribute("aria-description", pending ? position + " · " + pending : position);
         if (!held) contact.clear();
+      } else {
+        active = Boolean(value ?? spec.initial ?? false);
+        node.setAttribute("aria-pressed", String(active));
       }
     },
   };
@@ -164,7 +146,6 @@ function sliderView(document, id, action, request) {
   node.dataset.module = id;
   node.dataset.orientation = orientation;
   node.classList.toggle("wide", action.wide ?? orientation === "horizontal");
-  if (action.title) node.title = action.title;
   const heading = document.createElement("span");
   heading.className = "slider-heading";
   const name = document.createElement("span");
@@ -278,15 +259,6 @@ export function dataView(document, id, spec) {
   } };
 }
 
-/* 静态说明：放在控件旁边解释"这一步会发生什么"，
- * 比把所有操作写进 README 更靠近使用现场。 */
-export function noteView(document, spec) {
-  const node = document.createElement("p");
-  node.className = "module-note";
-  node.textContent = spec.text ?? "";
-  return { node };
-}
-
 export function statusView(document, spec) {
   const node = document.createElement("section");
   node.className = "panel status-panel";
@@ -305,36 +277,415 @@ export function statusView(document, spec) {
   };
 }
 
+export function alarmView(document, id, spec, request) {
+  const node = document.createElement("section");
+  node.className = "panel";
+  node.classList.toggle("wide", spec.wide ?? true);
+  const heading = document.createElement("h3");
+  heading.textContent = spec.label ?? id;
+  const list = document.createElement("div");
+  list.className = "alarm-list";
+  const empty = document.createElement("p");
+  empty.className = "alarm-empty";
+  empty.textContent = "当前无告警";
+  node.append(heading, list, empty);
+
+  let enabled = false;
+  let previous = "";
+  let acknowledgeButtons = [];
+  function update(read) {
+    const alarms = read(spec.source ?? "alarms");
+    const entries = Array.isArray(alarms) ? alarms.filter((alarm) => alarm && typeof alarm === "object") : [];
+    const snapshot = JSON.stringify(entries);
+    if (snapshot === previous) return;
+    previous = snapshot;
+    acknowledgeButtons = [];
+    empty.hidden = entries.length > 0;
+    list.replaceChildren(...entries.map((alarm) => {
+      const row = document.createElement("article");
+      row.className = "alarm-row";
+      row.dataset.severity = ["critical", "warning", "info"].includes(alarm.severity) ? alarm.severity : "info";
+      row.dataset.active = String(alarm.active !== false);
+      const top = document.createElement("div");
+      top.className = "alarm-meta";
+      const severity = document.createElement("span");
+      severity.textContent = ({ critical: "严重", warning: "警告", info: "提示" })[row.dataset.severity];
+      const code = document.createElement("span");
+      code.className = "alarm-code";
+      code.textContent = alarm.code ?? "";
+      const time = document.createElement("time");
+      const timestamp = alarm.timestamp ?? alarm.since;
+      time.textContent = typeof timestamp === "number" ?
+        new Date(timestamp).toLocaleTimeString("zh-CN", { hour12: false }) : String(timestamp ?? "");
+      top.append(severity, code, time);
+      const title = document.createElement("strong");
+      title.textContent = alarm.label ?? alarm.code ?? alarm.id ?? "设备告警";
+      const message = document.createElement("p");
+      message.textContent = alarm.message ?? "";
+      const state = document.createElement("span");
+      state.className = "alarm-state";
+      state.textContent = alarm.active === false ? "已恢复" : alarm.acknowledged ? "已确认" : "未确认";
+      top.append(state);
+      row.append(top, title, message);
+      if (typeof spec.acknowledge === "function" && !alarm.acknowledged) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "确认";
+        button.disabled = !enabled;
+        button.addEventListener("click", () => request({
+          label: "确认告警",
+          run: (api) => spec.acknowledge(api, alarm),
+        }));
+        acknowledgeButtons.push(button);
+        row.append(button);
+      }
+      return row;
+    }));
+  }
+
+  return {
+    node,
+    update,
+    enable(value) {
+      enabled = value;
+      for (const button of acknowledgeButtons) button.disabled = !enabled;
+    },
+  };
+}
+
+export function parameterView(document, id, spec, request) {
+  if (!Array.isArray(spec.parameters) || !spec.parameters.length) {
+    throw new Error("参数面板 " + id + " 需要 parameters。");
+  }
+  const node = document.createElement("section");
+  node.className = "panel parameter-panel";
+  node.classList.toggle("wide", spec.wide ?? true);
+  node.innerHTML = `
+    <div class="panel-heading">
+      <h3></h3>
+      <button type="button" disabled>读取设备</button>
+    </div>
+    <form novalidate>
+      <table class="parameter-table"></table>
+      <div class="parameter-footer">
+        <p class="parameter-feedback" role="status"></p>
+        <button type="button" disabled>撤销修改</button>
+        <button type="submit" class="primary" disabled>应用修改</button>
+      </div>
+    </form>`;
+  const heading = node.querySelector("h3");
+  heading.textContent = spec.label ?? id;
+  const readButton = node.querySelector(".panel-heading button");
+  const form = node.querySelector("form");
+  const undoButton = form.querySelector('button[type="button"]');
+  const applyButton = form.querySelector('button[type="submit"]');
+  const feedback = form.querySelector(".parameter-feedback");
+  const table = form.querySelector("table");
+  table.setAttribute("aria-label", heading.textContent);
+  const header = table.createTHead().insertRow();
+  for (const label of ["参数", "设备值", "新值"]) {
+    const cell = document.createElement("th");
+    cell.scope = "col";
+    cell.textContent = label;
+    header.append(cell);
+  }
+  const body = table.createTBody();
+  const keys = new Set();
+  const rows = spec.parameters.map((parameter) => {
+    if (!parameter || typeof parameter !== "object" || Array.isArray(parameter)) {
+      throw new Error("参数面板 " + id + " 中的参数格式无效。");
+    }
+    const { key, label = key, min, max, step = 1, unit } = parameter;
+    if (keys.has(key)) throw new Error("参数面板 " + id + " 中的键重复：" + key + "。");
+    if (typeof key !== "string" || !key || !Number.isFinite(step) || step <= 0 ||
+        (min !== undefined && !Number.isFinite(min)) || (max !== undefined && !Number.isFinite(max)) ||
+        (min !== undefined && max !== undefined && max <= min)) {
+      throw new Error("参数面板 " + id + " 中的参数范围无效。");
+    }
+    keys.add(key);
+    const row = body.insertRow();
+    const name = document.createElement("th");
+    name.scope = "row";
+    name.textContent = label;
+    row.append(name);
+    const current = row.insertCell();
+    current.className = "parameter-current";
+    const fieldCell = row.insertCell();
+    const field = document.createElement("input");
+    field.type = "number";
+    field.required = true;
+    field.step = step;
+    if (min !== undefined) field.min = min;
+    if (max !== undefined) field.max = max;
+    field.setAttribute("aria-label", label + "新值");
+    const fieldGroup = document.createElement("div");
+    fieldGroup.className = "parameter-entry";
+    fieldGroup.append(field);
+    if (unit) {
+      const unitLabel = document.createElement("span");
+      unitLabel.textContent = unit;
+      fieldGroup.append(unitLabel);
+    }
+    const status = document.createElement("span");
+    status.className = "parameter-status";
+    fieldGroup.append(status);
+    fieldCell.append(fieldGroup);
+    const entry = { key, label, unit, row, current, field, status, edited: false };
+    field.addEventListener("input", () => {
+      entry.edited = true;
+      report("");
+      updateActions();
+    });
+    field.addEventListener("blur", () => {
+      if (!isModified(entry)) entry.edited = false;
+    });
+    return entry;
+  });
+  let values;
+  let unconfirmed;
+  let canApply = false;
+
+  function isModified({ key, field, edited }) {
+    return edited && field.valueAsNumber !== values?.[key];
+  }
+
+  function syncInput({ key, field }, value) {
+    if (unconfirmed?.has(key)) return;
+    const text = Number.isFinite(value) ? String(value) : "";
+    if (field.value !== text || field.validity.badInput) field.value = text;
+  }
+
+  function updateActions() {
+    let count = 0;
+    for (const entry of rows) {
+      const modified = isModified(entry);
+      if (modified) count++;
+      entry.row.toggleAttribute("data-modified", modified);
+      const text = unconfirmed?.has(entry.key) ? "待确认" : modified ? "已修改" : "";
+      if (entry.status.textContent !== text) entry.status.textContent = text;
+    }
+    undoButton.disabled = applyButton.disabled = !canApply || !count;
+    const label = count ? "应用 " + count + " 项修改" : "应用修改";
+    if (applyButton.textContent !== label) applyButton.textContent = label;
+  }
+
+  function report(text, error = false) {
+    if (feedback.textContent !== text) feedback.textContent = text;
+    feedback.dataset.error = error;
+  }
+
+  async function reportOperation(api, progress, run) {
+    const clear = () => report("");
+    api.signal.addEventListener("abort", clear, { once: true });
+    report(progress);
+    try {
+      const message = await run();
+      if (!api.signal.aborted) report(message);
+    } catch (error) {
+      if (!api.signal.aborted) report(error?.message ?? String(error), true);
+      throw error;
+    } finally {
+      api.signal.removeEventListener("abort", clear);
+    }
+  }
+
+  const readAction = {
+    label: "读取设备参数",
+    readback: true,
+    run: (api) => reportOperation(api, "正在读取设备…", async () => {
+      await api.readback();
+      return "已更新设备值。";
+    }),
+  };
+  const writeAction = {
+    label: "应用参数修改",
+    run: (api, changes) => reportOperation(api, "正在写入并回读…", async () => {
+      const confirmed = await api.configure(changes);
+      const adjusted = [];
+      for (const entry of rows) {
+        if (!Object.hasOwn(changes, entry.key)) continue;
+        entry.edited = false;
+        if (confirmed[entry.key] !== changes[entry.key]) adjusted.push(entry.label);
+      }
+      return adjusted.length ? adjusted.join("、") + "以设备回读值为准。" : "修改已应用。";
+    }),
+  };
+  readButton.addEventListener("click", () => request(readAction));
+  undoButton.addEventListener("click", () => {
+    for (const entry of rows) {
+      entry.edited = false;
+      syncInput(entry, values?.[entry.key]);
+    }
+    report("");
+    updateActions();
+  });
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!canApply) return;
+    const modified = rows.filter(isModified);
+    if (!modified.length || modified.some(({ field }) => !field.reportValidity())) return;
+    request(writeAction, Object.fromEntries(modified.map(({ key, field }) => [key, field.valueAsNumber])));
+  });
+  return {
+    node,
+    readAction,
+    writeAction,
+    update({ values: nextValues, unconfirmed: pending, ready, canRead, canWrite }) {
+      values = nextValues;
+      unconfirmed = pending;
+      canApply = canWrite;
+      readButton.disabled = !canRead;
+      for (const entry of rows) {
+        const value = values?.[entry.key];
+        const text = valueText(value, entry.unit);
+        if (entry.current.textContent !== text) entry.current.textContent = text;
+        entry.field.disabled = !canApply;
+        if (!ready || (entry.field !== document.activeElement && !isModified(entry))) entry.edited = false;
+        if (!entry.edited) syncInput(entry, value);
+      }
+      if (!ready) report("");
+      updateActions();
+    },
+  };
+}
+
+export function diagnosticsView(document, spec) {
+  const node = document.createElement("section");
+  node.className = "panel diagnostics-panel";
+  node.classList.toggle("wide", spec.wide ?? true);
+  const heading = document.createElement("h3");
+  heading.textContent = spec.label ?? "通信诊断";
+  const grid = document.createElement("dl");
+  grid.className = "diagnostics-grid";
+  const fields = [
+    ["连接", "connected"], ["接收字节", "rxBytes"], ["发送字节", "txBytes"],
+    ["接收帧", "rxFrames"], ["发送帧", "txFrames"], ["最近响应", "lastResponseMs"],
+    ["平均响应", "averageResponseMs"], ["超时", "timeouts"],
+    ["解析错误", "parseErrors"], ["写入失败", "writeErrors"],
+  ].map(([label, key]) => {
+    const cell = definition(document, label, "—");
+    grid.append(cell);
+    return { key, output: cell.lastChild };
+  });
+  node.append(heading, grid);
+  return {
+    node,
+    update(stats = {}) {
+      for (const { key, output } of fields) {
+        const value = stats[key];
+        output.textContent = key === "connected" ? (value ? "已连接" : "未连接") :
+          value == null ? "—" : key.endsWith("Ms") ? formatValue(value) + " ms" : valueText(value);
+      }
+    },
+  };
+}
+
 export function consoleView(document, spec, send) {
   const node = document.createElement("details");
   node.className = "panel console";
   node.innerHTML = `
     <summary></summary>
+    <div class="console-actions">
+      <span role="status"></span>
+      <button type="button" disabled>复制接收内容</button>
+    </div>
     <pre aria-label="最近收发报文"></pre>
     <form>
-      <input aria-label="设备命令" placeholder="输入一条设备命令" autocomplete="off" spellcheck="false" required>
-      <button>发送</button>
+      <fieldset class="console-options">
+        <label>格式<select name="encoding" aria-label="发送格式">
+          <option value="text">文本</option>
+          <option value="hex">十六进制</option>
+        </select></label>
+        <label>结束符<select name="ending" aria-label="串口结束符">
+          <option value="crlf">CRLF</option>
+          <option value="lf">LF</option>
+          <option value="none">不追加</option>
+        </select></label>
+      </fieldset>
+      <input aria-label="串口或设备命令" placeholder="输入一条设备命令" autocomplete="off" spellcheck="false" required>
+      <button type="submit">发送</button>
+      <p class="console-feedback" role="status" aria-live="polite"></p>
     </form>`;
-  node.querySelector("summary").textContent = spec.label ?? "原始报文";
+  node.querySelector("summary").textContent = spec.label ?? "串口调试与报文";
   node.open = Boolean(spec.open);
   const form = node.querySelector("form");
-  form.hidden = !send;
+  const options = form.querySelector("fieldset");
   const input = form.querySelector("input");
-  const button = form.querySelector("button");
+  const sendButton = form.querySelector("button");
+  const encoding = form.elements.namedItem("encoding");
+  const ending = form.elements.namedItem("ending");
+  const feedback = form.querySelector(".console-feedback");
+  const copyButton = node.querySelector(".console-actions button");
+  const copyFeedback = node.querySelector(".console-actions [role=status]");
+  const output = node.querySelector("pre");
+  const encoder = new TextEncoder();
+  let messages = [];
+  let serialMode = false;
+  copyButton.addEventListener("click", async () => {
+    const text = messages.filter(({ mark }) => mark === "接收").map(({ text }) => text).join("\n");
+    copyFeedback.textContent = "";
+      copyFeedback.dataset.error = "false";
+    try {
+      await document.defaultView.navigator.clipboard.writeText(text);
+      copyFeedback.textContent = "已复制";
+    } catch {
+      copyFeedback.textContent = "复制失败，可手动选中报文复制。";
+        copyFeedback.dataset.error = "true";
+    }
+  });
+  function updateInputMode() {
+    input.placeholder = encoding.value === "hex" ? "例如 50 49 4E 47" :
+      serialMode ? "输入一条串口指令" : "输入一条设备命令";
+    ending.disabled = encoding.value === "hex";
+  }
+  encoding.addEventListener("change", updateInputMode);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    const text = input.value.trim();
-    if (text) send?.(text);
+    const text = input.value;
+    if (!text) return;
+    let bytes;
+    let display;
+    if (encoding.value === "hex") {
+      const compact = text.replace(/\s+/g, "");
+      if (!compact || compact.length % 2 || !/^[\da-f]+$/i.test(compact)) {
+        feedback.textContent = "十六进制指令需由偶数个十六进制字符组成。";
+        feedback.dataset.error = "true";
+        return;
+      }
+      bytes = Uint8Array.from({ length: compact.length / 2 }, (_, index) =>
+        Number.parseInt(compact.slice(index * 2, index * 2 + 2), 16));
+      display = "HEX " + Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0").toUpperCase()).join(" ");
+    } else {
+      const suffix = { crlf: "\r\n", lf: "\n", none: "" }[ending.value];
+      bytes = encoder.encode(text + suffix);
+      display = text + (ending.value === "crlf" ? " [CRLF]" : ending.value === "lf" ? " [LF]" : "");
+    }
+    if (send?.({ text, bytes, display, encoding: encoding.value })) {
+      input.value = "";
+      feedback.textContent = "指令已提交。";
+      feedback.dataset.error = "false";
+    } else {
+      feedback.textContent = "当前连接不可发送。";
+      feedback.dataset.error = "true";
+    }
   });
-  const output = node.querySelector("pre");
   return {
     node,
-    enable(enabled) {
-      input.disabled = button.disabled = !enabled;
+    enable(enabled, { serial, command }) {
+      serialMode = serial;
+      form.hidden = !serial && !command;
+      options.hidden = !serial;
+      if (!serial && encoding.value !== "text") {
+        encoding.value = "text";
+      }
+      updateInputMode();
+      input.disabled = sendButton.disabled = !enabled;
     },
-    update(messages) {
+    update(entries) {
       if (!node.open) return;
-      output.textContent = messages.join("\n");
+      messages = entries;
+      copyButton.disabled = !messages.some(({ mark }) => mark === "接收");
+      output.textContent = messages.map(({ mark, text }) => mark + "  " + text).join("\n");
       output.scrollTop = output.scrollHeight;
     },
   };

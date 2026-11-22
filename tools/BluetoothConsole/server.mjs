@@ -1,17 +1,26 @@
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { adapters } from "./adapters/index.mjs";
+import { serveNetwork } from "./lib/network.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
-const configuredPort = process.env.BLUETOOTH_CONSOLE_PORT;
+const appName = "kimy Device Console";
+const configuredPort = process.env.DEVICE_CONSOLE_PORT ??
+  process.env.PID_VISUALIZER_PORT ?? process.env.BLUETOOTH_CONSOLE_PORT;
 const defaultPort = 8765;
-let port = Number(configuredPort ?? defaultPort);
+/* 环境变量写错（非数字/超范围）时回落到默认端口：
+ * 直接把 NaN 交给 listen 会同步抛 ERR_SOCKET_BAD_PORT，连下面的 error 回调都进不去。 */
+const requestedPort = Number(configuredPort);
+let port = Number.isInteger(requestedPort) && requestedPort > 0 && requestedPort < 65536
+  ? requestedPort : defaultPort;
 let address = "http://127.0.0.1:" + port;
-const logsDir = process.env.BLUETOOTH_CONSOLE_LOGS ?? join(root, "logs");
-const serverVersion = "5";
+const logsDir = process.env.DEVICE_CONSOLE_LOGS ??
+  process.env.PID_VISUALIZER_LOGS ?? process.env.BLUETOOTH_CONSOLE_LOGS ?? join(root, "logs");
+const serverId = "8-" + createHash("sha256").update(JSON.stringify([root, resolve(logsDir)])).digest("hex");
 const moduleType = "text/javascript; charset=utf-8";
 const staticFiles = {
   "index.html": "text/html; charset=utf-8",
@@ -21,7 +30,6 @@ const staticFiles = {
   "lib/graphics.mjs": moduleType,
   "lib/transport.mjs": moduleType,
   "lib/telemetry.mjs": moduleType,
-  "lib/terminal.mjs": moduleType,
 };
 const assetPrefix = "/adapters/assets/";
 const assetsDir = join(root, "adapters", "assets");
@@ -98,12 +106,13 @@ async function saveLogs(data) {
 const server = createServer(async (request, response) => {
   response.setHeader("Cache-Control", "no-store");
   response.setHeader("X-Content-Type-Options", "nosniff");
-  response.setHeader("X-Bluetooth-Console", serverVersion);
+  response.setHeader("X-Device-Console", serverId);
   if (!["127.0.0.1:" + port, "localhost:" + port].includes(request.headers.host)) {
     return json(response, 403, { error: "请通过本机网址打开。" });
   }
   try {
-    const pathname = new URL(request.url, address).pathname;
+    const url = new URL(request.url, address);
+    const { pathname } = url;
     if (request.method === "GET" && pathname.startsWith(assetPrefix)) return await serveAsset(pathname, response);
     const file = pathname === "/" ? "index.html" : pathname.slice(1);
     const type = Object.hasOwn(staticFiles, file) ? staticFiles[file] :
@@ -119,8 +128,15 @@ const server = createServer(async (request, response) => {
       const values = await Promise.all(sources.map(async ([key, path]) => [key, await readFile(resolve(root, path), "utf8")]));
       return json(response, 200, Object.fromEntries(values));
     }
+    const localOrigin = [address, "http://localhost:" + port].includes(request.headers.origin);
+    if (request.method === "POST" && pathname.startsWith("/api/transports/")) {
+      if (!localOrigin || request.headers["content-type"] !== "application/octet-stream") {
+        return json(response, 403, { error: "请从本地界面连接设备。" });
+      }
+      return await serveNetwork(request, response, url, adapters, json);
+    }
     if (request.method === "POST" && pathname === "/api/logs") {
-      if (![address, "http://localhost:" + port].includes(request.headers.origin) ||
+      if (!localOrigin ||
           request.headers["content-type"] !== "application/json") {
         return json(response, 403, { error: "请从控制台保存。" });
       }
@@ -139,6 +155,7 @@ const server = createServer(async (request, response) => {
     }
     return json(response, 404, { error: "找不到该资源。" });
   } catch (error) {
+    if (response.destroyed) return;
     return json(response, error.code === "ENOENT" ? 404 : 500, {
       error: error.code === "ENOENT" ? "找不到请求的文件。" : error.message,
     });
@@ -155,13 +172,12 @@ function openBrowser() {
 server.on("error", async (error) => {
   if (error.code === "EADDRINUSE") {
     const active = await fetch(address, { signal: AbortSignal.timeout(1500) }).catch(() => null);
-    const version = active?.headers.get("x-bluetooth-console");
-    if (version === serverVersion) {
-      console.log("BalanceCar 控制台已运行  " + address);
+    if (active?.headers.get("x-device-console") === serverId) {
+      console.log(appName + " 已运行  " + address);
       if (shouldOpen) openBrowser();
       return;
     }
-    if (["1", "2", "3", "4"].includes(version) && configuredPort === undefined && port === defaultPort) {
+    if (configuredPort === undefined && port === defaultPort) {
       port++;
       address = "http://127.0.0.1:" + port;
       server.listen(port, "127.0.0.1");
@@ -172,7 +188,9 @@ server.on("error", async (error) => {
   process.exitCode = 1;
 });
 server.on("listening", () => {
-  console.log("BalanceCar 控制台已启动  " + address);
+  port = server.address().port;
+  address = "http://127.0.0.1:" + port;
+  console.log(appName + " 已启动  " + address);
   if (shouldOpen) openBrowser();
 });
 server.listen(port, "127.0.0.1");
