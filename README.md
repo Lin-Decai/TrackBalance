@@ -221,12 +221,69 @@ Debug 下装不下 63K，Release 只有 51892 B（80%）。
 
 ## 目录
 
-    App/             手写代码（14 个模块，含 settings 参数掉电保存、map_track 地图循迹）
-    Core/            CubeMX 生成的 main / gpio / i2c / tim / usart / it
-    Drivers/         STM32F1 HAL 和 CMSIS
-    cmake/           工具链文件和 CubeMX 源文件清单
-    tests/           主机侧单元测试
-    tools/           上位机：BluetoothConsole 网页版、BalanceCarControl C# 版
+```
+BalanceCar/
+├── BalanceCar.ioc              CubeMX 工程配置（时钟已同步到 HSE 72MHz）
+├── CMakeLists.txt              构建入口：源文件清单 + 编译选项
+├── CMakePresets.json           Debug(-O0) / Release(-Os) 预设；**烧录用 Release**
+├── STM32F103XX_FLASH.ld        链接脚本；FLASH 只给 63K，最后一页留给参数
+├── startup_stm32f103xb.s       启动文件
+│
+├── App/                        ★ 全部手写代码（14 个模块）
+│   ├── app_main.c/.h           调度：10ms 控制拍；三环调用顺序；★两种循迹模式的唯一仲裁点
+│   ├── app_config.h            硬件常量（PWM 周期、限幅、保护阈值），不放可调参数
+│   ├── param.c/.h              全部可调参数（含地图循迹的 M_* 六项），掉电靠 settings 保存
+│   ├── motor.c/.h              TIM1 四路 PWM → DRV8833，负占空比 = 前进
+│   ├── encoder.c/.h            TIM2/TIM3 编码器（TI12 四倍频），右轮取反
+│   ├── photoelectric.c/.h      五路 TCRT5000 → 位图 / 加权偏差 / 丢线标志
+│   ├── imu_bmi320.c/.h         I2C 读 BMI320，初始化重试、总线恢复、零偏标定
+│   ├── attitude.c/.h           互补滤波 → 俯仰角与角速度
+│   ├── pid.c/.h                位置式 PID（条件积分、微分作用在测量值、OutOffset 死区补偿）
+│   ├── balance.c/.h            角度环 100Hz + 速度环 20Hz + 转向环 20Hz → 左右占空比
+│   ├── line_track.c/.h         ★循迹方式一：纯感知（五路光电 PD + 丢线搜索 + 环岛）
+│   ├── map_track.c/.h          ★循迹方式二：预建图（里程+陀螺推算 → Pure Pursuit，可选光电闭环）
+│   ├── led.c/.h                PC13 软件 PWM 状态指示（待机/平衡/循迹/停止/故障）
+│   ├── comm.c/.h               蓝牙命令解析、环形缓冲中断收发、STATUS/PID 遥测
+│   └── settings.c/.h           参数掉电保存（Flash 最后一页，magic+版本+校验）
+│
+├── Core/                       CubeMX 生成，只动 USER CODE 区域
+│   ├── Src/  main.c, gpio.c, i2c.c, tim.c, usart.c, stm32f1xx_it.c…
+│   └── Inc/  main.h, stm32f1xx_hal_conf.h…
+│
+├── Drivers/                    ST / ARM 官方文件，不改
+│   ├── STM32F1xx_HAL_Driver/   HAL 驱动
+│   └── CMSIS/                  Device + Include（DSP/Lib/NN 已在 .gitignore 排除）
+│
+├── cmake/                      gcc-arm-none-eabi 工具链文件 + CubeMX 源文件清单
+│
+├── tests/                      主机侧单元测试（不需要硬件）
+│   ├── test_control.c          6 组断言：PID、驱动符号、光电、循迹、地图推算
+│   ├── run_host_tests.ps1      gcc 直接编译控制模块并跑断言
+│   └── stubs/                  主机侧的 HAL/GPIO 桩
+│
+└── tools/                      上位机（PC 端）
+    ├── BluetoothConsole/       ★网页版调参台（同学维护）：地图可视化、选点下发、PID 曲线
+    │   ├── index.html / server.mjs / start.cmd
+    │   ├── adapters/           协议层：把「STATUS/PID/MODE/MAPP…」翻译成界面语义
+    │   └── lib/                串口传输、遥测绘图、样式
+    ├── track/                  ★赛道中心线模型：track.json（米制坐标）+ dxf + png
+    ├── BalanceCarControl.cs/.exe   旧的 C# 上位机，备用
+    └── logs/                   上位机采集的 CSV/日志（已 .gitignore）
+```
+
+**两条循迹路径的关系**（这是本工程最需要看懂的一点）：
+
+```
+             ┌── line_track.c   纯感知：五路光电 → PD → 目标速差
+   app_main ─┤                                    ↘
+             └── map_track.c    地图  ：里程+陀螺 → Pure Pursuit → 目标速差
+                                                          ↓
+                                       Balance_SetLineSteer/Speed（同一接口）
+                                                          ↓
+                                              balance.c 转向环 → DRV8833
+```
+
+两者输出**同样的单位**，所以 `balance.c` 完全不参与选择；切换只发生在 `app_main.c` 的一处 `if`。
 
 ## 其他
 
