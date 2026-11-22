@@ -62,13 +62,19 @@ def resample_closed(core, step):
     return out
 
 
-def smooth_closed(pts, iterations):
-    """1/4-1/2-1/4 卷积，闭环。直道不变形，拐角被抹成圆弧。"""
+def smooth_closed(pts, iterations, pinned):
+    """1/4-1/2-1/4 卷积，闭环。直道不变形，拐角被抹成圆弧。
+
+    pinned 里的下标在每一轮都保持原值 —— 用来钉住 J1/J2 这类环岛交点，
+    否则平滑会把交点一起抹圆，环岛看起来就和主线脱节了。"""
     n = len(pts)
     cur = list(pts)
     for _ in range(iterations):
         nxt = []
         for i in range(n):
+            if i in pinned:
+                nxt.append(cur[i])
+                continue
             a = cur[(i - 1) % n]
             b = cur[i]
             c = cur[(i + 1) % n]
@@ -99,11 +105,16 @@ def polyline_length(points):
                for i in range(len(points) - 1))
 
 
-def build_loop(core, sigma, spacing):
+def build_loop(core, sigma, spacing, pins):
     dense = resample_closed(core, 20.0)
+    pinned = set()
+    for pin in pins:
+        best = min(range(len(dense)),
+                   key=lambda i: math.hypot(dense[i][0] - pin[0], dense[i][1] - pin[1]))
+        pinned.add(best)
     # sigma 与迭代次数的关系：1/4-1/2-1/4 卷积 n 次 ≈ 方差 n/2 个采样格
     iterations = max(1, int(round(2.0 * (sigma / 20.0) ** 2)))
-    smoothed = smooth_closed(dense, iterations)
+    smoothed = smooth_closed(dense, iterations, pinned)
     pts = resample_closed(smoothed, spacing)
 
     closed_raw = list(core) + [core[0]]
@@ -145,20 +156,31 @@ def emit_c_header(loops):
 
 
 def emit_js(loops):
+    def arr(points):
+        return ", ".join("[%.4f, %.4f]" % (x / 1000.0, y / 1000.0) for x, y in points)
+
     out = ["/* 赛道中心线，由 tools/track/round_corners.py 从 track.json 生成，单位 m。",
-           " * 尖角已平滑成圆弧；arcs 标记被改动过的弧段范围（可视化里画成浅灰），",
-           " * 闭环首尾重合。 */",
+           " *",
+           " * loops    ：原始折线（点选结果），可视化里是黑色主线，点它发 MPOS",
+           " * smoothed ：平滑后的中心线，可视化里用浅灰色叠在上面，不可点选",
+           " *            （固件用的是这一条；原图不动，方便对照改圆了多少）",
+           " * J1/J2 交点在平滑时被钉住，环岛仍然精确接在交点上。 */",
            "export const loops = ["]
     for lp in loops:
-        pts = ", ".join("[%.4f, %.4f]" % (x / 1000.0, y / 1000.0) for x, y in lp["points"])
-        arcs = ", ".join("[%d, %d]" % (s, e) for s, e in lp["arcs"])
         out.append("  {")
         out.append('    id: "%s", label: "%s",' % (lp["id"], lp["label"]))
-        out.append("    points: [%s]," % pts)
-        out.append("    arcs: [%s]," % arcs)
+        out.append("    points: [%s]," % arr(lp["raw_points"]))
         out.append("  },")
     out.append("];")
-    return "\n".join(out) + "\n"
+    out.append("")
+    out.append("export const smoothed = [")
+    for lp in loops:
+        out.append("  {")
+        out.append('    id: "%s", label: "%s",' % (lp["id"], lp["label"]))
+        out.append("    points: [%s]," % arr(lp["points"]))
+        out.append("  },")
+    out.append("];")
+    return chr(10).join(out) + chr(10)
 
 
 def main():
@@ -171,15 +193,20 @@ def main():
         data = json.load(f)
     nodes = data["nodes"]
 
+    # J1/J2 交点坐标：平滑时钉住，避免环岛与主线脱开
+    pins = [(nodes[n][0] * 1000.0, nodes[n][1] * 1000.0)
+            for n in data.get("junction_nodes", [])]
+
     loops = []
     for index, lp in enumerate(data["loops"]):
         core = [(nodes[n][0] * 1000.0, nodes[n][1] * 1000.0) for n in lp["nodes"]]
         if math.hypot(core[0][0] - core[-1][0], core[0][1] - core[-1][1]) < 1e-6:
             core = core[:-1]
-        pts, arcs = build_loop(core, args.sigma, args.spacing)
+        pts, arcs = build_loop(core, args.sigma, args.spacing, pins)
         ident, c_name = IDS[index] if index < len(IDS) else ("loop%d" % index, "kLoop%d" % index)
         loops.append({"id": ident, "label": lp["name"], "c_name": c_name,
                       "points": pts, "arcs": arcs,
+                      "raw_points": core + [core[0]],
                       "raw_len": polyline_length(core + [core[0]])})
 
     with io.open(C_HEADER, "w", encoding="utf-8", newline="\n") as f:

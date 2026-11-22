@@ -1,6 +1,6 @@
 /* BalanceCar 自平衡循迹小车。文本命令表见 App/comm.c，
  * 参数默认值见 App/param.c 与 App/line_track.c。 */
-import { loops as trackLoops } from "./track.mjs";
+import { loops as trackLoops, smoothed as trackSmoothed } from "./track.mjs";
 
 /* ---- 协议 ---------------------------------------------------------------- */
 
@@ -222,8 +222,10 @@ const area = (points) => points.reduce((sum, [x, y], index) => {
   const [nextX, nextY] = points[(index + 1) % points.length];
   return sum + (x * nextY - nextX * y);
 }, 0) / 2;
-const loops = trackLoops.map((loop) =>
-  (area(loop.points) > 0 ? loop : { ...loop, points: [...loop.points].reverse() }));
+const ccw = (loop) => (area(loop.points) > 0 ? loop : { ...loop, points: [...loop.points].reverse() });
+const loops = trackLoops.map(ccw);
+/* 平滑后的中心线（固件实际用的那条），只在图上用浅灰叠一层，不可点选 */
+const smoothedLoops = trackSmoothed.map(ccw);
 
 /* ---- 路段分类 ------------------------------------------------------------ */
 
@@ -444,12 +446,15 @@ export const balance = {
           /* 主线可点选（run: setPose）；圆角弧段再叠一条浅灰、不可点的线，
            * 让人一眼看出哪些地方是把尖角改圆的。 */
           lines: [
+            /* 黑色主线 = 原始点选折线，点它发 MPOS */
             ...loops.map((loop) => ({ ...loop, run: setPose })),
-            ...loops.flatMap((loop) => loop.arcs.map(([start, end]) => ({
-              id: loop.id + "-arc-" + start,
-              points: loop.points.slice(start, end + 1),
+            /* 浅灰 = 平滑后的中心线（固件实际跟踪的那条），只显示不响应点击 */
+            ...smoothedLoops.map((loop) => ({
+              id: loop.id + "-smooth",
+              label: loop.label + "（平滑）",
+              points: loop.points,
               muted: true, static: true,
-            }))),
+            })),
           ],
           points: [
             { id: "J1", label: "J1", x: 1.414, y: 2.134, radius: 5 },
