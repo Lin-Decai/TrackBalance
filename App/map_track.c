@@ -128,6 +128,8 @@ static int8_t   s_rev_force = -1;      /* -1 自动判断，0/1 由上位机指�
 static uint16_t s_path_n;
 static MapStatus s_st;
 static uint32_t s_last_ms;
+static uint32_t s_run_ms;              /* 发车时刻，用于速度斜坡 */
+#define MAP_START_RAMP_MS 600U        /* 发车后 600ms 内把目标速度从 0 拉到设定值 */
 
 /* 位姿（单位 mm / 度），航向逆时针为正 */
 static float s_x;
@@ -268,6 +270,7 @@ void Map_Init(void)
 void Map_RunStart(void)
 {
     s_run = 1U;
+    s_run_ms = 0U;          /* 第一拍 Map_Step 里记时刻 */
     s_st.running = 1U;
     s_st.finished = 0U;
     s_last_ms = 0U;
@@ -643,6 +646,18 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             /* ---------- 6. 可选的五路光电横向修正 ---------- */
             if ((s_st.mode == MAP_HYBRID) && (photo != 0) && (photo->lost == 0U)) {
                 steer += g_params.map_kpos * (float)photo->pos;
+            }
+
+            /* ---------- 发车速度斜坡 ----------
+             * 没有斜坡时，START 一按目标速度就从 0 跳到 8（计数/10ms），
+             * 速度环直接把倾角目标打满，车会突然窜出去失去控制。 */
+            if (s_run != 0U) {
+                float ramp;
+                if (s_run_ms == 0U) {
+                    s_run_ms = now_ms;
+                }
+                ramp = (float)(now_ms - s_run_ms) / (float)MAP_START_RAMP_MS;
+                speed *= clampf(ramp, 0.0f, 1.0f);
             }
 
             /* ---------- 限幅：差速不能超过平均速度，否则内轮反转 ---------- */

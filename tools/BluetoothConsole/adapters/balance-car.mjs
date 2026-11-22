@@ -217,10 +217,11 @@ async function setMode(api, mode) {
 /* STOP 现在能独立停住地图模式（固件的 Map_RunStop），不需要先退回光电，
  * 所以不再发 MODE 0 —— 否则停完车选中的模式就丢了，下次还得重选。 */
 async function stopRun(api) {
-  await expect(api, "STOP", "OK STOP ", true);
-  /* 固件的 STOP 是软停：回执到达时车可能还在减速。
-   * 不抢先改 runOn，等 STATUS 的 RUN=0 再切回「发车」。 */
-  return { message: "正在停车，平衡保持。" };
+  /* 停车是安全操作：直接下发，不等回执。
+   * 原来 await expect(...) 要等 OK STOP，链路一忙就卡住 ——
+   * 按钮一直显示"待确认"，车却还在跑，这是不能接受的。 */
+  api.send("STOP");
+  return { message: "已发送停车，平衡保持（请确认车已停住）。" };
 }
 
 /* 命令成功后立即回填开关状态，不必等下一轮 STATUS：
