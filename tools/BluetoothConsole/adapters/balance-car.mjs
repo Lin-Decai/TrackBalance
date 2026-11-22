@@ -158,6 +158,7 @@ const balanceKeys = {
   /* 环岛参数：之前没登记，「下发配置」不会刷它们，只能一条条 SET */
   ring_speed: "R_SPEED", ring_radius_mm: "R_RADIUS", ring_speed_k: "R_SK",
   ring_cool_ms: "R_COOL", ring_timeout_ms: "R_TMO", ring_straight_ms: "R_STRAIGHT",
+  ring_delay_ms: "R_DELAY",
 };
 const trackingKeys = {
   kp: "L_KP", kd: "L_KD", kd_yaw: "L_KDYAW", pos_alpha: "L_POSA", d_alpha: "L_DA", pos_dead: "L_DEAD",

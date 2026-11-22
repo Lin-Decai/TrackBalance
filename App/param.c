@@ -83,6 +83,9 @@ void Param_Init(void)
     g_params.ring_cool_ms = 30000U;
     /* 跑完 360° 后先盲走直行 3 秒，把车带离 Y 口再恢复感知 */
     g_params.ring_straight_ms = 3000U;
+    /* 识别到 Y 口后先直行 0.5s 再开始跑圆：Y 口的尖角在识别点前方一点，
+     * 立刻转会比实际入口早，车会切到环内侧。 */
+    g_params.ring_delay_ms = 500U;
 
     /* ---- 预建图循迹（map_track）---- */
     g_params.map_cpm = 3.410f;

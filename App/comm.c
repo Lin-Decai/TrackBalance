@@ -376,6 +376,12 @@ static void comm_set(const char *arg)
             return;
         }
         g_params.ring_straight_ms = (uint32_t)v;
+    } else if (strcmp(key, "R_DELAY") == 0) {
+        if (v < 0.0f || v > 3000.0f) {
+            Comm_SendText("ERR R_DELAY 0..3000 ms\r\n");
+            return;
+        }
+        g_params.ring_delay_ms = (uint32_t)v;
     } else if (strcmp(key, "R_RADIUS") == 0) {
         if (v < 100.0f || v > 800.0f) {
             Comm_SendText("ERR R_RADIUS 100..800\r\n");
@@ -553,13 +559,13 @@ static void comm_command(const char *text)
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
                        "PARAM R_SPEED=%.1f R_RADIUS=%.0f R_SK=%.2f R_COOL=%u "
-                       "R_TMO=%u R_STRAIGHT=%u\r\n",
+                       "R_TMO=%u R_STRAIGHT=%u R_DELAY=%u\r\n",
                        (double)g_params.ring_speed,
                        (double)g_params.ring_radius_mm,
                        (double)g_params.ring_speed_k,
                        (unsigned)g_params.ring_cool_ms,
                        (unsigned)g_params.ring_timeout_ms,
-                       (unsigned)g_params.ring_straight_ms);
+                       (unsigned)g_params.ring_straight_ms, (unsigned)g_params.ring_delay_ms);
         Comm_SendText(msg);
     } else if (strcmp(text, "PID") == 0) {
         comm_pid_report();
