@@ -59,7 +59,8 @@ void Param_Init(void)
     g_params.map_cpm = 3.410f;
     /* 2026-11-22 实测：轮距 195mm（左右轮接地点中心距）。 */
     g_params.map_track_mm = 195.0f;
-    g_params.map_ld_mm = 80.0f;
+    /* 前视距离 200mm：Ld=80 时小偏差就会算出超大曲率，请求量超限幅 8 倍。 */
+    g_params.map_ld_mm = 200.0f;
     g_params.map_kff = 0.7f;
     g_params.map_kpos = 0.15f;
     g_params.map_speed = 8.0f;

@@ -84,6 +84,13 @@ static float cos_deg(float d)
 #define MAP_FINISH_MM 60.0f    /* 距终点这么近就认为走完了 */
 #define MAP_DIF_RATIO 0.8f     /* 差速 / 平均速度 上限，保证内轮不反转 */
 
+/* 曲率上限：半径不小于 250mm。
+ * 实测 Ld=80 时，偏 100mm 就能算出 κ=0.031（半径 32mm），换算成速差要 ±22，
+ * 被 0.8×speed 削到 ±2.9 —— 请求量是允许量的 8 倍，"一出手就满舵"，
+ * 车必然冲过头再反向满舵，表现为左右甩。
+ * 而本车物理最小半径就是 轮距/0.8 ≈ 244mm，算得再大也做不到，所以直接截断。 */
+#define MAP_KAPPA_MAX (1.0f / 250.0f)
+
 /* loop Main: 37 pts (closed), length 14.803 m */
 static const int16_t kMain[37][2] = {
     { 1414, 2134},   /* J1 */
@@ -126,14 +133,16 @@ static const int16_t kMain[37][2] = {
 };
 
 /* loop Left: 7 pts (closed), length 1.924 m */
+/* loop Left: 已反转成逆时针，与上位机 tools/BluetoothConsole/adapters/track.mjs
+ * 一致（上位机把负面积的环统一 reverse 后显示/点选）。 */
 static const int16_t kLeft[7][2] = {
-    { 1414, 2134},   /* J1 */
-    { 1668, 1857},   /* L01 */
-    { 1640, 1586},   /* L02 */
-    { 1371, 1439},   /* L03 */
-    { 1109, 1612},   /* L04 */
-    { 1134, 1902},   /* L05 */
-    { 1414, 2134},   /* J1 (closed) */
+    { 1134, 1902},
+    { 1109, 1612},
+    { 1371, 1439},
+    { 1640, 1586},
+    { 1668, 1857},
+    { 1414, 2134},
+    { 1134, 1902},
 };
 
 /* loop Right: 7 pts (closed), length 1.989 m */
@@ -527,6 +536,11 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             sn = sin_deg(s_hd);
             left_mm = (-dx * sn) + (dy * c);
             kappa = 2.0f * left_mm / (ld * ld);
+            if (kappa > MAP_KAPPA_MAX) {
+                kappa = MAP_KAPPA_MAX;
+            } else if (kappa < -MAP_KAPPA_MAX) {
+                kappa = -MAP_KAPPA_MAX;
+            }
             s_st.kappa = kappa;
 
             /* ---------- 7'. 先按曲率减速（下面算 v 要用到）---------- */
