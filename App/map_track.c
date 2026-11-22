@@ -175,6 +175,7 @@ static uint16_t s_n;
 
 /* 当前实际使用的路径：指向手工缓冲或内置环线 */
 static const int16_t (*s_path)[2];
+static uint8_t  s_rev;                 /* 1 = 逆着点序走（上位机选了另一个环绕方向） */
 static uint16_t s_path_n;
 static MapStatus s_st;
 static uint32_t s_last_ms;
@@ -210,6 +211,12 @@ static float sqrt_f(float x)
         r = 0.5f * (r + (x / r));
     }
     return r;
+}
+
+/* 按"实际行驶方向"取第 i 个路径点：s_rev=1 时把点序倒过来用。 */
+static const int16_t *map_pt(uint16_t i)
+{
+    return s_rev != 0U ? s_path[s_path_n - 1U - i] : s_path[i];
 }
 
 static float map_cpm(void)
@@ -263,7 +270,24 @@ static void map_select_loop(float x, float y)
 
     s_path = best_pts;
     s_path_n = best_n;
-    s_st.wp = best_i;
+
+    /* 上位机的"顺时针/逆时针"只是把车头掉 180°；这里用车头朝向与该线段正向的
+     * 点积判断行驶方向：点积为负说明车头朝的是点序的反方向，就把路径倒着用。
+     * 这样两种环绕方向都能跑，上位机协议不用改。 */
+    {
+        float ax = (float)best_pts[best_i][0];
+        float ay = (float)best_pts[best_i][1];
+        float ex = (float)best_pts[best_i + 1U][0] - ax;
+        float ey = (float)best_pts[best_i + 1U][1] - ay;
+        float dot = (ex * cos_deg(s_hd)) + (ey * sin_deg(s_hd));
+        s_rev = (dot < 0.0f) ? 1U : 0U;
+    }
+
+    if (s_rev != 0U) {
+        s_st.wp = (uint16_t)((best_n >= 2U) ? (best_n - 2U - best_i) : 0U);
+    } else {
+        s_st.wp = best_i;
+    }
 }
 
 void Map_Init(void)
@@ -439,10 +463,12 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
 
         /* ① 全局找最近点（37 段，10ms 一次，开销可忽略） */
         for (uint16_t k = 0U; (k + 1U) < s_path_n; ++k) {
-            float ax = (float)s_path[k][0];
-            float ay = (float)s_path[k][1];
-            float ex = (float)s_path[k + 1U][0] - ax;
-            float ey = (float)s_path[k + 1U][1] - ay;
+            const int16_t *pk = map_pt(k);
+            const int16_t *pk1 = map_pt((uint16_t)(k + 1U));
+            float ax = (float)pk[0];
+            float ay = (float)pk[1];
+            float ex = (float)pk1[0] - ax;
+            float ey = (float)pk1[1] - ay;
             float tx = s_x - ax;
             float ty = s_y - ay;
             float den = (ex * ex) + (ey * ey);
@@ -467,13 +493,18 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
         }
         s_st.wp = seg;
 
-        cx = (float)s_path[seg][0] + (seg_t * ((float)s_path[seg + 1U][0] - (float)s_path[seg][0]));
-        cy = (float)s_path[seg][1] + (seg_t * ((float)s_path[seg + 1U][1] - (float)s_path[seg][1]));
+        {
+            const int16_t *pa = map_pt(seg);
+            const int16_t *pb = map_pt((uint16_t)(seg + 1U));
+            cx = (float)pa[0] + (seg_t * ((float)pb[0] - (float)pa[0]));
+            cy = (float)pa[1] + (seg_t * ((float)pb[1] - (float)pa[1]));
+        }
 
         /* ② 终点：已经走到最后一段且离末点足够近 */
         if ((seg + 1U) >= (s_path_n - 1U)) {
-            float ex = (float)s_path[s_path_n - 1U][0] - s_x;
-            float ey = (float)s_path[s_path_n - 1U][1] - s_y;
+            const int16_t *pl = map_pt((uint16_t)(s_path_n - 1U));
+            float ex = (float)pl[0] - s_x;
+            float ey = (float)pl[1] - s_y;
             if (((ex * ex) + (ey * ey)) < (MAP_FINISH_MM * MAP_FINISH_MM)) {
                 s_st.finished = 1U;
                 return;
@@ -492,8 +523,9 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             if (nxt >= s_path_n) {
                 break;                  /* 到路径末尾还没走够 Ld：就用当前点 */
             }
-            nx = (float)s_path[nxt][0];
-            ny = (float)s_path[nxt][1];
+            const int16_t *pn = map_pt(nxt);
+            nx = (float)pn[0];
+            ny = (float)pn[1];
             sl = sqrt_f(((nx - cx) * (nx - cx)) + ((ny - cy) * (ny - cy)));
             if (sl <= 0.5f) {
                 i = nxt;
