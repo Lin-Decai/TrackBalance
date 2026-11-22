@@ -404,6 +404,29 @@ export function mountPidVisualizer(root, adapters, { readSources, saveLogs, paus
     } else if (spec.type === "note") {
       widget = noteView(document, spec);
       widget.node.classList.toggle("wide", spec.wide ?? true);
+    } else if (spec.type === "stack") {
+      /* 把一个面板的模块竖着叠成一栏，用于"左侧控制、右侧地图"这类两栏布局。 */
+      const node = document.createElement("div");
+      node.className = "module-stack" + (spec.card ? " card" : "");
+      if (spec.label) {
+        const title = document.createElement("h3");
+        title.className = "stack-title";
+        title.textContent = spec.label;
+        node.append(title);
+      }
+      const stackColumns = spec.columns ?? 1;
+      if (!Number.isInteger(stackColumns) || stackColumns < 1) {
+        throw new Error("堆叠模块 " + id + " 的列数无效。");
+      }
+      node.style.setProperty("--stack-columns", stackColumns);
+      for (const [childId, entry] of Object.entries(spec.modules ?? {})) {
+        const reference = typeof entry === "string";
+        const childSpec = reference ? selected.modules?.[entry] : entry;
+        if (!childSpec) throw new Error("堆叠模块 " + id + " 引用了未注册的组件 " + entry + "。");
+        node.append(mountModule(panel, reference ? entry : childId, childSpec, reference ? entry : childId));
+      }
+      widget = { node };
+      widget.node.classList.toggle("wide", Boolean(spec.wide));
     } else if (spec.type === "xy") {
       widget = xyView(document, id, spec, requestControl, (action) => canRun(connected, action));
       panel.data.push(widget);

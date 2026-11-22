@@ -297,7 +297,38 @@
 .pid-visualizer .main-panel > h2 { font-size: 18px; }
 .pid-visualizer .main-panel .module-grid { gap: 10px; }
 /* 主区的按钮不跟着一行里最高的卡片拉伸，方向切换这类单按钮保持正常高度。 */
-.pid-visualizer .main-panel .module-grid > button { align-self: start; }
+.pid-visualizer .main-panel .module-grid > button { align-self: start; justify-self: start; }
+/* 两栏面板里的纵向堆叠：子模块各占一整行，不参与外层网格的自动排布。 */
+.pid-visualizer .module-stack {
+  display: grid; grid-template-columns: repeat(var(--stack-columns, 1), minmax(0, 1fr));
+  align-content: start; gap: 10px; min-width: 0;
+}
+.pid-visualizer .module-stack > * { min-width: 0; }
+/* 堆叠里的按钮也按内容宽度显示，不跟着网格拉成一整条。 */
+.pid-visualizer .module-stack > button { justify-self: start; }
+
+/* card 变体：一张完整面板，内部用分隔线分成若干行，而不是每项一张卡片。 */
+.pid-visualizer .module-stack.card {
+  display: flex; flex-direction: column; gap: 0;
+  padding: 14px 16px; background: var(--surface);
+  border: 1px solid var(--line); box-shadow: var(--card-shadow);
+}
+.pid-visualizer .module-stack.card > .stack-title { margin-bottom: 12px; font-size: 15px; }
+.pid-visualizer .module-stack.card > button { align-self: flex-start; margin-bottom: 10px; }
+.pid-visualizer .module-stack.card > .data-module,
+.pid-visualizer .module-stack.card > .control-slider {
+  padding: 12px 0; border: 0; border-top: 1px solid var(--line);
+  background: transparent; box-shadow: none;
+}
+.pid-visualizer .module-stack.card .data-module h3 {
+  color: var(--muted); font-size: 12px; font-weight: 600;
+}
+.pid-visualizer .module-stack.card > .module-note {
+  padding: 10px 0 0; border: 0; background: transparent;
+}
+.pid-visualizer .module-stack.card > .module-note + .module-note { padding-top: 3px; }
+/* fill：和右侧地图等高，内部各行均匀铺开，避免左边短一截。 */
+.pid-visualizer .module-stack.card.fill { height: 100%; justify-content: space-between; }
 
 .pid-visualizer .chart-controls {
   padding: 8px 12px;
@@ -408,6 +439,10 @@
 .pid-visualizer .xy-target[aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
 .pid-visualizer .xy-mark, .pid-visualizer .xy-hit { fill: none; stroke: var(--xy-color); stroke-linecap: round; stroke-linejoin: round; }
 .pid-visualizer .xy-mark { stroke-width: var(--xy-stroke, 2.5px); pointer-events: none; }
+/* 点跑出坐标范围时贴边显示，用虚线红圈提示"它已经在图外了" */
+.pid-visualizer .xy-point[data-clamped="true"] .xy-mark {
+  stroke: var(--danger); stroke-dasharray: 3 2;
+}
 /* 原始折线退化为背景：保留形状作参考，不参与交互 */
 .pid-visualizer .xy-background .xy-mark { opacity: .38; }
 /* 平滑后的中心线用浅灰显示 */
@@ -457,6 +492,7 @@
   .pid-visualizer .terminal-panes { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
   .pid-visualizer .module-grid { grid-template-columns: repeat(var(--mobile-columns), minmax(0, 1fr)); }
   .pid-visualizer .module-grid > * { grid-column: span var(--mobile-span, 1); }
+  .pid-visualizer .module-stack { grid-template-columns: minmax(0, 1fr); }
   .pid-visualizer .plot-toolbar { padding: 11px 13px; gap: 10px; }
   .pid-visualizer .readings { flex: 1 1 100%; }
   .pid-visualizer .readings > div { flex: 1 1 64px; min-width: 0; }

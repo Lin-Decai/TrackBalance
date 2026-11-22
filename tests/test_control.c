@@ -289,7 +289,7 @@ static void test_map_track(void)
     nearf(m->kappa, 0.0f);
 
     /* 路径朝 +Y，车头朝 45°（偏右 45°，未超 75° 保护线）
-     * → 目标在车的左侧 → 应当左转 → steer < 0（实车标定：steer>0 是右转） */
+     * → 目标在车的左侧 → 应当左转 → steer > 0（实车标定：steer>0 是左转） */
     Map_ClearPath();
     Map_AddPoint(500, 0);
     Map_AddPoint(500, 300);
@@ -299,9 +299,9 @@ static void test_map_track(void)
     Map_Step(&photo, &enc, 0.0f, 1000U);
     m = Map_Get();
     assert(m->kappa > 0.0f);
-    assert(m->steer < 0.0f);
+    assert(m->steer > 0.0f);
 
-    /* 路径朝 −Y，车头朝 −45° → 目标在车的右侧 → 应当右转 → steer > 0 */
+    /* 路径朝 −Y，车头朝 −45° → 目标在车的右侧 → 应当右转 → steer < 0 */
     Map_ClearPath();
     Map_AddPoint(500, 0);
     Map_AddPoint(500, -300);
@@ -311,7 +311,7 @@ static void test_map_track(void)
     Map_Step(&photo, &enc, 0.0f, 1010U);
     m = Map_Get();
     assert(m->kappa < 0.0f);
-    assert(m->steer > 0.0f);
+    assert(m->steer < 0.0f);
 
     /* 车头与路径差 180°：必须被方向保护挡住，不输出转向也不输出速度 */
     Map_ClearPath();

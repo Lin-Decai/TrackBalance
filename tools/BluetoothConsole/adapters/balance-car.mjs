@@ -217,7 +217,30 @@ async function setMode(api, mode) {
 /* STOP 现在能独立停住地图模式（固件的 Map_RunStop），不需要先退回光电，
  * 所以不再发 MODE 0 —— 否则停完车选中的模式就丢了，下次还得重选。 */
 async function stopRun(api) {
-  return expect(api, "STOP", "OK STOP ", true);
+  await expect(api, "STOP", "OK STOP ", true);
+  /* 固件的 STOP 是软停：回执到达时车可能还在减速。
+   * 不抢先改 runOn，等 STATUS 的 RUN=0 再切回「发车」。 */
+  return { message: "正在停车，平衡保持。" };
+}
+
+/* 命令成功后立即回填开关状态，不必等下一轮 STATUS：
+ * 急停后如果界面还显示"行驶中"，下一次点按会按旧状态发错命令。 */
+async function setBalance(api, on) {
+  await expect(api, on ? "ENABLE" : "DISABLE", on ? "OK ENABLE" : "OK DISABLE");
+  api.publish(on ? { balanceOn: true } : { balanceOn: false, runOn: false });
+  return { message: on ? "平衡已开启。" : "平衡已关闭，电机已停。" };
+}
+
+async function startRun(api) {
+  await expect(api, "START", "OK START");
+  api.publish({ balanceOn: true, runOn: true });
+  return { message: "已发车，正在软起步。", started: true };
+}
+
+async function emergencyStop(api) {
+  await expect(api, "ESTOP", "OK ESTOP ", true);
+  api.publish({ balanceOn: false, runOn: false });
+  return { message: "急停：电机已断电，平衡已退出。" };
 }
 
 /* SET 只回 OK SET 不回数值，用下发的值当滑块的确认值。 */
@@ -408,7 +431,7 @@ export const balance = {
         estop: {
           label: "急停", stop: true, variant: "critical",
           title: "立即断开电机并退出平衡，车会倒下；仅用于危险时刻",
-          run: (api) => expect(api, "ESTOP", "OK ESTOP ", true),
+          run: emergencyStop,
         },
       },
     },
@@ -422,7 +445,7 @@ export const balance = {
           labelOf: (v) => (v ? "关闭平衡" : "开启平衡"),
           title: "使能或退出平衡环；关闭会立即停电机，车会倒下",
           motion: true,
-          run: (api, on) => expect(api, on ? "ENABLE" : "DISABLE", on ? "OK ENABLE" : "OK DISABLE"),
+          run: setBalance,
         },
         run: {
           type: "toggle", label: "发车", bind: "runOn",
@@ -431,8 +454,8 @@ export const balance = {
           labelOf: (v) => (v ? "停车" : "发车"),
           title: "发车会自动开启平衡；停车只退出循迹，平衡仍保持",
           motion: true,
-          record: (result) => String(result).startsWith("OK START"),
-          run: (api, on) => on ? expect(api, "START", "OK START") : stopRun(api),
+          record: (result) => Boolean(result?.started),
+          run: (api, on) => on ? startRun(api) : stopRun(api),
         },
         note: {
           type: "note", wide: true,
@@ -516,41 +539,48 @@ export const balance = {
     },
     {
       label: "循迹与赛道",
-      description: "三种循迹来源共用这一页：选模式、看偏差、点赛道图把车摆到起点。",
       columns: 3, modules: {
-        /* 一个按钮来回切，按钮文字始终显示"当前"方向 —— 不会看反。
-         * 方向只决定下一次点中心线时的朝向与行驶方向。 */
-        direction: {
-          label: "方向：逆时针", bind: "direction", span: 1,
-          labelOf: (v) => "方向：" + ((v ?? 0) === 1 ? "顺时针" : "逆时针"),
-          title: "切换行驶方向；切换后需要重新点一次赛道图设定起点",
-          run: (_api) => {
-            clockwise = !clockwise;
-            return clockwise ? 1 : 0;
+        /* 左边一张完整的控制卡，右边一张大图：两块顶对齐，不再拼一堆小卡片。 */
+        controls: {
+          type: "stack", card: true, fill: true, label: "循迹控制", span: 1, modules: {
+            /* 一个按钮来回切，按钮文字始终显示"当前"方向 —— 不会看反。 */
+            direction: {
+              label: "方向：逆时针", bind: "direction",
+              labelOf: (v) => "方向：" + ((v ?? 0) === 1 ? "顺时针" : "逆时针"),
+              title: "切换行驶方向；切换后需要重新点一次赛道图设定起点",
+              run: (_api) => {
+                clockwise = !clockwise;
+                return clockwise ? 1 : 0;
+              },
+            },
+            directionNote: {
+              type: "note",
+              text: "点击右侧地图中心线摆位；方向只影响下一次点击。",
+            },
+            stats: {
+              type: "table", label: "行驶读数", rows: [
+                { label: "车速", source: "speedText" },
+                { label: "行驶距离", source: "odoText" },
+                { label: "所在路段", source: "segmentText" },
+              ],
+            },
+            lineBase: {
+              type: "slider", label: "循迹基础速度", wide: false, initial: 8,
+              min: 0, max: 60, step: 0.5, unit: "计数/10ms",
+              title: "SET L_BASE，单位是编码器计数/10ms；约 34 计数/10ms ≈ 1 m/s",
+              run: setLineBase,
+            },
+            linePos: { type: "bar", label: "光电偏差", source: "linePos", min: -100, max: 100 },
+            speedNote: {
+              type: "note",
+              text: "基础速度：34 计数/10ms ≈ 1 m/s（3.41 计数/mm）。",
+            },
           },
         },
-        directionNote: {
-          type: "note", span: 2,
-          text: "点击中心线任意位置 = 把车摆到该点，朝向随所在路段；方向只影响下一次点击。浅灰线是平滑后的实际中心线。",
-        },
-        speed: { type: "value", label: "车速", source: "speedText" },
-        odo: { type: "value", label: "行驶距离", source: "odoText" },
-        segment: { type: "value", label: "所在路段", source: "segmentText" },
-        lineBase: {
-          type: "slider", label: "循迹基础速度", wide: false, initial: 8,
-          min: 0, max: 60, step: 0.5, unit: "计数/10ms",
-          title: "SET L_BASE，单位是编码器计数/10ms；约 34 计数/10ms ≈ 1 m/s",
-          run: setLineBase,
-        },
-        linePos: { type: "bar", label: "光电偏差", source: "linePos", min: -100, max: 100 },
-        speedNote: {
-          type: "note", wide: false,
-          text: "基础速度用计数/10ms（3.41 计数/mm）：34 计数/10ms 约等于 1 m/s。",
-        },
         map: {
-          type: "xy", label: "中心线与推算位姿", equalScale: true, wide: true,
-          style: { height: 440 },
-          hint: "点击中心线任意位置设定起点与朝向；浅灰线为平滑后的实际中心线。",
+          type: "xy", label: "赛道图", equalScale: true, span: 2, wide: false,
+          style: { height: 580 },
+          hint: "浅灰为平滑中心线，箭头为行驶方向；点击中心线摆位。",
           x: { label: "X（m）", min: -0.2, max: 3.2 },
           y: { label: "Y（m）", min: -0.2, max: 2.7 },
           /* 主线可点选（run: setPose）；圆角弧段再叠一条浅灰、不可点的线，

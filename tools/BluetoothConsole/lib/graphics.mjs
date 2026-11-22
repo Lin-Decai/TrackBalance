@@ -331,8 +331,22 @@ export function xyView(document, id, spec, request, canRun) {
       const outside = point && screen.length && (
         screen[0][0] < area.left || screen[0][0] > area.left + area.width ||
         screen[0][1] < area.top || screen[0][1] > area.top + area.height);
-      item.node.toggleAttribute("hidden", !screen.length || Boolean(outside));
-      if (!screen.length || outside) continue;
+      /* 点跑出坐标范围时不要整个隐藏 —— 那样完全看不到"系统认为车在哪"。
+       * 改成贴到边界上并标记 data-clamped，用样式区分（虚线红圈）。 */
+      if (!screen.length) {
+        item.node.setAttribute("hidden", "");
+        continue;
+      }
+      item.node.removeAttribute("hidden");
+      let clamped = false;
+      if (point) {
+        const [sx, sy] = screen[0];
+        const cx = Math.min(area.left + area.width, Math.max(area.left, sx));
+        const cy = Math.min(area.top + area.height, Math.max(area.top, sy));
+        clamped = (cx !== sx) || (cy !== sy);
+        screen[0] = [cx, cy];
+      }
+      item.node.setAttribute("data-clamped", String(clamped));
       const enabled = !item.action || canRun(item.action);
       item.node.setAttribute("aria-disabled", String(!enabled));
       item.node.setAttribute("tabindex", enabled ? "0" : "-1");
