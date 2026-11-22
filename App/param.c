@@ -66,6 +66,8 @@ void Param_Init(void)
      * 之前设 0.1（为了混合模式压低地图权重）会把正常转向砍掉 90%，
      * 实测 κ 顶到上限时 steer 只有 -0.2，车该拐不拐直直冲出赛道。 */
     g_params.map_kff = 1.0f;
+    /* 地图模式的偏航阻尼（对应光电的 L_KDYAW）。0 = 关闭。 */
+    g_params.map_kyaw = 0.06f;
     g_params.map_kpos = 0.15f;
     g_params.map_speed = 8.0f;
 }

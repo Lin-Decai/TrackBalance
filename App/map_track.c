@@ -643,6 +643,11 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             steer = omega * g_params.map_track_mm * map_cpm() * 0.01f;
             steer *= g_params.map_kff;
 
+            /* ---------- 5'. 偏航阻尼 ----------
+             * 纯跟踪本身没有阻尼项：横向偏差一变就满舵，车必然左右振荡。
+             * 光电模式靠 PY = Kd_yaw*GZ 抑制，地图这一路原来缺这一项。 */
+            steer -= g_params.map_kyaw * yaw_dps;
+
             /* ---------- 6. 可选的五路光电横向修正 ---------- */
             if ((s_st.mode == MAP_HYBRID) && (photo != 0) && (photo->lost == 0U)) {
                 steer += g_params.map_kpos * (float)photo->pos;

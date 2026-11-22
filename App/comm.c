@@ -344,6 +344,12 @@ static void comm_set(const char *arg)
             return;
         }
         g_params.map_cpm = v;
+    } else if (strcmp(key, "M_KYAW") == 0) {
+        if (v < 0.0f || v > 0.5f) {
+            Comm_SendText("ERR M_KYAW 0..0.5\r\n");
+            return;
+        }
+        g_params.map_kyaw = v;
     } else if (strcmp(key, "M_OSCALE") == 0) {
         /* 打滑修正系数：实测"车跑一半、地图已到底"时把它调到 0.5 附近 */
         if (v < 0.3f || v > 2.0f) {

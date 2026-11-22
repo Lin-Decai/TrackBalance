@@ -58,6 +58,10 @@ typedef struct {
     float map_track_mm;          /* 轮距 mm，用于把角速度换成左右轮速差 */
     float map_ld_mm;             /* Pure Pursuit 前视距离 mm */
     float map_kff;               /* 地图前馈权重 0~1 */
+    /* 地图循迹的陀螺阻尼（counts/10ms 每 °/s）。
+     * 光电模式有 PY=Kd_yaw*GZ 抑制振荡，地图这路原来完全没有阻尼，
+     * 纯跟踪等于一根无阻尼弹簧，实测必然左右摆。 */
+    float map_kyaw;
     float map_kpos;              /* 光电横向修正增益 */
     float map_speed;             /* 地图模式基础速度 counts/10ms */
 } AppParams;
