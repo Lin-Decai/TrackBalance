@@ -175,6 +175,17 @@ static float clampf(float v, float lo, float hi)
     return v;
 }
 
+static float abs_float(float v)
+{
+    return (v < 0.0f) ? -v : v;
+}
+
+static uint8_t mask_is_sharp_corner(uint8_t mask)
+{
+    mask &= PHOTO_MASK_ALL;
+    return ((mask == 0x07U) || (mask == 0x1CU)) ? 1U : 0U;
+}
+
 static void Line_Reset(void);
 
 static uint8_t elapsed(uint32_t now, uint32_t since, uint32_t ms)
@@ -195,9 +206,8 @@ void Line_SetYawRate(float dps)
 
 static void load_default_params(void)
 {
-    /* 循迹 PD：steer 是「目标速差 counts/10ms」，不是占空比。
-     * pos=100 希望差速约 8，所以 kp 取 0.08；kd 按循环差分给 2.0。 */
-    s_p.kp = 0.06f;          /* 2026-11-22：大偏差时 P 会被分层增益叠乘到 4 倍，0.08 会来回摆 */
+    /* 循迹输出是目标轮速差，单位 counts/10ms。 */
+    s_p.kp = 0.06f;
     /* 位置微分。
      *
      * 五路光电的 pos 是五级量化（0/±25/±50/±75/±100），d 是跳变脉冲。
@@ -449,16 +459,8 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     }
     s_st.last_valid_mask = s_last_valid_mask;
 
-    /* ---------- 2. 区分「间隙假丢线」和「真丢线」 ----------
-     *
-     * 五路探头之间有空隙，黑线走在两个探头正中间时哪一路都不亮，
-     * 表现为 active==0。这时候 line_track 收到的是 pos=0（"居中"的假象），
-     * 所以位置要保持上一次值，不能归零。
-     *
-     * 更关键的是判定：如果上一次看到的是内三路之一（bit1/2/3），
-     * 那 00000 只可能是「相邻两个探头之间」，车不会瞬移，
-     * 这种情况无论持续多久都不能判成丢线。
-     * 只有上一次看到的是最外侧（bit0 或 bit4）时，全白才可能是真的跑出视野。 */
+    /* 内侧探头后的全白可能是探头间隙，保留位置并标记诊断状态；
+     * 连续时间仍由 lost_ms 统一计时，超时后进入搜索。 */
     uint8_t gap = 0U;
     if (photo->lost != 0U && (s_last_valid_mask & 0x0EU) != 0U) {
         gap = 1U;
@@ -495,7 +497,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         s_head = -LINE_HEAD_MAX;
     }
     {
-        float magp = (s_pos_f < 0.0f) ? -s_pos_f : s_pos_f;
+        float magp = abs_float(s_pos_f);
 
         if (magp < (float)s_p.pos_dead) {
             s_head *= LINE_HEAD_LEAK;              /* 居中：慢泄漏，τ≈2s */
@@ -527,17 +529,10 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         }
     }
 
-    /* ---------- 6. 丢线计时：只有真丢线才累计 ----------
-     * gap==1（上次见到内三路）时计时清零，不设时间上限：
-     * 用户 2026-11-21 确认「内三路上下文下盲开几秒、靠冻结位置纠偏找到线」是可接受的。
-     * 上下文本身是否判对，用 STATUS 里的 LV 字段核对。 */
+    /* 短暂无线按探头间隙处理，位置保持；持续无线仍进入搜索，避免永久冻结。 */
     if (photo->lost != 0U) {
-        if (gap == 0U) {
-            if (s_lost_ms < 60000U) {
-                s_lost_ms = (uint16_t)(s_lost_ms + dt);
-            }
-        } else {
-            s_lost_ms = 0U;
+        if (s_lost_ms < 60000U) {
+            s_lost_ms = (uint16_t)(s_lost_ms + dt);
         }
     } else {
         s_lost_ms = 0U;
@@ -548,8 +543,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         if (s_lost_ms >= s_p.lost_ms) {
             s_pos_before_lost = (int16_t)s_pos_f;
             /* 用最后一次有效位图判断弯型：三路连压同侧才按直角弯的 135° 掉头。 */
-            s_corner_sharp = (((s_last_valid_mask & 0x07U) == 0x07U) ||
-                              ((s_last_valid_mask & 0x1CU) == 0x1CU)) ? 1U : 0U;
+            s_corner_sharp = mask_is_sharp_corner(s_last_valid_mask);
             set_state(TRACK_ST_LOST, now_ms);
             /* 掉头以"进 LOST 那一刻的朝向"为起点。 */
             s_flip_head = s_head;
@@ -580,6 +574,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     /* ---------- 8. 输出 ---------- */
     float steer = 0.0f;
     float speed = s_p.speed_base;
+    uint8_t hard_stop = 0U;
 
     /* ---------- 8.0 环岛识别：位图里有没有"洞" ---------- */
     {
@@ -649,7 +644,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
          * 继续忽略光电走 ring_straight_ms（默认 3 秒），把车带离 Y 口，
          * 然后再交回普通循迹重新找线。否则一出环就立刻又看到 Y 口。 */
         {
-            float mag = (s_ring_hd < 0.0f) ? -s_ring_hd : s_ring_hd;
+            float mag = abs_float(s_ring_hd);
             if ((mag >= 360.0f) ||
                 ((uint32_t)(now_ms - s_ring_ms) >= g_params.ring_timeout_ms)) {
                 s_ring_mode = 2U;          /* 2 = 盲走直行 */
@@ -669,7 +664,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
             set_state(TRACK_ST_NORMAL, now_ms);
         }
     } else if (s_st.state == TRACK_ST_NORMAL) {
-        float mag = (err < 0.0f) ? -err : err;
+        float mag = abs_float(err);
 
         /* 与参考对齐：P 和 D 都用「死区后的偏差」（见第 4/5 步）。
          *
@@ -694,10 +689,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
              *  0x1F 质心为 0 -> 直行；0x1E/0x0F 质心偏一侧 -> 小幅修正。
              * 原来 0x1F & 0x1C == 0x1C，十字会被当成 90 度急弯，
              * P 加倍、掉头阈值还变成 135 度，十字自然跑不好。 */
-            uint8_t wide = (photo->active >= 4U) ? 1U : 0U;
-            if ((wide == 0U) &&
-                (((photo->mask & 0x07U) == 0x07U) ||
-                 ((photo->mask & 0x1CU) == 0x1CU))) {
+            if (mask_is_sharp_corner(photo->mask) != 0U) {
                 if (LINE_SHARP_GAIN > kp_gain) {
                     kp_eff = s_p.kp * LINE_SHARP_GAIN;   /* 三路连压同侧 = 90° 直角弯 */
                 }
@@ -726,7 +718,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
             }
             {
                 /* 车头歪太多：位置不可信，让朝向项主导，避免 PP/PH 对冲僵持。 */
-                float hd = (s_head < 0.0f) ? -s_head : s_head;
+                float hd = abs_float(s_head);
                 if (hd > LINE_HEAD_DOMINATE_DEG) {
                     kp_eff *= LINE_HEAD_DOMINATE_PGAIN;
                 }
@@ -762,7 +754,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
             if (slow_target > s_slowdown) {
                 s_slowdown = slow_target;          /* 进弯：立刻减到位 */
             } else {
-                s_slowdown -= LINE_SLOWDOWN_RELEASE;
+                s_slowdown -= LINE_SLOWDOWN_RELEASE * ((float)dt / 10.0f);
                 if (s_slowdown < slow_target) {
                     s_slowdown = slow_target;
                 }
@@ -803,12 +795,9 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
          * 所以改回【只翻一次】：翻过去之后就朝那个方向一直扫，
          * 直到找到线或 search_timeout_ms 超时停车。 */
         {
-            float delta = s_head - s_flip_head;
+            float delta = abs_float(s_head - s_flip_head);
             float flip = (s_corner_sharp != 0U) ? s_p.flip_sharp_deg
                                                : s_p.flip_gentle_deg;
-            if (delta < 0.0f) {
-                delta = -delta;
-            }
             if (delta >= flip) {
                 s_search_flip = 1U;
             }
@@ -820,6 +809,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         if (elapsed(now_ms, s_state_ms, s_p.search_timeout_ms) != 0U) {
             steer = 0.0f;
             speed = 0.0f;                 /* 停车原地平衡，等人工干预 */
+            hard_stop = 1U;
         } else {
             steer = (float)dir * s_p.search_steer;
             /* 原地转的角速度 = 外轮速度 / 轮距，所以搜索时速度太低反而转不快。
@@ -851,11 +841,9 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         /* 弯道里允许更大的差速：内轮可以短暂反转，靠"原地转"把角度转够。 */
         /* 丢线搜索时也用大比值：那是原地转，内轮可以反转。 */
         /* 宽掩码（十字）不算急弯，避免差速比被放大到弯道级别 */
-        uint8_t sharp = ((photo->active < 4U) &&
-                         (((photo->mask & 0x07U) == 0x07U) ||
-                          ((photo->mask & 0x1CU) == 0x1CU) ||
-                          ((photo->mask & 0x1FU) == 0x03U) ||
-                          ((photo->mask & 0x1FU) == 0x18U))) ? 1U : 0U;
+        uint8_t mask = (uint8_t)(photo->mask & PHOTO_MASK_ALL);
+        uint8_t sharp = (uint8_t)(mask_is_sharp_corner(mask) != 0U ||
+                                  (mask == 0x03U) || (mask == 0x18U));
         float ratio = ((s_off_ms > 400U) || (s_st.state == TRACK_ST_LOST) ||
                        (sharp != 0U) || (s_ring_mode != 0U))
                     ? LINE_CURVE_DIFF_RATIO : 1.9f;
@@ -864,11 +852,16 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     }
 
     steer = clampf(steer, -s_p.steer_max, s_p.steer_max);
-    float step = s_p.steer_ramp * ((float)dt / 10.0f);
-    if (step > 0.0f) {
-        steer = clampf(steer, s_steer_prev - step, s_steer_prev + step);
+    if (hard_stop != 0U) {
+        steer = 0.0f;
+        s_steer_prev = 0.0f;
+    } else {
+        float step = s_p.steer_ramp * ((float)dt / 10.0f);
+        if (step > 0.0f) {
+            steer = clampf(steer, s_steer_prev - step, s_steer_prev + step);
+        }
+        s_steer_prev = steer;
     }
-    s_steer_prev = steer;
 
     if (s_st.enabled == 0U) {
         steer = 0.0f;
@@ -878,7 +871,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
     s_st.pos = (int16_t)s_pos_f;
     s_st.steer = steer;
     s_st.speed = speed;
-    s_st.gap = gap;
+    s_st.gap = (gap != 0U && s_st.state == TRACK_ST_NORMAL) ? 1U : 0U;
     s_st.lost_ms = s_lost_ms;
     s_st.head_deg = s_head;
     s_st.recover_ms = s_recover_ms;

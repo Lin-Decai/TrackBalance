@@ -87,7 +87,7 @@ typedef struct {
     uint16_t      recover_ms; /* 「朝向优先」窗口剩余时间 */
     uint16_t      off_ms;     /* 连续处于 |pos|>=75 的时间，>400 启用过弯加码 */
     uint8_t       ring;       /* 1 = 正在环岛里（跑圆或出环盲走） */
-    uint8_t       gap;        /* 1 = 当前处于探头间隙（未计入丢线） */
+    uint8_t       gap;        /* 1 = 短暂无线且最近一次有效位图命中过内三路 */
     uint8_t       last_valid_mask; /* 最近一次有效位图，丢线判定的依据 */
     uint16_t      lost_ms;    /* 当前累计丢线时间 */
 } LineStatus;

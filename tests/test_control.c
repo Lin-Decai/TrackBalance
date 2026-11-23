@@ -209,6 +209,141 @@ static void test_line_derivative(void)
     puts("PASS: line derivative uses the unquantized filtered position");
 }
 
+static void test_line_gap_timeout(void)
+{
+    PhotoState photo = {0};
+    uint32_t t = now_ms;
+
+    Line_Init();
+    Line_GetParams()->start_ramp_ms = 0U;
+    Line_Start(t);
+
+    photo.mask = 0x04U;
+    photo.active = 1U;
+    Line_Step(&photo, t += 10U);
+
+    photo.mask = 0U;
+    photo.active = 0U;
+    photo.lost = 1U;
+    for (uint32_t i = 0U; i < 11U; ++i) {
+        Line_Step(&photo, t += 10U);
+    }
+    assert(Line_Get()->state == TRACK_ST_NORMAL);
+    assert(Line_Get()->gap == 1U);
+
+    Line_Step(&photo, t += 10U);
+    assert(Line_Get()->state == TRACK_ST_LOST);
+    assert(Line_Get()->gap == 0U);
+    assert(Line_Get()->lost_ms >= Line_GetParams()->lost_ms);
+    now_ms = t;
+    puts("PASS: inner-sensor gaps are tolerated briefly, then enter search");
+}
+
+static void test_line_sharp_corner_classification(void)
+{
+    const uint8_t masks[] = {0x07U, 0x0FU};
+    PhotoState photo = {0};
+
+    for (uint32_t i = 0U; i < 2U; ++i) {
+        uint32_t t = now_ms;
+        Line_Init();
+        LineParams *params = Line_GetParams();
+        params->lost_ms = 10U;
+        params->search_timeout_ms = 1000U;
+        params->flip_sharp_deg = 100.0f;
+        params->flip_gentle_deg = 20.0f;
+        params->start_ramp_ms = 0U;
+        params->steer_ramp = 50.0f;
+        Line_Start(t);
+
+        photo.mask = masks[i];
+        photo.active = (i == 0U) ? 3U : 4U;
+        photo.pos = -50;
+        photo.lost = 0U;
+        Line_Step(&photo, t += 10U);
+
+        photo.mask = 0U;
+        photo.active = 0U;
+        photo.lost = 1U;
+        Line_Step(&photo, t += 10U);
+        for (uint32_t j = 0U; j < 50U; ++j) {
+            Line_SetYawRate(50.0f);
+            Line_Step(&photo, t += 10U);
+        }
+
+        if (i == 0U) {
+            assert(Line_Get()->steer < 0.0f);
+        } else {
+            assert(Line_Get()->steer > 0.0f);
+        }
+        now_ms = t;
+    }
+    puts("PASS: sharp turns and wide masks use the correct search threshold");
+}
+
+static void test_line_slowdown_uses_elapsed_time(void)
+{
+    PhotoState photo = {0};
+    uint32_t t = now_ms;
+
+    Line_Init();
+    LineParams *params = Line_GetParams();
+    params->kp = 0.0f;
+    params->kd = 0.0f;
+    params->kd_yaw = 0.0f;
+    params->pos_alpha = 1.0f;
+    params->pos_dead = 0;
+    params->speed_base = 10.0f;
+    params->speed_straight = 10.0f;
+    params->start_ramp_ms = 0U;
+    Line_Start(t);
+
+    photo.mask = 0x10U;
+    photo.active = 1U;
+    photo.pos = 100;
+    Line_Step(&photo, t += 10U);
+    nearf(Line_Get()->speed, 5.5f);
+
+    photo.mask = 0x04U;
+    photo.pos = 0;
+    Line_Step(&photo, t += 20U);
+    nearf(Line_Get()->speed, 6.1f);
+    now_ms = t;
+    puts("PASS: curve slowdown releases according to elapsed time");
+}
+
+static void test_line_search_timeout_stops_steer(void)
+{
+    PhotoState photo = {0};
+    uint32_t t = now_ms;
+
+    Line_Init();
+    LineParams *params = Line_GetParams();
+    params->lost_ms = 10U;
+    params->search_timeout_ms = 100U;
+    params->start_ramp_ms = 0U;
+    params->steer_ramp = 4.0f;
+    Line_Start(t);
+
+    photo.mask = 0x10U;
+    photo.active = 1U;
+    photo.pos = 100;
+    Line_Step(&photo, t += 10U);
+
+    photo.mask = 0U;
+    photo.active = 0U;
+    photo.lost = 1U;
+    Line_Step(&photo, t += 10U);
+    assert(Line_Get()->state == TRACK_ST_LOST);
+    for (uint32_t i = 0U; i < 10U; ++i) {
+        Line_Step(&photo, t += 10U);
+    }
+    assert(Line_Get()->speed == 0.0f);
+    assert(Line_Get()->steer == 0.0f);
+    now_ms = t;
+    puts("PASS: search timeout removes the residual steering command");
+}
+
 static void test_pid_feedback(void)
 {
     Param_Init();
@@ -341,6 +476,10 @@ int main(void)
     test_drive_signs();
     test_photo_and_route();
     test_line_derivative();
+    test_line_gap_timeout();
+    test_line_sharp_corner_classification();
+    test_line_slowdown_uses_elapsed_time();
+    test_line_search_timeout_stops_steer();
     test_pid_feedback();
     test_map_track();
     puts("All host checks passed; physical vehicle behavior remains unverified.");
