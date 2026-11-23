@@ -613,11 +613,11 @@ export const balance = {
             /* 五路光电：五个并排的小格，● 亮 = 该路看到黑线 */
             leds: {
               type: "stack", columns: 5, modules: {
-                led0: { type: "value", label: "1", source: "s0" },
-                led1: { type: "value", label: "2", source: "s1" },
-                led2: { type: "value", label: "3", source: "s2" },
-                led3: { type: "value", label: "4", source: "s3" },
-                led4: { type: "value", label: "5", source: "s4" },
+                led0: { type: "bar", label: "1", source: "s0", min: 0, max: 1 },
+                led1: { type: "bar", label: "2", source: "s1", min: 0, max: 1 },
+                led2: { type: "bar", label: "3", source: "s2", min: 0, max: 1 },
+                led3: { type: "bar", label: "4", source: "s3", min: 0, max: 1 },
+                led4: { type: "bar", label: "5", source: "s4", min: 0, max: 1 },
               },
             },
 
@@ -726,11 +726,11 @@ export const balance = {
             /* 五路光电：五个并排的小格，● 亮 = 该路看到黑线 */
             leds: {
               type: "stack", columns: 5, modules: {
-                led0: { type: "value", label: "1", source: "s0" },
-                led1: { type: "value", label: "2", source: "s1" },
-                led2: { type: "value", label: "3", source: "s2" },
-                led3: { type: "value", label: "4", source: "s3" },
-                led4: { type: "value", label: "5", source: "s4" },
+                led0: { type: "bar", label: "1", source: "s0", min: 0, max: 1 },
+                led1: { type: "bar", label: "2", source: "s1", min: 0, max: 1 },
+                led2: { type: "bar", label: "3", source: "s2", min: 0, max: 1 },
+                led3: { type: "bar", label: "4", source: "s3", min: 0, max: 1 },
+                led4: { type: "bar", label: "5", source: "s4", min: 0, max: 1 },
               },
             },
 
