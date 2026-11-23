@@ -295,6 +295,9 @@ export function xyView(document, id, spec, request, canRun) {
         const [x, y] = screen[0];
         item.node.setAttribute("transform", "translate(" + x + " " + y + ")");
         if (item.caption) {
+          /* 文字每帧跟随 spec.label：允许适配器切换赛道时改角点名字 */
+          const text = item.spec.label ?? "";
+          if (item.caption.textContent !== text) item.caption.textContent = text;
           const offset = item.mark.r.baseVal.value + 5;
           const left = x > area.left + area.width - 50 - offset;
           item.caption.setAttribute("x", left ? -offset : offset);

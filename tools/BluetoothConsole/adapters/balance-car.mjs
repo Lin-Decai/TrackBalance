@@ -292,12 +292,26 @@ const trackViews = {
 
 /* 两张赛道共用一个 xy 视图：切换只改折线和坐标范围，视图下次重画时生效。
  * 坐标只在这里写一份，默认画大赛道。 */
-/* 角点：只放当前图源的，另一张图的完全不进 points（避免串台） */
-function cornerPoints(small) {
-  const list = Array.isArray(small ? cornersSmall : cornersBig) ? (small ? cornersSmall : cornersBig) : [];
-  return list.map((c, index) =>
-    ({ id: (small ? "cs" : "cb") + index, label: c.name, x: c.x, y: c.y, radius: 2.5, static: true }));
+/* 角点：固定 52 个槽位（48 大赛道 + 4 小赛道）。
+ * xy 组件的点在构造时固定下来，之后只能就地改【对象本身】的 x/y/label；
+ * 不属于当前图源的那一套推到视野外（组件判定 outside 就隐藏），
+ * 这样切换赛道时不会串台。 */
+const cornerSlots = [
+  ...(Array.isArray(cornersBig) ? cornersBig : []).map((c, i) =>
+    ({ id: "cb" + i, label: c.name, x: -99, y: -99, radius: 2.5, static: true, bx: c.x, by: c.y })),
+  ...(Array.isArray(cornersSmall) ? cornersSmall : []).map((c, i) =>
+    ({ id: "cs" + i, label: c.name, x: -99, y: -99, radius: 2.5, static: true, bx: c.x, by: c.y })),
+];
+function applyCorners(small) {
+  const bigCount = Array.isArray(cornersBig) ? cornersBig.length : 0;
+  cornerSlots.forEach((slot, index) => {
+    const active = small ? index >= bigCount : index < bigCount;
+    slot.label = active ? (small ? cornersSmall[index - bigCount] : cornersBig[index]).name : "";
+    slot.x = active ? slot.bx : -99;
+    slot.y = active ? slot.by : -99;
+  });
 }
+applyCorners(false);
 const map = {
   type: "xy", label: "赛道图", equalScale: true,
   style: { height: 520 },
@@ -315,8 +329,8 @@ const map = {
   ],
   points: [
     /* 每个原始角点的名字（与 track.json 节点名一致）：用于沟通「在哪一段」 */
-    /* 角点：按当前图源动态填（switchTrack 里重建），离线也能显示 */
-    ...cornerPoints(false),
+    /* 角点：固定槽位，切换赛道时就地改坐标（离线也有效） */
+    ...cornerSlots,
     { id: "car", label: "车", x: "mapX", y: "mapY", radius: 6 },
   ],
 };
@@ -330,13 +344,8 @@ async function switchTrack(api, small) {
   /* 不能写死 lines[0] —— 0 号是背景原图，中心线是另一条 */
   const center = map.lines.find((line) => line.label === "中心线");
   if (center) center.points = view.points;
-  /* 角点：只保留当前图源那一套 */
-  {
-    /* 必须原地改：面板里存的是同一个数组引用，换成新数组不会生效 */
-    const car = map.points.filter((pt) => pt.id === "car");
-    map.points.length = 0;
-    map.points.push(...cornerPoints(small), ...car);
-  }
+  /* 角点：就地切换当前图源那一套，另一套推到视野外隐藏 */
+  applyCorners(small);
   /* 背景原图：小赛道只有一条，其余槽位置空；大赛道三条（主环+两个环岛） */
   const bg = Array.isArray(small ? sharpSmall : sharpBig) ? (small ? sharpSmall : sharpBig) : [];
   let slot = 0;
@@ -661,19 +670,24 @@ export const balance = {
       columns: 3, rows: "minmax(0,1fr)", modules: {
         side: {
           type: "stack", card: true, fill: true, span: 1, modules: {
-            track: {
-              type: "toggle", label: "小赛道", bind: "track", initial: false, local: true, enabledWhen: (v) => !v.runOn,
-              labelOf: (v) => "当前赛道：" + (v ? "小赛道" : "主赛道"), run: switchTrack,
-            },
-            direction: {
-              type: "toggle", label: "顺时针", initial: false, local: true,
-              labelOf: (v) => "当前方向：" + (v ? "顺时针" : "逆时针"), run: selectDirection,
-            },
-            calgyro: {
-              type: "button", label: "陀螺校准 CALGYRO",
-              enabledWhen: (v) => !v.balanceOn && !v.runOn,
-              title: "关闭平衡并保持静止约 1 秒",
-              run: calibrateGyro,
+            /* 三个按钮横着并排 */
+            controls: {
+              type: "stack", columns: 3, modules: {
+                track: {
+                  type: "toggle", label: "小赛道", bind: "track", initial: false, local: true, enabledWhen: (v) => !v.runOn,
+                  labelOf: (v) => "当前赛道：" + (v ? "小赛道" : "主赛道"), run: switchTrack,
+                },
+                direction: {
+                  type: "toggle", label: "顺时针", initial: false, local: true,
+                  labelOf: (v) => "当前方向：" + (v ? "顺时针" : "逆时针"), run: selectDirection,
+                },
+                calgyro: {
+                  type: "button", label: "陀螺仪校准",
+                  enabledWhen: (v) => !v.balanceOn && !v.runOn,
+                  title: "关闭平衡并保持静止约 1 秒",
+                  run: calibrateGyro,
+                },
+              },
             },
             seg: { type: "value", label: "当前路段", source: "segText" },
             state: {
@@ -707,19 +721,24 @@ export const balance = {
       columns: 3, rows: "minmax(0,1fr)", modules: {
         side: {
           type: "stack", card: true, fill: true, span: 1, modules: {
-            track: {
-              type: "toggle", label: "小赛道", bind: "track", initial: false, local: true, enabledWhen: (v) => !v.runOn,
-              labelOf: (v) => "当前赛道：" + (v ? "小赛道" : "主赛道"), run: switchTrack,
-            },
-            direction: {
-              type: "toggle", label: "顺时针", initial: false, local: true,
-              labelOf: (v) => "当前方向：" + (v ? "顺时针" : "逆时针"), run: selectDirection,
-            },
-            calgyro: {
-              type: "button", label: "陀螺校准 CALGYRO",
-              enabledWhen: (v) => !v.balanceOn && !v.runOn,
-              title: "关闭平衡并保持静止约 1 秒",
-              run: calibrateGyro,
+            /* 三个按钮横着并排 */
+            controls: {
+              type: "stack", columns: 3, modules: {
+                track: {
+                  type: "toggle", label: "小赛道", bind: "track", initial: false, local: true, enabledWhen: (v) => !v.runOn,
+                  labelOf: (v) => "当前赛道：" + (v ? "小赛道" : "主赛道"), run: switchTrack,
+                },
+                direction: {
+                  type: "toggle", label: "顺时针", initial: false, local: true,
+                  labelOf: (v) => "当前方向：" + (v ? "顺时针" : "逆时针"), run: selectDirection,
+                },
+                calgyro: {
+                  type: "button", label: "陀螺仪校准",
+                  enabledWhen: (v) => !v.balanceOn && !v.runOn,
+                  title: "关闭平衡并保持静止约 1 秒",
+                  run: calibrateGyro,
+                },
+              },
             },
             /* 五路光电：五个并排的小格，● 亮 = 该路看到黑线 */
             leds: {
