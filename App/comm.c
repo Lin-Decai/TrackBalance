@@ -382,6 +382,13 @@ static void comm_set(const char *arg)
             return;
         }
         g_params.ring_timeout_ms = (uint32_t)v;
+    } else if (strcmp(key, "M_KPOSE") == 0) {
+        /* 位姿修正增益：混合模式下用光电横向偏差修正地图位姿 */
+        if (v < 0.0f || v > 2.0f) {
+            Comm_SendText("ERR M_KPOSE 0..2\r\n");
+            return;
+        }
+        g_params.map_kpose = v;
     } else if (strcmp(key, "M_KYAW") == 0) {
         if (v < 0.0f || v > 0.5f) {
             Comm_SendText("ERR M_KYAW 0..0.5\r\n");
@@ -514,10 +521,10 @@ static void comm_command(const char *text)
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
                        "PARAM M_CPM=%.3f M_TRACK=%.1f M_LD=%.1f M_KFF=%.3f M_KYAW=%.3f "
-                       "M_KPOS=%.3f M_SPEED=%.1f M_OSCALE=%.3f\r\n",
+                       "M_KPOS=%.3f M_KPOSE=%.3f M_SPEED=%.1f M_OSCALE=%.3f\r\n",
                        (double)g_params.map_cpm, (double)g_params.map_track_mm,
                        (double)g_params.map_ld_mm, (double)g_params.map_kff,
-                       (double)g_params.map_kyaw, (double)g_params.map_kpos,
+                       (double)g_params.map_kyaw, (double)g_params.map_kpos, (double)g_params.map_kpose,
                        (double)g_params.map_speed, (double)g_params.map_oscale);
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),

@@ -67,7 +67,12 @@ typedef struct {
      * 光电模式有 PY=Kd_yaw*GZ 抑制振荡，地图这路原来完全没有阻尼，
      * 纯跟踪等于一根无阻尼弹簧，实测必然左右摆。 */
     float map_kyaw;
-    float map_kpos;              /* 光电横向修正增益 */
+    float map_kpos;              /* 光电横向修正增益（只改转向） */
+    /* 位姿修正增益：混合模式下用光电测到的横向偏差直接修正地图位姿，
+     * 单位 mm / 每个 pos 单位，每 10ms 修正一点。
+     * 没有这一项时，地图只靠编码器+陀螺推位姿，和光电各说各话、互相打架；
+     * 加上之后地图会"跟着光电走"，两者始终一致。 */
+    float map_kpose;
     float map_speed;             /* 地图模式基础速度 counts/10ms */
 } AppParams;
 

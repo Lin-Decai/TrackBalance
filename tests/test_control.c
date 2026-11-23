@@ -486,6 +486,39 @@ static void test_map_track(void)
     g_params.map_kff = 1.0f;
 
     Map_SetMode(MAP_OFF);
+    /* 位姿修正：混合模式下光电横向偏差要拉回地图位姿，纯开环不受影响 */
+    {
+        PhotoState phy = {0};
+        phy.lost = 0U;
+        phy.pos = 50;          /* 线在车右侧 -> 车实际在线的左侧 */
+        phy.active = 3U;
+        phy.mask = 0x0E;
+
+        Map_Init();
+        Map_ClearPath();
+        Map_SetTrack(1U);
+        Map_SetPose(302, 1324, 270.0f);   /* 小图左边缘，朝 -Y；该处左法向是 +X */
+        Map_SetMode(MAP_HYBRID);
+        Map_RunStart();
+        for (uint32_t k = 0U; k < 20U; ++k) {
+            Map_Step(&phy, &enc, 0.0f, 2000U + (k * 10U));
+        }
+        m = Map_Get();
+        assert(m->x_mm > 320.0f);          /* 位姿应往左（+X）挪 */
+
+        Map_Init();
+        Map_ClearPath();
+        Map_SetTrack(1U);
+        Map_SetPose(302, 1324, 270.0f);
+        Map_SetMode(MAP_OPEN);
+        Map_RunStart();
+        for (uint32_t k = 0U; k < 20U; ++k) {
+            Map_Step(&phy, &enc, 0.0f, 3000U + (k * 10U));
+        }
+        m = Map_Get();
+        nearf(m->x_mm, 302.0f);            /* 纯开环不能被光电拖动 */
+    }
+
     puts("PASS: map odometry integration, steer sign and yaw damping sign");
 }
 

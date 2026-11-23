@@ -87,5 +87,7 @@ void Param_Init(void)
     /* 地图模式的偏航阻尼（对应光电的 L_KDYAW）。0 = 关闭。 */
     g_params.map_kyaw = 0.06f;
     g_params.map_kpos = 0.15f;
+    /* 位姿修正：pos=50 时每拍移 5mm，几拍收敛，不会跳变 */
+    g_params.map_kpose = 0.10f;
     g_params.map_speed = 8.0f;
 }

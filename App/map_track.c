@@ -85,14 +85,21 @@ static float cos_deg(float d)
 /* 差速 / 平均速度 上限。1.0 = 允许内轮完全停转，此时最小转弯半径 = 轮距 = 195mm。
  * 原来 0.8（半径 244mm）在 J1 那种 400mm 内要转 90 度的位置不够用，
  * 实测车切内道后前视点甩到对侧，越纠越偏。 */
-#define MAP_DIF_RATIO 0.7f   /* 不让内轮停转，避免平衡车掉速与速度环互激 */
+/* 差速上限。这是"能不能转过这个弯"的硬约束：
+ *   半径 = 轮距 × 速度 / 差速  ->  差速 = 轮距 × 速度 / 半径
+ * 小图 90 度直角要 R≈250mm，速度 5.7 时需要差速 4.7；
+ * 0.7 的比值把差速钳在 0.7×5.7=4.0，再叠加打滑，实测半径到 570mm，
+ * 转 90 度要跑 2 米，于是越转越偏、最后绕一圈。
+ * 放到 1.3 -> 上限 7.4，削掉打滑后实际约 300mm，能过直角。
+ * 代价：内轮会短暂反转，靠平衡环自己扛；S_MAX 已降到 8，风险可控。 */
+#define MAP_DIF_RATIO 1.3f
 
 /* 曲率上限：半径不小于 250mm。
  * 实测 Ld=80 时，偏 100mm 就能算出 κ=0.031（半径 32mm），换算成速差要 ±22，
  * 被 0.8×speed 削到 ±2.9 —— 请求量是允许量的 8 倍，"一出手就满舵"，
  * 车必然冲过头再反向满舵，表现为左右甩。
  * 而本车物理最小半径就是 轮距/0.8 ≈ 244mm，算得再大也做不到，所以直接截断。 */
-#define MAP_KAPPA_MAX (1.0f / 250.0f)
+#define MAP_KAPPA_MAX (1.0f / 180.0f)   /* 允许请求更小的半径（与上面的差速上限匹配） */
 
 /* 前视距离 = 每单位轮速对应的毫米数 × 轮速，上限仍由 M_LD 决定。
  * 8 counts/10ms 时约 8×13=104mm，正好能咬住 J1 的 V 形路段。 */
@@ -542,6 +549,34 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             const int16_t *pb = map_pt((uint16_t)(seg + 1U));
             cx = (float)pa[0] + (seg_t * ((float)pb[0] - (float)pa[0]));
             cy = (float)pa[1] + (seg_t * ((float)pb[1] - (float)pa[1]));
+
+            /* ---------- ① 位姿修正（只有混合模式）----------
+             * 光电测到的横向偏差 pos 不只是"该往哪打方向"，它同时说明
+             * 【地图的位姿错了多少】。这里沿路径法线把位姿拉回真实位置，
+             * 否则地图按错误的位姿算前馈，和光电的修正会互相抵消、谁也不认账。
+             *
+             * pos > 0 = 线在车的右侧 -> 说明车实际在线的【左侧】。
+             * 而地图以为车在线上 -> 位姿要往【左】挪回真实位置。
+             * 路径左法向 = 切向逆时针转 90 度 = (-ey, ex)。
+             * 于是 sigma = +KPOSE * pos，沿左法向平移。 */
+            if ((s_st.mode == MAP_HYBRID) && (photo != 0) && (photo->lost == 0U) &&
+                (g_params.map_kpose > 0.0f)) {
+                float ex = (float)pb[0] - (float)pa[0];
+                float ey = (float)pb[1] - (float)pa[1];
+                float len = sqrt_f((ex * ex) + (ey * ey));
+                if (len > 0.5f) {
+                    float nx = -ey / len;          /* 左法向 x */
+                    float ny = ex / len;           /* 左法向 y */
+                    float sigma = g_params.map_kpose * (float)photo->pos;
+                    s_x += nx * sigma;
+                    s_y += ny * sigma;
+                    /* 位姿变了，用新位姿重算最近点，下面算前视点时才是自洽的 */
+                    cx = (float)pa[0] + (seg_t * ((float)pb[0] - (float)pa[0]));
+                    cy = (float)pa[1] + (seg_t * ((float)pb[1] - (float)pa[1]));
+                    s_st.x_mm = s_x;
+                    s_st.y_mm = s_y;
+                }
+            }
         }
 
         /* ①' 方向一致性保护：车头与所在段方向夹角超过 75 度就不驱动。
