@@ -663,17 +663,20 @@ static void comm_command(const char *text)
         }
     } else if (strcmp(text, "MAP") == 0) {
         const MapStatus *m = Map_Get();
-        char msg[176];
+        char msg[210];
         (void)snprintf(msg, sizeof(msg),
                        "MAP TRK=%u MODE=%u RUN=%u SRV=%u BLK=%u RDY=%u N=%u WP=%u FIN=%u X=%.0f Y=%.0f "
-                       "HD=%.1f H0=%.1f ODO=%.0f DS=%.0f K=%.5f ST=%.1f SP=%.1f YB=%.2f\r\n",
+                       "HD=%.1f H0=%.1f ODO=%.0f DS=%.0f K=%.5f KR=%.5f ST=%.1f "
+                       "STF=%.1f STP=%.1f PC=%.1f SP=%.1f YB=%.2f\r\n",
                        (unsigned)Map_GetTrack(), (unsigned)m->mode, (unsigned)m->running,
                        (unsigned)m->rev, (unsigned)m->blocked,
                        (unsigned)m->ready, (unsigned)m->total,
                        (unsigned)m->wp, (unsigned)m->finished,
                        (double)m->x_mm, (double)m->y_mm, (double)m->hd_deg, (double)m->hd0_deg,
                        (double)m->odo_mm, (double)m->tgt_d2, (double)m->kappa,
-                       (double)m->steer, (double)m->speed,
+                       (double)m->kappa_raw, (double)m->steer,
+                       (double)m->steer_ff, (double)m->steer_pos, (double)m->pose_corr,
+                       (double)m->speed,
                        (double)g_params.yaw_bias_dps);
         Comm_SendText(msg);
     } else if (strncmp(text, "MOTOR=", 6U) == 0) {

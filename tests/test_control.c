@@ -412,7 +412,9 @@ static void test_map_track(void)
     /* 必须先进地图模式：MAP_OFF 时 Map_Step 直接返回，下面的曲率断言就成了空检查。 */
     Map_SetMode(MAP_OPEN);
 
-    /* 每拍左右各 100 计数 = 10mm；跑 50 拍 = 500mm */
+    /* 每拍左右各 100 计数 = 10mm；跑 50 拍 = 500mm
+     * 该用例只验证"计数 -> 毫米"的换算，显式关掉打滑修正（M_OSCALE=1） */
+    g_params.map_oscale = 1.0f;
     enc.speed_l = 100;
     enc.speed_r = 100;
     for (uint32_t i = 1U; i <= 50U; ++i) {

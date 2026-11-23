@@ -49,6 +49,11 @@ typedef struct {
     float    tgt_d2;      /* 到前视点的距离平方 mm^2（诊断，看下标选对没有） */
     float    steer;       /* 输出：目标速差 */
     float    speed;       /* 输出：目标速度 */
+    /* ---- 混合模式诊断 ---- */
+    float    steer_ff;    /* 纯跟踪前馈（未叠加光电/阻尼） */
+    float    steer_pos;   /* 本拍叠加的光电转向项 M_KPOS*pos */
+    float    pose_corr;   /* 本拍位姿修正量（mm，带符号） */
+    float    kappa_raw;   /* 低通前的原始曲率 */
 } MapStatus;
 
 void     Map_Init(void);

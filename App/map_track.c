@@ -301,6 +301,10 @@ void Map_RunStop(void)
     s_st.running = 0U;
     s_st.steer = 0.0f;
     s_st.speed = 0.0f;
+    s_st.steer_ff = 0.0f;
+    s_st.steer_pos = 0.0f;
+    s_st.pose_corr = 0.0f;
+    s_st.kappa_raw = 0.0f;
 }
 
 uint8_t Map_IsRunning(void)
@@ -570,6 +574,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                     float sigma = g_params.map_kpose * (float)photo->pos;
                     s_x += nx * sigma;
                     s_y += ny * sigma;
+                    s_st.pose_corr = sigma;
                     /* 位姿变了，用新位姿重算最近点，下面算前视点时才是自洽的 */
                     cx = (float)pa[0] + (seg_t * ((float)pb[0] - (float)pa[0]));
                     cy = (float)pa[1] + (seg_t * ((float)pb[1] - (float)pa[1]));
@@ -671,6 +676,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             }
             /* 低通：κ 从位姿噪声放大后直接串到目标速度，不滤波会让速度目标
              * 在 5.7~6.5 之间持续跳动，表现为"直道莫名发抽"。 */
+            s_st.kappa_raw = kappa;
             s_kappa_f += MAP_KAPPA_ALPHA * (kappa - s_kappa_f);
             kappa = s_kappa_f;
             s_st.kappa = kappa;
@@ -679,7 +685,11 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             {
                 float ak = (kappa < 0.0f) ? -kappa : kappa;
                 float r = (ak > 1e-5f) ? (1.0f / ak) : 1e6f;
-                speed *= clampf(r / 350.0f, 0.45f, 1.0f);
+                /* 减速下限 0.45 太狠：曲率稍微一大目标速度就从 8 掉到 3.6，
+                 * 速度环猛刹车 -> 车身前后摔 -> 位姿抖 -> 曲率更大，滚成雪球。
+                 * 实测直道稍有 40mm 横偏，K 就到 0.0056（饱和），速度被拖到 4.1。
+                 * 抬到 0.7：目标速度最低只降到 70%，速度环稳定得多。 */
+                speed *= clampf(r / 350.0f, 0.70f, 1.0f);
             }
 
             /* ---------- 4/5. 角速度 → 左右轮速差 → 目标速差 ---------- */
@@ -694,6 +704,8 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
              * 偏航阻尼同时变成正反馈。 */
             steer = -omega * g_params.map_track_mm * map_cpm() * 0.01f;
             steer *= g_params.map_kff;
+            s_st.steer_ff = steer;              /* 纯跟踪前馈 */
+            s_st.steer_pos = 0.0f;
 
             /* ---------- 5'. 偏航阻尼 ----------
              * 纯跟踪本身没有阻尼项：横向偏差一变就满舵，车必然左右振荡。
@@ -702,7 +714,8 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
 
             /* ---------- 6. 可选的五路光电横向修正 ---------- */
             if ((s_st.mode == MAP_HYBRID) && (photo != 0) && (photo->lost == 0U)) {
-                steer += g_params.map_kpos * (float)photo->pos;
+                s_st.steer_pos = g_params.map_kpos * (float)photo->pos;
+                steer += s_st.steer_pos;
             }
 
             /* ---------- 发车速度斜坡 ----------
