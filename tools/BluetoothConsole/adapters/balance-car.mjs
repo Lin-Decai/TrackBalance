@@ -7,7 +7,7 @@
  *
  * 参数键（A_/S_/T_/M_/R_/L_）就是固件 SET 认的名字，parameters 面板
  * 和命令行 SET 用同一套键，写完统一回读设备值。 */
-import { tracks, sharp, corners } from "./track.mjs";
+import { tracks, sharpBig, sharpSmall, corners } from "./track.mjs";
 
 /* ---- 协议 ---------------------------------------------------------------- */
 
@@ -288,10 +288,11 @@ const map = {
   /* 点图独立于点方向：方向只改朝向；行驶中禁止改位姿。 */
   lines: [
     /* 原始折线：纯黑、只作背景，鼠标靠近不放大、也不能点选 */
-    /* track.mjs 若是旧版缓存（没有导出 sharp/corners），这里要能降级，不能抛异常 */
-    ...((Array.isArray(sharp) && sharp.length > 1)
-      ? [{ label: "原图（直角）", points: sharp, color: "#000", strokeWidth: 1.2, static: true }]
-      : []),
+    /* 原始折线（未平滑）三条：主环 + 左右环岛。纯黑、只作背景。
+     * 小赛道只有一条，其余槽位在 switchTrack 里置空。 */
+    ...((Array.isArray(sharpBig) ? sharpBig : []).map((pts, index) => ({
+      label: "原图" + (index + 1), points: pts, color: "#000", strokeWidth: 1.2, static: true,
+    }))),
     { label: "中心线", enabledWhen: (v) => !v.runOn, run: setPose },
   ],
   points: [
@@ -311,6 +312,14 @@ async function switchTrack(api, small) {
   /* 不能写死 lines[0] —— 0 号是背景原图，中心线是另一条 */
   const center = map.lines.find((line) => line.label === "中心线");
   if (center) center.points = view.points;
+  /* 背景原图：小赛道只有一条，其余槽位置空；大赛道三条（主环+两个环岛） */
+  const bg = Array.isArray(small ? sharpSmall : sharpBig) ? (small ? sharpSmall : sharpBig) : [];
+  let slot = 0;
+  for (const line of map.lines) {
+    if (!line.static) continue;
+    line.points = bg[slot] ?? [];
+    slot += 1;
+  }
   map.x.min = view.x[0];
   map.x.max = view.x[1];
   map.y.min = view.y[0];

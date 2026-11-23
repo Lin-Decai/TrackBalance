@@ -259,7 +259,18 @@ def main():
         raw_core = [nodes[n] for n in data["loops"][0]["nodes"]]
         raw_pts = [[round(x, 4), round(y, 4)] for x, y in raw_core]
         js += chr(10) + "/* 原始折线（未平滑，纯背景）：帮助对照平滑线改了多少 */" + chr(10)
-        js += "export const sharp = [" + ", ".join("[%s, %s]" % (p[0], p[1]) for p in raw_pts) + "];" + chr(10)
+        # 三条环线各自的原始折线（主环 + 左右环岛），上位机按当前图源显示
+        def raw_loop(idx):
+            core = [nodes[n] for n in data["loops"][idx]["nodes"]]
+            return "[" + ", ".join("[%s, %s]" % (round(x, 4), round(y, 4)) for x, y in core) + "]"
+
+        js += "export const sharpBig = [" + ", ".join(
+            raw_loop(i) for i in range(min(3, len(data["loops"])))) + "];" + chr(10)
+        # 小图：只有一条
+        small_data = json.load(io.open(SMALL_JSON, encoding="utf-8"))
+        small_raw = [small_data["nodes"][n] for n in small_data["loops"][0]["nodes"]]
+        js += "export const sharpSmall = [[" + ", ".join(
+            "[%s, %s]" % (round(x, 4), round(y, 4)) for x, y in small_raw) + "]];" + chr(10)
         js += "/* 每个角点的名字（与 track.json 节点名一致），用于定位「第几段在哪里」 */" + chr(10)
         js += "export const corners = [" + ", ".join(
             ['{ name: "%s", x: %s, y: %s }' % (n, round(nodes[n][0], 4), round(nodes[n][1], 4))
