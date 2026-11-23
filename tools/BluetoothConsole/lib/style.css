@@ -639,3 +639,18 @@
 }
 .pid-visualizer .terminal-system-toggle:hover { color: var(--ink); background: transparent; }
 .pid-visualizer .terminal-system-log { height: 160px; }
+
+/* 光电指示灯：小方块，亮=accent，灭=浅底 */
+.pid-visualizer .data-indicator {
+  display: block;
+  width: 14px; height: 14px;
+  margin: 2px auto;
+  border-radius: 3px;
+  border: 1px solid var(--control-line);
+  background: var(--surface-sunken);
+  transition: background .12s, border-color .12s;
+}
+.pid-visualizer .data-indicator[data-on="true"] {
+  background: var(--primary);
+  border-color: var(--primary);
+}
