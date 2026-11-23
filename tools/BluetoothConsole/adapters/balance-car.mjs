@@ -288,12 +288,16 @@ const map = {
   /* 点图独立于点方向：方向只改朝向；行驶中禁止改位姿。 */
   lines: [
     /* 原始折线：纯黑、只作背景，鼠标靠近不放大、也不能点选 */
-    { label: "原图（直角）", points: sharp, color: "#000", strokeWidth: 1.2, static: true },
+    /* track.mjs 若是旧版缓存（没有导出 sharp/corners），这里要能降级，不能抛异常 */
+    ...((Array.isArray(sharp) && sharp.length > 1)
+      ? [{ label: "原图（直角）", points: sharp, color: "#000", strokeWidth: 1.2, static: true }]
+      : []),
     { label: "中心线", enabledWhen: (v) => !v.runOn, run: setPose },
   ],
   points: [
     /* 每个原始角点的名字（与 track.json 节点名一致）：用于沟通「在哪一段」 */
-    ...corners.map((c) => ({ id: "c-" + c.name, label: c.name, x: c.x, y: c.y, radius: 2.5, static: true })),
+    ...((Array.isArray(corners) ? corners : []).map((c) =>
+      ({ id: "c-" + c.name, label: c.name, x: c.x, y: c.y, radius: 2.5, static: true }))),
     { id: "car", label: "车", x: "mapX", y: "mapY", radius: 6 },
   ],
 };
@@ -304,7 +308,9 @@ let smallSelected = false;
 async function switchTrack(api, small) {
   smallSelected = Boolean(small);
   const view = trackViews[small ? "small" : "big"];
-  map.lines[0].points = view.points;
+  /* 不能写死 lines[0] —— 0 号是背景原图，中心线是另一条 */
+  const center = map.lines.find((line) => line.label === "中心线");
+  if (center) center.points = view.points;
   map.x.min = view.x[0];
   map.x.max = view.x[1];
   map.y.min = view.y[0];
@@ -618,7 +624,7 @@ export const balance = {
         side: {
           type: "stack", card: true, fill: true, span: 1, modules: {
             track: {
-              type: "toggle", label: "小赛道", bind: "track", initial: false, enabledWhen: (v) => !v.runOn,
+              type: "toggle", label: "小赛道", bind: "track", initial: false, local: true, enabledWhen: (v) => !v.runOn,
               labelOf: (v) => "当前赛道：" + (v ? "小赛道" : "主赛道"), run: switchTrack,
             },
             direction: {
@@ -664,7 +670,7 @@ export const balance = {
         side: {
           type: "stack", card: true, fill: true, span: 1, modules: {
             track: {
-              type: "toggle", label: "小赛道", bind: "track", initial: false, enabledWhen: (v) => !v.runOn,
+              type: "toggle", label: "小赛道", bind: "track", initial: false, local: true, enabledWhen: (v) => !v.runOn,
               labelOf: (v) => "当前赛道：" + (v ? "小赛道" : "主赛道"), run: switchTrack,
             },
             direction: {
