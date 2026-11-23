@@ -629,3 +629,13 @@
 
 .pid-visualizer .segmented button[aria-pressed="true"] { box-shadow: inset 0 -2px var(--selection); }
 .pid-visualizer[data-view="serial"] [data-ui="diagnose"] { display: none; }
+
+/* 串口页：手动收发是主窗格，系统自动轮询收进底部可折叠栏。 */
+.pid-visualizer .terminal-system { flex: none; display: grid; gap: 6px; }
+.pid-visualizer .terminal-system-head { min-height: 24px; }
+.pid-visualizer .terminal-system-toggle {
+  padding: 0; border: 0; background: transparent; color: var(--muted);
+  font-size: 12px; font-weight: 600; text-align: left;
+}
+.pid-visualizer .terminal-system-toggle:hover { color: var(--ink); background: transparent; }
+.pid-visualizer .terminal-system-log { height: 160px; }

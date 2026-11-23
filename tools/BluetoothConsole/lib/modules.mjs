@@ -82,6 +82,8 @@ export function controlView(document, id, spec, request) {
          * 发车/停车、主赛道/小赛道、逆时针/顺时针。 */
         if (typeof action.labelOf === "function") {
           const label = String(action.labelOf(current));
+          /* 进度提示也用当前按钮文字，避免点了「主赛道」还提示「正在小赛道」。 */
+          action.label = label;
           if (node.textContent !== label) node.textContent = label;
         }
       }

@@ -264,8 +264,8 @@ export function mountDeviceConsole(root, adapters, {
     ui.landing.hidden = false;
     ui.landing.querySelector("h2").textContent = tracking ? "选择循迹来源" : "选择运行模式";
     ui["landing-help"].textContent = tracking
-      ? "光电只看光电；地图/混合才会出现赛道图。选好后进入实时页面，右上可切参数。"
-      : "先选模式，采集记录、调参参数和赛道图才会出现。";
+      ? "光电只看光电；地图/混合才会出现赛道图。选好后进入实时页并自动开始采集。"
+      : "先选模式；进入实时页会自动开始采集，停止采集后保存。";
     const actions = ui["landing-actions"];
     actions.replaceChildren();
     const items = tracking ? selected.workspaces?.tracking ?? [] : selected.workspaces?.primary ?? [];
@@ -347,6 +347,14 @@ export function mountDeviceConsole(root, adapters, {
     runQueuedControl(session);
   }
 
+  /* 进入实时页就自动开始记录：地图摆位、TRACK/MPOS、发车和整段运行都在同一份日志里。
+   * 已经录着时不重置，切换模式/参数页也不会断，直到用户点「停止采集」。 */
+  function autoCapture() {
+    if (paused?.() || !connected?.ready || captureState !== "idle") return;
+    if (!modeActive() || activeView !== "live") return;
+    startCapture();
+  }
+
   function switchGroup(group) {
     if (!selected.workspaces) return;
     if (connected?.ready && connected.values.runOn) {
@@ -359,6 +367,7 @@ export function mountDeviceConsole(root, adapters, {
     activeView = "live";
     lastGroup = group === "device" ? lastGroup : group;
     applyWorkspace();
+    autoCapture();
   }
 
   function switchTrack(track) {
@@ -373,6 +382,7 @@ export function mountDeviceConsole(root, adapters, {
     activeView = "live";
     lastGroup = "track";
     applyWorkspace();
+    autoCapture();
     if (connected?.ready && track.mode !== undefined &&
         Number(connected.values.mapMode) !== track.mode) {
       requestMode(track);
@@ -392,6 +402,7 @@ export function mountDeviceConsole(root, adapters, {
     }
     activeView = "live";
     applyWorkspace();
+    autoCapture();
   }
 
   function switchView(next) {
@@ -399,6 +410,7 @@ export function mountDeviceConsole(root, adapters, {
     if (next !== "live" && next !== "params") return;
     activeView = next;
     applyWorkspace();
+    autoCapture();
   }
 
   function updateGuidance() {
@@ -1007,7 +1019,8 @@ export function mountDeviceConsole(root, adapters, {
   function receiveFrame(session, text, frame) {
     if (connected !== session) return;
     record("接收", text);
-    onFrame?.(text);
+    /* 有 ask 在等回执 = 系统/自动轮询的回包；没有 = 手敲命令的回包或主动上报。 */
+    onFrame?.(text, { system: Boolean(session.wire.awaiting?.()) });
     if (!session.adapter.onFrame) return;
     try {
       const report = session.adapter.onFrame(frame, session.memory);
@@ -1096,6 +1109,7 @@ export function mountDeviceConsole(root, adapters, {
       session.ready = true;
       captureNotice("已连接，可开始采集。");
       /* 离线选好循迹来源后，连接成功时把 MODE 补发给设备。 */
+      autoCapture();
       if (selected.workspaces && activeGroup === "track" && activeTrack?.mode !== undefined &&
           Number(session.values.mapMode) !== activeTrack.mode) {
         requestMode(activeTrack);

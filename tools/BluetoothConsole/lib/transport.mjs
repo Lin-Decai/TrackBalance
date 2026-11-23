@@ -370,6 +370,8 @@ export async function connectDevice(kind, config, codec = textLines, {
     },
     send,
     sendRaw,
+    /* 当前是否有一条 ask 在等回执；串口页用它区分"手动命令回执"和系统轮询。 */
+    awaiting: () => Boolean(pending),
     async ask(command, accept, signal, timeout = 1100) {
       if (pending) throw new Error("上一条命令仍在等待回执。");
       signal.throwIfAborted();

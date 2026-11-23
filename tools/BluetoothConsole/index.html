@@ -38,7 +38,7 @@
       }),
       /* 串口页只看手敲收发；切过去时暂停调参页的轮询。 */
       paused: () => view === "serial",
-      onFrame: (text) => terminal?.write(text),
+      onFrame: (text, meta) => terminal?.write(text, meta),
       onLink: (link) => terminal?.setLink(link),
     });
 

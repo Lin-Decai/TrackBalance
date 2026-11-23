@@ -133,6 +133,7 @@ async function readStatus(api) {
       balanceOn: enabled,
       runOn: run !== 0,
       runState: run,
+      track: smallSelected,
       balanceText: enabled ? "已开启" : "已关闭",
       leftMotor: Number(status.PL),
       rightMotor: Number(status.PR),
@@ -278,7 +279,7 @@ const map = {
 /* 「小赛道」开关本身只换这张图。固件用哪张路径表，由 setPose 在发 MPOS 之前先发 TRACK 0|1。
  * 2026-11-23 之前没有这一步，固件一直用大赛道，在小图上摆车等于把车放到大赛道的错位置。 */
 let smallSelected = false;
-function switchTrack(_api, small) {
+async function switchTrack(api, small) {
   smallSelected = Boolean(small);
   const view = trackViews[small ? "small" : "big"];
   map.lines[0].points = view.points;
@@ -286,8 +287,15 @@ function switchTrack(_api, small) {
   map.x.max = view.x[1];
   map.y.min = view.y[0];
   map.y.max = view.y[1];
-  return small;
+  /* 点「小赛道/主赛道」就发 TRACK，不能等到点赛道图才切固件路径表。 */
+  if (api) {
+    await expect(api, "TRACK " + (smallSelected ? 1 : 0),
+      smallSelected ? "OK TRACK 1 small" : "OK TRACK 0 official");
+    return { value: smallSelected, message: "已切换到" + (smallSelected ? "小赛道" : "主赛道") + "。" };
+  }
+  return smallSelected;
 }
+/* 模块加载时只把视图初始化成大赛道，不连接也就没有 TRACK 可发。 */
 switchTrack(null, false);
 
 /* 两个开关都只在本地生效（local），不发给设备，没连设备也能点。 */
@@ -580,7 +588,7 @@ export const balance = {
         side: {
           type: "stack", card: true, fill: true, span: 1, label: "地图控制", modules: {
             track: {
-              type: "toggle", label: "小赛道", initial: false, local: true,
+              type: "toggle", label: "小赛道", bind: "track", initial: false, enabledWhen: (v) => !v.runOn,
               labelOf: (v) => v ? "主赛道" : "小赛道", run: switchTrack,
             },
             direction: {
@@ -625,7 +633,7 @@ export const balance = {
         side: {
           type: "stack", card: true, fill: true, span: 1, label: "光电修正", modules: {
             track: {
-              type: "toggle", label: "小赛道", initial: false, local: true,
+              type: "toggle", label: "小赛道", bind: "track", initial: false, enabledWhen: (v) => !v.runOn,
               labelOf: (v) => v ? "主赛道" : "小赛道", run: switchTrack,
             },
             direction: {
