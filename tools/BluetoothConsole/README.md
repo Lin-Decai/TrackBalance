@@ -15,7 +15,7 @@
 - 连接：VG6328A 透传，选「串口（USB／COM／蓝牙 SPP）」，115200；另注册了 `ble`，三个 UUID 留空时自动匹配 Nordic UART 或 FFE0/FFE1。
 - 回读：`STATUS` + `MAP` + `PARAM` + `LINE P`，参数键就是固件 `SET` 认的名字（`A_`／`S_`／`T_`／`M_`／`R_`／`L_`）。
 - 写入：逐条 `SET 键 值`，写完控制台自动回读，参数面板显示设备真实值。
-- 赛道：中心线来自 `adapters/track.mjs`（由 `tools/track/round_corners.py` 从 `track.json` 生成），侧栏「赛道起点」先选顺／逆时针，再在赛道页点位置发 `MPOS`。
+- 赛道：`adapters/track.mjs` 里有两条中心线，由 `tools/track/round_corners.py` 从 `track.json`（大赛道）和 `track_small.json`（调试矩形）生成；侧栏「赛道」切赛道、选顺／逆时针，再在「赛道图」页点位置发 `MPOS`。
 
 ## 给使用者
 
@@ -136,6 +136,8 @@ flowchart LR
 | `toggle`、`slider` | 交替按键可设 `initial`。滑块可设 `min`、`max`、`step`、`initial`、`unit` 和方向。绑定键应是 `status.values` 中的配置项。 |
 | `xy` | 可用常量、共享状态键或采样通道配置点和线。交互回调收到 `{ id, kind, label, x, y }`，配置修改应走 `api.configure`。 |
 | `image`、`svg` | 素材放在 `adapters/assets/`。项目内 SVG 可通过 `new URL(..., import.meta.url)` 引用。 |
+
+按键加 `local: true` 就只在界面里生效：不连设备也能点，值不存进会话，`run` 收到的 `api` 是 `undefined`（只能用来切显示、改样式，发命令的按键不要加）。
 
 用面板的 `position` 选择 `main`、`sidebar` 或 `footer`，用 `columns` 和 `mobileColumns` 指定列数。组件可设 `wide: true` 占整行，或用 `span` 指定跨列数。适配器设为 `panelMode: "stack"` 时，主区面板依次展示。图片样式可配置宽高、对齐、背景和 `fit`。
 

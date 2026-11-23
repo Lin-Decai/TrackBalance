@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """把预建图中心线的尖角改成圆角，生成两份产物：
 
-  1. BalanceCar/App/track_path.h                 固件内置路径表（mm，int16）
-  2. tools/BluetoothConsole/adapters/track.mjs   上位机赛道图（点选起点用）
+  1. BalanceCar/App/track_path.h                 固件内置路径表（mm，int16，只有大赛道）
+  2. tools/BluetoothConsole/adapters/track.mjs   上位机赛道图：大赛道 + 调试小赛道
 
 用法（在 BalanceCar 目录）：
     python tools/track/round_corners.py
@@ -30,6 +30,7 @@ import os
 HERE = os.path.dirname(os.path.abspath(__file__))
 BALANCE = os.path.dirname(os.path.dirname(HERE))
 TRACK_JSON = os.path.join(HERE, "track.json")
+SMALL_JSON = os.path.join(HERE, "track_small.json")
 C_HEADER = os.path.join(BALANCE, "App", "track_path.h")
 JS_TRACK = os.path.join(BALANCE, "tools", "BluetoothConsole", "adapters", "track.mjs")
 
@@ -126,22 +127,35 @@ def emit_c_header(loops):
     return "\n".join(out) + "\n"
 
 
-def emit_js(loops):
+def emit_js(tracks):
     def arr(points):
         return ", ".join("[%.4f, %.4f]" % (x / 1000.0, y / 1000.0) for x, y in points)
 
-    out = ["/* 赛道中心线，由 tools/track/round_corners.py 从 track.json 生成，单位 m。",
-           " *",
-           " * 这里就是固件内置的 kFull：点它发 MPOS，车才会落在真正要跑的线上。",
-           " * J1/J2 交点在平滑时被钉住，环岛仍然精确接在交点上。 */",
-           "export const smoothed = ["]
-    for lp in loops:
+    out = ["/* 赛道中心线，单位 m。由 tools/track/round_corners.py 生成：",
+           " *   big    track.json 的一整圈（= 固件 kFull），尖角已平滑成圆弧；",
+           " *          点它发 MPOS，车才会落在真正要跑的线上。J1/J2 在平滑时被钉住。",
+           " *   small  track_small.json 的 80×120cm 调试矩形，胶带本身就是直角，不平滑。",
+           " */",
+           "export const tracks = ["]
+    for track in tracks:
         out.append("  {")
-        out.append('    id: "%s", label: "%s",' % (lp["id"], lp["label"]))
-        out.append("    points: [%s]," % arr(lp["points"]))
+        out.append('    id: "%s", label: "%s",' % (track["id"], track["label"]))
+        out.append("    points: [%s]," % arr(track["points"]))
         out.append("  },")
     out.append("];")
     return chr(10).join(out) + chr(10)
+
+
+def load_polygon(path):
+    """读只有一条闭合折线的赛道图（调试矩形），不做平滑。
+
+    胶带铺出来就是直角，画成圆角反而不是实线。"""
+    with io.open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    nodes = data["nodes"]
+    pts = [(nodes[n][0] * 1000.0, nodes[n][1] * 1000.0)
+           for n in data["loops"][0]["nodes"]]
+    return pts + [pts[0]]
 
 
 def main():
@@ -209,11 +223,13 @@ def main():
             "points": full_pts}
 
     loops_out = [full] + [lp for lp in loops if lp["id"] in ("left", "right")]
-    # 上位机只画"完整一圈"这一条：主环/环岛的单独曲线会和它重叠、悬停时各管各的。
+    # 上位机画两张图：大赛道（完整一圈）和小赛道。主环/环岛的单独曲线会和
+    # 完整一圈重叠、悬停时各管各的，所以不导出。
+    small = {"id": "small", "label": "小赛道", "points": load_polygon(SMALL_JSON)}
     with io.open(C_HEADER, "w", encoding="utf-8", newline="\n") as f:
         f.write(emit_c_header(loops_out))
     with io.open(JS_TRACK, "w", encoding="utf-8", newline="\n") as f:
-        f.write(emit_js([full]))
+        f.write(emit_js([{"id": "big", "label": "大赛道", "points": full["points"]}, small]))
 
     for lp in loops:
         new_len = polyline_length(lp["points"])
@@ -232,6 +248,8 @@ def main():
               (lp["label"], len(lp["points"]),
                lp["raw_len"] / 1000.0, new_len / 1000.0,
                kmax * 1000, 1.0 / kmax if kmax else 0))
+    print("%-8s %3d 点，长度 %.3f m（直角，不平滑）" %
+          (small["label"], len(small["points"]), polyline_length(small["points"]) / 1000.0))
     print("已写入：\n  " + C_HEADER + "\n  " + JS_TRACK)
 
 

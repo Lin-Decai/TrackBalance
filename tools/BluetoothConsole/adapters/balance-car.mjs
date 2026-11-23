@@ -7,7 +7,7 @@
  *
  * 参数键（A_/S_/T_/M_/R_/L_）就是固件 SET 认的名字，parameters 面板
  * 和命令行 SET 用同一套键，写完统一回读设备值。 */
-import { smoothed as centerline } from "./track.mjs";
+import { tracks } from "./track.mjs";
 
 /* ---- 协议 ---------------------------------------------------------------- */
 
@@ -198,15 +198,57 @@ async function setMode(api, mode) {
   return "已切到" + MODE_LABEL[mode] + "。";
 }
 
-/* ---- 赛道起点 ------------------------------------------------------------ */
+/* ---- 赛道 ---------------------------------------------------------------- */
 
 /* 有向面积 > 0 是逆时针；统一成逆时针后「顺时针」只改朝向的正负。 */
 const area = (points) => points.reduce((sum, [x, y], index) => {
   const [nextX, nextY] = points[(index + 1) % points.length];
   return sum + (x * nextY - nextX * y);
 }, 0) / 2;
-const track = centerline.map((loop) =>
-  (area(loop.points) > 0 ? loop : { ...loop, points: [...loop.points].reverse() }));
+const shapes = Object.fromEntries(tracks.map(({ id, points }) =>
+  [id, area(points) > 0 ? points : [...points].reverse()]));
+
+/* 坐标范围写死，不用自动缩放：自动缩放会把车的位置也算进去，
+ * 车一动整张图就跟着抖。车在范围外时那个圆点自己会隐藏。 */
+const trackViews = {
+  big: { points: shapes.big, x: [-0.2, 3.2], y: [-0.2, 2.7] },
+  small: { points: shapes.small, x: [0.1, 1.3], y: [0.1, 1.7] },
+};
+
+/* 两张赛道共用一个 xy 视图：切换只改折线和坐标范围，视图下次重画时生效。
+ * 坐标只在这里写一份，默认画大赛道。 */
+const map = {
+  type: "xy", label: "中心线与推算位姿", equalScale: true,
+  style: { height: 520 },
+  x: { label: "X（m）" },
+  y: { label: "Y（m）" },
+  lines: [{ label: "中心线", run: setPose }],
+  points: [
+    { id: "J1", label: "J1", x: 1.414, y: 2.134, radius: 5 },
+    { id: "J2", label: "J2", x: 2.566, y: 1.510, radius: 5 },
+    { id: "car", label: "车", x: "mapX", y: "mapY", radius: 6 },
+  ],
+};
+
+/* 小赛道只影响这张图：固件里的地图一直是大赛道（kFull），
+ * 所以小赛道用来跑光电、看位姿，不要配合「地图」模式用。 */
+function switchTrack(_api, small) {
+  const view = trackViews[small ? "small" : "big"];
+  map.lines[0].points = view.points;
+  map.x.min = view.x[0];
+  map.x.max = view.x[1];
+  map.y.min = view.y[0];
+  map.y.max = view.y[1];
+  return small;
+}
+switchTrack(null, false);
+
+/* 两个开关都只在本地生效（local），不发给设备，没连设备也能点。 */
+let clockwise = false;
+function selectDirection(_api, value) {
+  clockwise = value;
+  return value;
+}
 
 function segmentAt(points, x, y) {
   let best = 0;
@@ -234,7 +276,6 @@ async function setPose(api, { x, y, points }) {
   const index = segmentAt(points, x, y);
   const [ax, ay] = points[index];
   const [bx, by] = points[index + 1];
-  const clockwise = api.values.clockwise === true;
   const sign = clockwise ? -1 : 1;
   const deg = (Math.atan2((by - ay) * sign, (bx - ax) * sign) * 180 / Math.PI + 360) % 360;
   const xmm = Math.round(x * 1000);
@@ -378,26 +419,14 @@ export const balance = {
       },
     },
     {
-      /* 只决定点选起点时的朝向，不发给设备。 */
-      label: "赛道起点", position: "sidebar", modules: {
-        clockwise: { type: "toggle", label: "顺时针方向", initial: false, run: (_api, value) => value },
+      /* 两个开关都只影响这张赛道图，不发给设备，离线也能点。 */
+      label: "赛道", position: "sidebar", columns: 2, modules: {
+        smallTrack: { type: "toggle", label: "小赛道", initial: false, local: true, run: switchTrack },
+        clockwise: { type: "toggle", label: "顺时针", initial: false, local: true, run: selectDirection },
       },
     },
     {
-      label: "赛道", modules: {
-        map: {
-          type: "xy", label: "中心线与推算位姿", equalScale: true,
-          style: { height: 520 },
-          x: { label: "X（m）", min: -0.2, max: 3.2 },
-          y: { label: "Y（m）", min: -0.2, max: 2.7 },
-          lines: track.map((loop) => ({ ...loop, run: setPose })),
-          points: [
-            { id: "J1", label: "J1", x: 1.414, y: 2.134, radius: 5 },
-            { id: "J2", label: "J2", x: 2.566, y: 1.510, radius: 5 },
-            { id: "car", label: "车", x: "mapX", y: "mapY", radius: 6 },
-          ],
-        },
-      },
+      label: "赛道图", modules: { map },
     },
     {
       position: "footer", modules: {

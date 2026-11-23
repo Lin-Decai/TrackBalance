@@ -169,6 +169,8 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
   const alarms = [];
   const diagnostics = [];
   const parameterPanels = [];
+  /* local 按键的值：不发给设备，也就不存在会话里，断开重连后保持。 */
+  const localValues = new Map();
   const observer = new view.ResizeObserver(renderPlots);
 
   function updateTheme() {
@@ -237,6 +239,10 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
       });
     }
     for (const { action, update } of controls) {
+      if (action.local) {
+        update(localValues.get(action.key), true);
+        continue;
+      }
       update(connected?.values[action.key], canRun(connected, action), connected?.held.has(action),
         connected?.unconfirmed.has(action.key));
     }
@@ -806,6 +812,13 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
   }
 
   function requestControl(action, value, release = false) {
+    /* local 按键只改界面（例如换个赛道图），没连设备也能点。 */
+    if (action.local) {
+      if (action.key !== undefined) localValues.set(action.key, value);
+      action.run(undefined, value);
+      updateControls();
+      return true;
+    }
     const session = connected;
     if (!session?.ready) return false;
     let contact;
