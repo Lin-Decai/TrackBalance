@@ -167,6 +167,18 @@ async function readStatus(api) {
       hTermText: status.PH,
       whyText: WHY_LABEL[status.WHY] ?? String(status.WHY),
       mapReady: map.RDY === "1",
+      /* 角点：只让当前图源的有效，另一张图给 null -> 组件隐藏。
+       * 必须放在 status.values 里，因为「当前赛道」是 local 控件（拿不到 api）。 */
+      ...Object.fromEntries([
+        ...(Array.isArray(cornersBig) ? cornersBig : []).flatMap((c, i) => [
+          ["cbx" + i, smallSelected ? null : c.x],
+          ["cby" + i, smallSelected ? null : c.y],
+        ]),
+        ...(Array.isArray(cornersSmall) ? cornersSmall : []).flatMap((c, i) => [
+          ["csx" + i, smallSelected ? c.x : null],
+          ["csy" + i, smallSelected ? c.y : null],
+        ]),
+      ]),
       mapPathText: map.RDY === "1"
         ? map.N + " 点" + (map.FIN === "1" ? " · 已走完" : "") : "无路径",
       lookText: "第 " + map.WP + " 段 · " +
@@ -297,10 +309,12 @@ const map = {
   ],
   points: [
     /* 每个原始角点的名字（与 track.json 节点名一致）：用于沟通「在哪一段」 */
-    ...((Array.isArray(cornersBig) ? cornersBig : []).map((c) =>
-      ({ id: "cb-" + c.name, label: c.name, x: c.x, y: c.y, radius: 2.5, static: true }))),
-    ...((Array.isArray(cornersSmall) ? cornersSmall : []).map((c) =>
-      ({ id: "cs-" + c.name, label: c.name, x: c.x, y: c.y, radius: 2.5, static: true }))),
+    /* 角点坐标绑定到共享状态：切换图源时只让当前那张图的角点有效，
+     * 另一张图的角点置空 -> 组件判定坐标无效 -> 自动隐藏（不会互相串台）。 */
+    ...cornersBig.map((c, index) =>
+      ({ id: "cb" + index, label: c.name, x: "cbx" + index, y: "cby" + index, radius: 2.5, static: true })),
+    ...cornersSmall.map((c, index) =>
+      ({ id: "cs" + index, label: c.name, x: "csx" + index, y: "csy" + index, radius: 2.5, static: true })),
     { id: "car", label: "车", x: "mapX", y: "mapY", radius: 6 },
   ],
 };
@@ -587,12 +601,16 @@ export const balance = {
           type: "stack", card: true, fill: true, span: 1, modules: {
             linePos: { type: "bar", label: "光电偏差", source: "linePos", min: -100, max: 100 },
             seg: { type: "value", label: "当前路段", source: "segText" },
-            /* 五路光电：● 亮 = 该路看到黑线 */
-            led0: { type: "value", label: "光1（最左）", source: "s0" },
-            led1: { type: "value", label: "光2", source: "s1" },
-            led2: { type: "value", label: "光3（中间）", source: "s2" },
-            led3: { type: "value", label: "光4", source: "s3" },
-            led4: { type: "value", label: "光5（最右）", source: "s4" },
+            /* 五路光电：五个并排的小格，● 亮 = 该路看到黑线 */
+            leds: {
+              type: "stack", columns: 5, modules: {
+                led0: { type: "value", label: "1", source: "s0" },
+                led1: { type: "value", label: "2", source: "s1" },
+                led2: { type: "value", label: "3", source: "s2" },
+                led3: { type: "value", label: "4", source: "s3" },
+                led4: { type: "value", label: "5", source: "s4" },
+              },
+            },
 
             state: {
               type: "table", label: "循迹", rows: [
@@ -696,12 +714,16 @@ export const balance = {
             },
             linePos: { type: "bar", label: "光电偏差", source: "linePos", min: -100, max: 100 },
             seg: { type: "value", label: "当前路段", source: "segText" },
-            /* 五路光电：● 亮 = 该路看到黑线 */
-            led0: { type: "value", label: "光1（最左）", source: "s0" },
-            led1: { type: "value", label: "光2", source: "s1" },
-            led2: { type: "value", label: "光3（中间）", source: "s2" },
-            led3: { type: "value", label: "光4", source: "s3" },
-            led4: { type: "value", label: "光5（最右）", source: "s4" },
+            /* 五路光电：五个并排的小格，● 亮 = 该路看到黑线 */
+            leds: {
+              type: "stack", columns: 5, modules: {
+                led0: { type: "value", label: "1", source: "s0" },
+                led1: { type: "value", label: "2", source: "s1" },
+                led2: { type: "value", label: "3", source: "s2" },
+                led3: { type: "value", label: "4", source: "s3" },
+                led4: { type: "value", label: "5", source: "s4" },
+              },
+            },
 
             state: {
               type: "table", label: "循迹", rows: [
