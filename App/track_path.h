@@ -1,8 +1,8 @@
 /* 由 tools/track/round_corners.py 自动生成，不要手改。
  * 源数据 tools/track/track.json，单位 mm。尖角已平滑成圆弧，
  * 原因见脚本头注释：原始折线在顶点处曲率无穷大，本车过不去。 */
-#ifndef TRACK_PATH_H
-#define TRACK_PATH_H
+#ifndef TRACK_PATH_MAIN_H
+#define TRACK_PATH_MAIN_H
 
 #include <stdint.h>
 
@@ -436,4 +436,4 @@ static const int16_t kRight[38][2] = {
     { 2566, 1510},
 };
 
-#endif /* TRACK_PATH_H */
+#endif /* TRACK_PATH_MAIN_H */

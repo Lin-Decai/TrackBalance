@@ -134,7 +134,7 @@ def emit_js(tracks):
     out = ["/* 赛道中心线，单位 m。由 tools/track/round_corners.py 生成：",
            " *   big    track.json 的一整圈（= 固件 kFull），尖角已平滑成圆弧；",
            " *          点它发 MPOS，车才会落在真正要跑的线上。J1/J2 在平滑时被钉住。",
-           " *   small  track_small.json 的 80×120cm 调试矩形，胶带本身就是直角，不平滑。",
+           " *   small  track_small.json 的 80×120cm 调试矩形（已平滑，与固件参考线一致）。",
            " */",
            "export const tracks = ["]
     for track in tracks:
@@ -147,9 +147,10 @@ def emit_js(tracks):
 
 
 def load_polygon(path):
-    """读只有一条闭合折线的赛道图（调试矩形），不做平滑。
+    """读只有一条闭合折线的赛道图（调试矩形），返回【原始】点列。
 
-    胶带铺出来就是直角，画成圆角反而不是实线。"""
+    是否平滑由调用方决定：上位机显示与固件参考线要保持一致，
+    所以现在两边都用平滑后的点（直角在 pure-pursuit 里曲率无穷大）。"""
     with io.open(path, encoding="utf-8") as f:
         data = json.load(f)
     nodes = data["nodes"]
@@ -242,7 +243,14 @@ def main():
     loops_out = [full] + [lp for lp in loops if lp["id"] in ("left", "right")]
     # 上位机画两张图：大赛道（完整一圈）和小赛道。主环/环岛的单独曲线会和
     # 完整一圈重叠、悬停时各管各的，所以不导出。
-    small = {"id": "small", "label": "小赛道", "points": load_polygon(SMALL_JSON)}
+    # 小赛道也做同样的平滑：上位机画的就是固件 kSmall 参考的那条线，
+    # 两者必须一致（直角在 pure-pursuit 里曲率无穷大，车根本跟不住）。
+    small_core = load_polygon(SMALL_JSON)
+    if math.hypot(small_core[0][0] - small_core[-1][0],
+                  small_core[0][1] - small_core[-1][1]) < 1e-6:
+        small_core = small_core[:-1]
+    small = {"id": "small", "label": "小赛道",
+             "points": build_loop(small_core, args.sigma, args.spacing, [])}
     with io.open(args.header, "w", encoding="utf-8", newline="\n") as f:
         f.write(emit_c_header(loops_out, args.prefix))
     with io.open(JS_TRACK, "w", encoding="utf-8", newline="\n") as f:
