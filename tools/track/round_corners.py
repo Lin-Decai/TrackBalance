@@ -254,7 +254,17 @@ def main():
     with io.open(args.header, "w", encoding="utf-8", newline="\n") as f:
         f.write(emit_c_header(loops_out, args.prefix))
     with io.open(JS_TRACK, "w", encoding="utf-8", newline="\n") as f:
-        f.write(emit_js([{"id": "big", "label": "大赛道", "points": full["points"]}, small]))
+        js = emit_js([{"id": "big", "label": "大赛道", "points": full["points"]}, small])
+        # 原始折线（未平滑）+ 节点名：上位机当黑色背景画，节点名用来沟通"在哪个位置"
+        raw_core = [nodes[n] for n in data["loops"][0]["nodes"]]
+        raw_pts = [[round(x, 4), round(y, 4)] for x, y in raw_core]
+        js += chr(10) + "/* 原始折线（未平滑，纯背景）：帮助对照平滑线改了多少 */" + chr(10)
+        js += "export const sharp = [" + ", ".join("[%s, %s]" % (p[0], p[1]) for p in raw_pts) + "];" + chr(10)
+        js += "/* 每个角点的名字（与 track.json 节点名一致），用于定位「第几段在哪里」 */" + chr(10)
+        js += "export const corners = [" + ", ".join(
+            ['{ name: "%s", x: %s, y: %s }' % (n, round(nodes[n][0], 4), round(nodes[n][1], 4))
+             for n in data["loops"][0]["nodes"]]).replace('"', chr(34)) + "];" + chr(10)
+        f.write(js)
 
     for lp in loops:
         new_len = polyline_length(lp["points"])

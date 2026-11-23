@@ -159,6 +159,14 @@ export function xyView(document, id, spec, request, canRun) {
       node.append(caption);
     }
     if (spec.color) node.style.setProperty("--xy-color", spec.color);
+    /* static：只作背景显示，不响应鼠标（不放大、不参与点选）。
+     * 必须连子元素一起禁用 —— 子元素若显式设了 pointer-events 会覆盖父级。 */
+    if (spec.static) {
+      node.style.pointerEvents = "none";
+      mark.style.pointerEvents = "none";
+      hit.style.pointerEvents = "none";
+      node.setAttribute("aria-hidden", "true");
+    }
     layer.append(node);
     const action = typeof spec.run === "function" ? { label: name, run: spec.run, enabledWhen: spec.enabledWhen } : null;
     const item = { id: spec.id ?? kind + "-" + (index + 1), name, kind, spec, node, mark, hit, caption, action };

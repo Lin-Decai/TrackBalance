@@ -417,7 +417,7 @@ export function mountDeviceConsole(root, adapters, {
     const session = connected;
     let text;
     if (!session?.ready) {
-      text = "未连接设备。在顶部选择连接方式并连接。";
+      text = "";   /* 未连接提示已去掉：顶栏连接区本身已经说明了状态 */
     } else if (selected.workspaces && activeGroup === null) {
       text = "先选择运行模式：PID 三环调参，或循迹调参。";
     } else if (selected.workspaces && activeGroup === "track" && !activeTrack) {

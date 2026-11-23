@@ -7,7 +7,7 @@
  *
  * 参数键（A_/S_/T_/M_/R_/L_）就是固件 SET 认的名字，parameters 面板
  * 和命令行 SET 用同一套键，写完统一回读设备值。 */
-import { tracks } from "./track.mjs";
+import { tracks, sharp, corners } from "./track.mjs";
 
 /* ---- 协议 ---------------------------------------------------------------- */
 
@@ -130,6 +130,16 @@ async function readStatus(api) {
       mapX: Number(map.X) / 1000,
       mapY: Number(map.Y) / 1000,
       linePos: Number(status.POS),
+      /* 五路光电：位图 B 的 bit0..bit4，亮=1。界面用 5 个小灯显示 */
+      s0: (Number("0x" + status.B) & 0x01) ? "●" : "·",
+      s1: (Number("0x" + status.B) & 0x02) ? "●" : "·",
+      s2: (Number("0x" + status.B) & 0x04) ? "●" : "·",
+      s3: (Number("0x" + status.B) & 0x08) ? "●" : "·",
+      s4: (Number("0x" + status.B) & 0x10) ? "●" : "·",
+      /* 当前路段：和助手沟通"在哪个位置"用 */
+      segText: (map.RDY === "1")
+        ? "第 " + map.WP + " / " + map.N + " 段" + (map.FIN === "1" ? "（已走完）" : "")
+        : "未选起点",
       balanceOn: enabled,
       runOn: run !== 0,
       runState: run,
@@ -210,6 +220,11 @@ async function setBalance(api, on) {
 }
 
 async function startRun(api) {
+  /* 地图/混合模式必须先在地图上点过起点，否则地图会按错的位姿开车。 */
+  const mode = Number(api.values.mapMode ?? 0);
+  if (mode !== 0 && Number(api.values.mapReady ?? 0) !== 1) {
+    throw new Error("还没选起点：请先在赛道图上点一下（发 MPOS），MAP 里 RDY=1 再发车。");
+  }
   await expect(api, "START", "OK START");
   api.publish({ balanceOn: true, runOn: true });
   return { message: "已发车。", started: true };
@@ -224,6 +239,9 @@ async function stopRun(api) {
 
 async function emergencyStop(api) {
   await expect(api, "ESTOP", "OK ESTOP ", true);
+  /* 急停后平衡和循迹都退出了，发车开关必须一起复位，
+   * 否则按钮还显示"停车"，下次得先点一次多余的停车才能发车。 */
+  api.publish({ balanceOn: false, runOn: false });
   return "已紧急停机，电机断电。";
 }
 
@@ -263,15 +281,19 @@ const trackViews = {
 /* 两张赛道共用一个 xy 视图：切换只改折线和坐标范围，视图下次重画时生效。
  * 坐标只在这里写一份，默认画大赛道。 */
 const map = {
-  type: "xy", label: "中心线与推算位姿", equalScale: true,
+  type: "xy", label: "赛道图", equalScale: true,
   style: { height: 520 },
   x: { label: "X（m）" },
   y: { label: "Y（m）" },
   /* 点图独立于点方向：方向只改朝向；行驶中禁止改位姿。 */
-  lines: [{ label: "中心线", enabledWhen: (v) => !v.runOn, run: setPose }],
+  lines: [
+    /* 原始折线：纯黑、只作背景，鼠标靠近不放大、也不能点选 */
+    { label: "原图（直角）", points: sharp, color: "#000", strokeWidth: 1.2, static: true },
+    { label: "中心线", enabledWhen: (v) => !v.runOn, run: setPose },
+  ],
   points: [
-    { id: "J1", label: "J1", x: 1.414, y: 2.134, radius: 5 },
-    { id: "J2", label: "J2", x: 2.566, y: 1.510, radius: 5 },
+    /* 每个原始角点的名字（与 track.json 节点名一致）：用于沟通「在哪一段」 */
+    ...corners.map((c) => ({ id: "c-" + c.name, label: c.name, x: c.x, y: c.y, radius: 2.5, static: true })),
     { id: "car", label: "车", x: "mapX", y: "mapY", radius: 6 },
   ],
 };
@@ -545,8 +567,16 @@ export const balance = {
       label: "光电循迹", workspace: "photo", view: "live",
       columns: 3, rows: "minmax(0,1fr)", modules: {
         side: {
-          type: "stack", card: true, fill: true, span: 1, label: "光电与速度", modules: {
+          type: "stack", card: true, fill: true, span: 1, modules: {
             linePos: { type: "bar", label: "光电偏差", source: "linePos", min: -100, max: 100 },
+            seg: { type: "value", label: "当前路段", source: "segText" },
+            /* 五路光电：● 亮 = 该路看到黑线 */
+            led0: { type: "value", label: "光1（最左）", source: "s0" },
+            led1: { type: "value", label: "光2", source: "s1" },
+            led2: { type: "value", label: "光3（中间）", source: "s2" },
+            led3: { type: "value", label: "光4", source: "s3" },
+            led4: { type: "value", label: "光5（最右）", source: "s4" },
+
             state: {
               type: "table", label: "循迹", rows: [
                 { label: "光电", source: "photoBitsText" },
@@ -586,7 +616,7 @@ export const balance = {
       label: "地图循迹", workspace: "map", view: "live",
       columns: 3, rows: "minmax(0,1fr)", modules: {
         side: {
-          type: "stack", card: true, fill: true, span: 1, label: "地图控制", modules: {
+          type: "stack", card: true, fill: true, span: 1, modules: {
             track: {
               type: "toggle", label: "小赛道", bind: "track", initial: false, enabledWhen: (v) => !v.runOn,
               labelOf: (v) => "当前赛道：" + (v ? "小赛道" : "主赛道"), run: switchTrack,
@@ -601,6 +631,7 @@ export const balance = {
               title: "关闭平衡并保持静止约 1 秒",
               run: calibrateGyro,
             },
+            seg: { type: "value", label: "当前路段", source: "segText" },
             state: {
               type: "table", label: "地图状态", rows: [
                 { label: "路径", source: "mapPathText" },
@@ -631,7 +662,7 @@ export const balance = {
       label: "混合循迹", workspace: "hybrid", view: "live",
       columns: 3, rows: "minmax(0,1fr)", modules: {
         side: {
-          type: "stack", card: true, fill: true, span: 1, label: "光电修正", modules: {
+          type: "stack", card: true, fill: true, span: 1, modules: {
             track: {
               type: "toggle", label: "小赛道", bind: "track", initial: false, enabledWhen: (v) => !v.runOn,
               labelOf: (v) => "当前赛道：" + (v ? "小赛道" : "主赛道"), run: switchTrack,
@@ -647,6 +678,14 @@ export const balance = {
               run: calibrateGyro,
             },
             linePos: { type: "bar", label: "光电偏差", source: "linePos", min: -100, max: 100 },
+            seg: { type: "value", label: "当前路段", source: "segText" },
+            /* 五路光电：● 亮 = 该路看到黑线 */
+            led0: { type: "value", label: "光1（最左）", source: "s0" },
+            led1: { type: "value", label: "光2", source: "s1" },
+            led2: { type: "value", label: "光3（中间）", source: "s2" },
+            led3: { type: "value", label: "光4", source: "s3" },
+            led4: { type: "value", label: "光5（最右）", source: "s4" },
+
             state: {
               type: "table", label: "循迹", rows: [
                 { label: "光电", source: "photoBitsText" },
