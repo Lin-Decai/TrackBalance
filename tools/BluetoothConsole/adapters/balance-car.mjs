@@ -292,6 +292,12 @@ const trackViews = {
 
 /* 两张赛道共用一个 xy 视图：切换只改折线和坐标范围，视图下次重画时生效。
  * 坐标只在这里写一份，默认画大赛道。 */
+/* 角点：只放当前图源的，另一张图的完全不进 points（避免串台） */
+function cornerPoints(small) {
+  const list = Array.isArray(small ? cornersSmall : cornersBig) ? (small ? cornersSmall : cornersBig) : [];
+  return list.map((c, index) =>
+    ({ id: (small ? "cs" : "cb") + index, label: c.name, x: c.x, y: c.y, radius: 2.5, static: true }));
+}
 const map = {
   type: "xy", label: "赛道图", equalScale: true,
   style: { height: 520 },
@@ -309,12 +315,8 @@ const map = {
   ],
   points: [
     /* 每个原始角点的名字（与 track.json 节点名一致）：用于沟通「在哪一段」 */
-    /* 角点坐标绑定到共享状态：切换图源时只让当前那张图的角点有效，
-     * 另一张图的角点置空 -> 组件判定坐标无效 -> 自动隐藏（不会互相串台）。 */
-    ...cornersBig.map((c, index) =>
-      ({ id: "cb" + index, label: c.name, x: "cbx" + index, y: "cby" + index, radius: 2.5, static: true })),
-    ...cornersSmall.map((c, index) =>
-      ({ id: "cs" + index, label: c.name, x: "csx" + index, y: "csy" + index, radius: 2.5, static: true })),
+    /* 角点：按当前图源动态填（switchTrack 里重建），离线也能显示 */
+    ...cornerPoints(false),
     { id: "car", label: "车", x: "mapX", y: "mapY", radius: 6 },
   ],
 };
@@ -328,6 +330,13 @@ async function switchTrack(api, small) {
   /* 不能写死 lines[0] —— 0 号是背景原图，中心线是另一条 */
   const center = map.lines.find((line) => line.label === "中心线");
   if (center) center.points = view.points;
+  /* 角点：只保留当前图源那一套 */
+  {
+    /* 必须原地改：面板里存的是同一个数组引用，换成新数组不会生效 */
+    const car = map.points.filter((pt) => pt.id === "car");
+    map.points.length = 0;
+    map.points.push(...cornerPoints(small), ...car);
+  }
   /* 背景原图：小赛道只有一条，其余槽位置空；大赛道三条（主环+两个环岛） */
   const bg = Array.isArray(small ? sharpSmall : sharpBig) ? (small ? sharpSmall : sharpBig) : [];
   let slot = 0;
