@@ -7,7 +7,7 @@
  *
  * 参数键（A_/S_/T_/M_/R_/L_）就是固件 SET 认的名字，parameters 面板
  * 和命令行 SET 用同一套键，写完统一回读设备值。 */
-import { tracks, sharpBig, sharpSmall, corners } from "./track.mjs";
+import { tracks, sharpBig, sharpSmall, cornersBig, cornersSmall } from "./track.mjs";
 
 /* ---- 协议 ---------------------------------------------------------------- */
 
@@ -291,14 +291,16 @@ const map = {
     /* 原始折线（未平滑）三条：主环 + 左右环岛。纯黑、只作背景。
      * 小赛道只有一条，其余槽位在 switchTrack 里置空。 */
     ...((Array.isArray(sharpBig) ? sharpBig : []).map((pts, index) => ({
-      label: "原图" + (index + 1), points: pts, color: "#000", strokeWidth: 1.2, static: true,
+      label: "原图" + (index + 1), points: pts, color: "var(--ink)", strokeWidth: 1.2, static: true,
     }))),
     { label: "中心线", enabledWhen: (v) => !v.runOn, run: setPose },
   ],
   points: [
     /* 每个原始角点的名字（与 track.json 节点名一致）：用于沟通「在哪一段」 */
-    ...((Array.isArray(corners) ? corners : []).map((c) =>
-      ({ id: "c-" + c.name, label: c.name, x: c.x, y: c.y, radius: 2.5, static: true }))),
+    ...((Array.isArray(cornersBig) ? cornersBig : []).map((c) =>
+      ({ id: "cb-" + c.name, label: c.name, x: c.x, y: c.y, radius: 2.5, static: true }))),
+    ...((Array.isArray(cornersSmall) ? cornersSmall : []).map((c) =>
+      ({ id: "cs-" + c.name, label: c.name, x: c.x, y: c.y, radius: 2.5, static: true }))),
     { id: "car", label: "车", x: "mapX", y: "mapY", radius: 6 },
   ],
 };
