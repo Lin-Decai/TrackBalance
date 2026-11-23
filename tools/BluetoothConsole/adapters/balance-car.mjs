@@ -130,12 +130,41 @@ async function readStatus(api) {
       mapX: Number(map.X) / 1000,
       mapY: Number(map.Y) / 1000,
       linePos: Number(status.POS),
+      balanceOn: enabled,
+      runOn: run !== 0,
+      runState: run,
+      balanceText: enabled ? "已开启" : "已关闭",
+      leftMotor: Number(status.PL),
+      rightMotor: Number(status.PR),
       runText: runTextOf(status),
       modeText: MODE_LABEL[mode] ?? String(map.MODE),
       poseText: "(" + map.X + ", " + map.Y + ") mm · " + map.HD + "°",
       speedText: Number.isFinite(average)
         ? Math.round(average * 100 / cpm) + " mm/s" : "—",
       odoText: Number.isFinite(odo) ? (odo / 1000).toFixed(2) + " m" : "—",
+      pitchText: status.P + "°",
+      yawRateText: status.GZ + " °/s",
+      photoMask: Number.parseInt(status.B, 16) || 0,
+      photoBitsText: "0x" + status.B,
+      lineStateText: RING_TEXT[Number(status.RG)] ??
+        (status.STA === "1" ? "丢线" : "正常"),
+      steerText: status.STEER + " 计数/10ms",
+      errText: status.ER,
+      pTermText: status.PP,
+      dTermText: status.PD,
+      yTermText: status.PY,
+      hTermText: status.PH,
+      whyText: WHY_LABEL[status.WHY] ?? String(status.WHY),
+      mapReady: map.RDY === "1",
+      mapPathText: map.RDY === "1"
+        ? map.N + " 点" + (map.FIN === "1" ? " · 已走完" : "") : "无路径",
+      lookText: "第 " + map.WP + " 段 · " +
+        (Number.isFinite(Math.sqrt(Number(map.DS))) ? Math.round(Math.sqrt(Number(map.DS))) : "—") +
+        " mm",
+      mapCheckText: map.BLK === "1" ? "⚠ 方向不符" : "正常",
+      mapSteerText: map.ST + " 计数/10ms",
+      mapSpeedText: map.SP + " 计数/10ms",
+      mapCurveText: map.K,
     },
     rows: [
       ["平衡", enabled ? "已开启" : "已停止"],
@@ -173,12 +202,16 @@ const MESSAGE = { enabled: "平衡已开启。", disabled: "平衡已关闭，�
 
 async function setBalance(api, on) {
   await expect(api, on ? "ENABLE" : "DISABLE", on ? "OK ENABLE" : "OK DISABLE");
+  /* DISABLE 会同时停循迹和电机；发车/停车开关必须一起归位，
+   * 不能还停在“停车”状态等用户再点一次。 */
+  api.publish(on ? { balanceOn: true } : { balanceOn: false, runOn: false });
   return on ? MESSAGE.enabled : MESSAGE.disabled;
 }
 
 async function startRun(api) {
   await expect(api, "START", "OK START");
-  return "已发车。";
+  api.publish({ balanceOn: true, runOn: true });
+  return { message: "已发车。", started: true };
 }
 
 /* 停车是安全动作：只等下位机收下命令，不等回执 —— 链路一忙，按钮卡在
@@ -195,7 +228,18 @@ async function emergencyStop(api) {
 
 async function setMode(api, mode) {
   await expect(api, "MODE " + mode, MODE_REPLY[mode]);
+  api.publish({ mapMode: mode, modeText: MODE_LABEL[mode] });
   return "已切到" + MODE_LABEL[mode] + "。";
+}
+
+async function calibrateGyro(api) {
+  await expect(api, "CALGYRO", "OK CALGYRO ", true);
+  return "陀螺校准中，保持静止约 1 秒。";
+}
+
+async function calibrateZero(api) {
+  await expect(api, "ZERO", "OK ZERO");
+  return "零点已标定。";
 }
 
 /* ---- 赛道 ---------------------------------------------------------------- */
@@ -222,7 +266,8 @@ const map = {
   style: { height: 520 },
   x: { label: "X（m）" },
   y: { label: "Y（m）" },
-  lines: [{ label: "中心线", run: setPose }],
+  /* 点图独立于点方向：方向只改朝向；行驶中禁止改位姿。 */
+  lines: [{ label: "中心线", enabledWhen: (v) => !v.runOn, run: setPose }],
   points: [
     { id: "J1", label: "J1", x: 1.414, y: 2.134, radius: 5 },
     { id: "J2", label: "J2", x: 2.566, y: 1.510, radius: 5 },
@@ -230,9 +275,11 @@ const map = {
   ],
 };
 
-/* 小赛道只影响这张图：固件里的地图一直是大赛道（kFull），
- * 所以小赛道用来跑光电、看位姿，不要配合「地图」模式用。 */
+/* 「小赛道」开关本身只换这张图。固件用哪张路径表，由 setPose 在发 MPOS 之前先发 TRACK 0|1。
+ * 2026-11-23 之前没有这一步，固件一直用大赛道，在小图上摆车等于把车放到大赛道的错位置。 */
+let smallSelected = false;
 function switchTrack(_api, small) {
+  smallSelected = Boolean(small);
   const view = trackViews[small ? "small" : "big"];
   map.lines[0].points = view.points;
   map.x.min = view.x[0];
@@ -280,6 +327,8 @@ async function setPose(api, { x, y, points }) {
   const deg = (Math.atan2((by - ay) * sign, (bx - ax) * sign) * 180 / Math.PI + 360) % 360;
   const xmm = Math.round(x * 1000);
   const ymm = Math.round(y * 1000);
+  await expect(api, "TRACK " + (smallSelected ? 1 : 0),
+    smallSelected ? "OK TRACK 1 small" : "OK TRACK 0 official");
   await expect(api, "MPOS " + xmm + " " + ymm + " " + (Math.round(deg * 10) % 3600), "OK MPOS");
   api.publish({ mapX: x, mapY: y });
   return "起点 (" + xmm + ", " + ymm + ") mm · " + deg.toFixed(1) + "° · " +
@@ -375,63 +424,274 @@ export const balance = {
     await api.configure({ [match[1]]: value });
     return "配置已写入并回读。";
   },
+  /* 两级模式：先 PID / 循迹；循迹再选光电/地图/混合。 */
+  workspaces: {
+    primary: [
+      { id: "pid", label: "PID 三环调参", hint: "只开平衡，不发车" },
+      { id: "track", label: "循迹调参", hint: "光电 / 地图 / 混合" },
+    ],
+    tracking: [
+      { id: "photo", label: "光电", mode: 0, workspace: "photo", hint: "五路光电循迹" },
+      { id: "map", label: "地图", mode: 1, workspace: "map", hint: "预建图开环循迹" },
+      { id: "hybrid", label: "混合", mode: 2, workspace: "hybrid", hint: "地图 + 光电修正" },
+    ],
+    device: { label: "诊断", workspace: "device" },
+  },
+  guidance(values = {}, context = {}) {
+    if (values.runOn) {
+      return "行驶中 · " + (values.modeText ?? "循迹") +
+        (values.speedText ? " · 车速 " + values.speedText : "") +
+        "。点「停车」软停并保持直立，或点「急停」立即断电。";
+    }
+    if (context.workspace === "device") {
+      return values.balanceOn
+        ? "诊断：平衡还开着；标定或保存参数前先关闭平衡。"
+        : "诊断：查看状态和原始报文；标定需保持静止。";
+    }
+    if (context.workspace === "pid") {
+      return values.balanceOn
+        ? "PID 三环调参：平衡已开。看三环曲线；右上「参数」改 PID。"
+        : "PID 三环调参：先点顶部「开启平衡」；这一模式不发车。";
+    }
+    if (context.workspace === "map") {
+      return values.balanceOn
+        ? "地图循迹：可先点起点；CALGYRO 需先关闭平衡。"
+        : "地图循迹：发车前可先做 CALGYRO；发车会自动开平衡。";
+    }
+    if (context.workspace === "hybrid") {
+      return values.balanceOn
+        ? "混合循迹：可先点起点；光电只做修正；CALGYRO 需先关闭平衡。"
+        : "混合循迹：发车前可先做 CALGYRO；发车会自动开平衡。";
+    }
+    return values.balanceOn
+      ? "光电循迹：确认光电、偏差和修正项，点「发车」。"
+      : "光电循迹：发车会自动开启平衡。";
+  },
+  setTrackMode(api, mode) {
+    return setMode(api, mode);
+  },
   panels: [
     {
-      label: "运行控制", position: "sidebar", columns: 2, modules: {
-        balanceOn: { type: "button", label: "开启平衡", motion: true, run: (api) => setBalance(api, true) },
-        balanceOff: { type: "button", label: "停止平衡", run: (api) => setBalance(api, false) },
-        start: { type: "button", label: "发车", motion: true, record: true, run: startRun },
-        stop: { type: "button", label: "停车", run: stopRun },
-        estop: { type: "button", label: "急停", stop: true, wide: true, run: emergencyStop },
+      label: "安全", position: "topbar", slot: "device", workspaces: ["*"], modules: {
+        estop: { type: "button", label: "急停", stop: true, run: emergencyStop },
       },
     },
     {
-      label: "运行模式", position: "sidebar", columns: 3, modules: {
-        sensor: { type: "button", label: "光电", run: (api) => setMode(api, 0) },
-        mapOpen: { type: "button", label: "地图", run: (api) => setMode(api, 1) },
-        hybrid: { type: "button", label: "混合", run: (api) => setMode(api, 2) },
-      },
-    },
-    {
-      label: "调参", modules: {
-        linePos: { type: "bar", label: "光电偏差", source: "linePos", min: -100, max: 100 },
-        running: {
-          type: "table", label: "位姿与运行",
-          rows: [
-            { label: "运行模式", source: "modeText" },
-            { label: "运行状态", source: "runText" },
-            { label: "推算位姿", source: "poseText" },
-            { label: "平均车速", source: "speedText" },
-            { label: "累计里程", source: "odoText" },
-          ],
+      label: "平衡", position: "topbar", slot: "mode", workspaces: ["*"], modules: {
+        balance: {
+          type: "toggle", label: "开启平衡", bind: "balanceOn",
+          labelOf: (v) => v ? "停止平衡" : "开启平衡",
+          motion: true,
+          title: "关闭平衡会立即停电机；发车/停车开关会一起复位。",
+          run: setBalance,
         },
-        angle: { type: "curve", channel: "angle" },
-        speed: { type: "curve", channel: "speed" },
-        steering: { type: "curve", channel: "steering" },
       },
     },
     {
-      label: "参数", columns: 2, modules: {
-        balanceParameters: { type: "parameters", label: "平衡环", wide: false, parameters: balanceParameters },
-        speedParameters: { type: "parameters", label: "速度环与转向环", wide: false, parameters: speedParameters },
-        trackingParameters: { type: "parameters", label: "循迹", wide: false, parameters: trackingParameters },
-        mapParameters: { type: "parameters", label: "地图与环岛", wide: false, parameters: mapParameters },
+      label: "发车", position: "topbar", slot: "mode",
+      workspaces: ["photo", "map", "hybrid"], modules: {
+        run: {
+          type: "toggle", label: "发车", bind: "runOn",
+          labelOf: (v) => v ? "停车" : "发车",
+          motion: true,
+          title: "发车会自动开启平衡；停车只退出循迹，平衡仍保持。",
+          record: (result) => Boolean(result?.started),
+          run: (api, on) => on ? startRun(api) : stopRun(api),
+        },
       },
     },
     {
-      /* 两个开关都只影响这张赛道图，不发给设备，离线也能点。 */
-      label: "赛道", position: "sidebar", columns: 2, modules: {
-        smallTrack: { type: "toggle", label: "小赛道", initial: false, local: true, run: switchTrack },
-        clockwise: { type: "toggle", label: "顺时针", initial: false, local: true, run: selectDirection },
+      label: "PID 三环调参", workspace: "pid", view: "live",
+      columns: 3, rows: "minmax(0,1fr)", modules: {
+        charts: {
+          type: "stack", fill: true, span: 2, modules: {
+            angle: { type: "curve", channel: "angle" },
+            speed: { type: "curve", channel: "speed" },
+            steering: { type: "curve", channel: "steering" },
+          },
+        },
+        side: {
+          type: "stack", card: true, fill: true, span: 1, label: "姿态与输出", modules: {
+            stats: {
+              type: "table", label: "实时", rows: [
+                { label: "倾角", source: "pitchText" },
+                { label: "角速度", source: "yawRateText" },
+                { label: "平衡", source: "balanceText" },
+                { label: "运行", source: "runText" },
+              ],
+            },
+            left: { type: "bar", label: "左电机", source: "leftMotor", min: -100, max: 100, unit: "%" },
+            right: { type: "bar", label: "右电机", source: "rightMotor", min: -100, max: 100, unit: "%" },
+            note: { type: "note", text: "PID 三环调参只开平衡，不发车；右上「参数」改 PID。" },
+          },
+        },
       },
     },
     {
-      label: "赛道图", modules: { map },
+      label: "PID 参数", workspace: "pid", view: "params", columns: 2, modules: {
+        balance: { type: "parameters", enabledWhen: (v) => !v.runOn, label: "平衡环", wide: false, parameters: balanceParameters },
+        speed: { type: "parameters", enabledWhen: (v) => !v.runOn, label: "速度与转向环", wide: false, parameters: speedParameters },
+      },
     },
     {
-      position: "footer", modules: {
-        status: { type: "status" },
-        console: { type: "console", label: "串口调试与报文" },
+      label: "光电循迹", workspace: "photo", view: "live",
+      columns: 3, rows: "minmax(0,1fr)", modules: {
+        side: {
+          type: "stack", card: true, fill: true, span: 1, label: "光电与速度", modules: {
+            linePos: { type: "bar", label: "光电偏差", source: "linePos", min: -100, max: 100 },
+            state: {
+              type: "table", label: "循迹", rows: [
+                { label: "光电", source: "photoBitsText" },
+                { label: "偏差", source: "linePos" },
+                { label: "状态", source: "lineStateText" },
+                { label: "车速", source: "speedText" },
+                { label: "转向", source: "steerText" },
+              ],
+            },
+            terms: {
+              type: "table", label: "修正项", rows: [
+                { label: "误差", source: "errText" },
+                { label: "比例 P", source: "pTermText" },
+                { label: "微分 D", source: "dTermText" },
+                { label: "偏航 Y", source: "yTermText" },
+                { label: "航向 H", source: "hTermText" },
+              ],
+            },
+            note: { type: "note", text: "发车前确认偏差方向；偏差左负右正。" },
+          },
+        },
+        charts: {
+          type: "stack", fill: true, span: 2, modules: {
+            steering: { type: "curve", channel: "steering" },
+            speed: { type: "curve", channel: "speed" },
+            angle: { type: "curve", channel: "angle" },
+          },
+        },
+      },
+    },
+    {
+      label: "光电参数", workspace: "photo", view: "params", columns: 1, modules: {
+        tracking: { type: "parameters", enabledWhen: (v) => !v.runOn, label: "循迹参数", parameters: trackingParameters },
+      },
+    },
+    {
+      label: "地图循迹", workspace: "map", view: "live",
+      columns: 3, rows: "minmax(0,1fr)", modules: {
+        side: {
+          type: "stack", card: true, fill: true, span: 1, label: "地图控制", modules: {
+            track: {
+              type: "toggle", label: "小赛道", initial: false, local: true,
+              labelOf: (v) => v ? "主赛道" : "小赛道", run: switchTrack,
+            },
+            direction: {
+              type: "toggle", label: "顺时针", initial: false, local: true,
+              labelOf: (v) => v ? "逆时针" : "顺时针", run: selectDirection,
+            },
+            calgyro: {
+              type: "button", label: "陀螺校准 CALGYRO",
+              enabledWhen: (v) => !v.balanceOn && !v.runOn,
+              title: "关闭平衡并保持静止约 1 秒",
+              run: calibrateGyro,
+            },
+            state: {
+              type: "table", label: "地图状态", rows: [
+                { label: "路径", source: "mapPathText" },
+                { label: "前视点", source: "lookText" },
+                { label: "位姿", source: "poseText" },
+                { label: "方向检查", source: "mapCheckText" },
+              ],
+            },
+            output: {
+              type: "table", label: "控制器输出", rows: [
+                { label: "转向", source: "mapSteerText" },
+                { label: "速度", source: "mapSpeedText" },
+                { label: "曲率", source: "mapCurveText" },
+              ],
+            },
+            note: { type: "note", text: "点地图中心线摆位；方向只改朝向，不影响点图。CALGYRO 需关闭平衡并静止。" },
+          },
+        },
+        map: { ...map, span: 2, wide: false },
+      },
+    },
+    {
+      label: "地图参数", workspace: "map", view: "params", columns: 1, modules: {
+        mapParams: { type: "parameters", enabledWhen: (v) => !v.runOn, label: "地图与环岛参数", parameters: mapParameters },
+      },
+    },
+    {
+      label: "混合循迹", workspace: "hybrid", view: "live",
+      columns: 3, rows: "minmax(0,1fr)", modules: {
+        side: {
+          type: "stack", card: true, fill: true, span: 1, label: "光电修正", modules: {
+            track: {
+              type: "toggle", label: "小赛道", initial: false, local: true,
+              labelOf: (v) => v ? "主赛道" : "小赛道", run: switchTrack,
+            },
+            direction: {
+              type: "toggle", label: "顺时针", initial: false, local: true,
+              labelOf: (v) => v ? "逆时针" : "顺时针", run: selectDirection,
+            },
+            calgyro: {
+              type: "button", label: "陀螺校准 CALGYRO",
+              enabledWhen: (v) => !v.balanceOn && !v.runOn,
+              title: "关闭平衡并保持静止约 1 秒",
+              run: calibrateGyro,
+            },
+            linePos: { type: "bar", label: "光电偏差", source: "linePos", min: -100, max: 100 },
+            state: {
+              type: "table", label: "循迹", rows: [
+                { label: "光电", source: "photoBitsText" },
+                { label: "偏差", source: "linePos" },
+                { label: "状态", source: "lineStateText" },
+                { label: "车速", source: "speedText" },
+                { label: "转向", source: "steerText" },
+              ],
+            },
+            mapState: {
+              type: "table", label: "地图", rows: [
+                { label: "路径", source: "mapPathText" },
+                { label: "前视点", source: "lookText" },
+                { label: "方向检查", source: "mapCheckText" },
+              ],
+            },
+            note: { type: "note", text: "点地图中心线摆位；光电只做修正。CALGYRO 需关闭平衡并静止。" },
+          },
+        },
+        right: {
+          type: "stack", fill: true, span: 2, rows: "minmax(0,1fr) 190px", modules: {
+            map: { ...map, wide: false },
+            steering: { type: "curve", channel: "steering" },
+          },
+        },
+      },
+    },
+    {
+      label: "混合参数", workspace: "hybrid", view: "params", columns: 2, modules: {
+        tracking: { type: "parameters", enabledWhen: (v) => !v.runOn, label: "循迹参数", wide: false, parameters: trackingParameters },
+        mapParams: { type: "parameters", enabledWhen: (v) => !v.runOn, label: "地图与环岛参数", wide: false, parameters: mapParameters },
+      },
+    },
+    {
+      label: "诊断", workspace: "device", columns: 3, rows: "minmax(0,1fr)", modules: {
+        left: {
+          type: "stack", fill: true, span: 2, rows: "auto minmax(0,1fr)", modules: {
+            status: { type: "status", label: "设备状态" },
+            console: { type: "console", label: "原始报文", open: true },
+          },
+        },
+        side: {
+          type: "stack", card: true, fill: true, span: 1, label: "维护", modules: {
+            diagnostics: { type: "diagnostics", label: "通信诊断" },
+            zero: {
+              type: "button", label: "零点标定",
+              enabledWhen: (v) => !v.balanceOn && !v.runOn,
+              title: "关闭平衡且静止时把当前姿态设为 0°",
+              run: calibrateZero,
+            },
+            note: { type: "note", text: "标定需关闭平衡并保持静止；原始报文可折叠。" },
+          },
+        },
       },
     },
   ],

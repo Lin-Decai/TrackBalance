@@ -12,6 +12,7 @@
   <main id="pid-visualizer" class="pid-page"></main>
   <script type="module">
     import { mountDeviceConsole } from "./lib/visualizer.mjs";
+    import { mountTerminal } from "./lib/terminal.mjs";
     import { openNetworkTransport } from "./lib/transport.mjs";
     import { adapters } from "./adapters/index.mjs";
 
@@ -22,7 +23,11 @@
       return body;
     }
 
-    mountDeviceConsole(document.getElementById("pid-visualizer"), adapters, {
+    const root = document.getElementById("pid-visualizer");
+    let view = "tune";
+    let terminal;
+
+    mountDeviceConsole(root, adapters, {
       openNetwork: openNetworkTransport,
       readSources: (id, signal) => request("/api/sources/" + encodeURIComponent(id), { signal }),
       saveLogs: (data, signal) => request("/api/logs", {
@@ -31,7 +36,29 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       }),
+      /* 串口页只看手敲收发；切过去时暂停调参页的轮询。 */
+      paused: () => view === "serial",
+      onFrame: (text) => terminal?.write(text),
+      onLink: (link) => terminal?.setLink(link),
     });
+
+    terminal = mountTerminal(root.querySelector('[data-ui="terminal"]'), () => showView("tune"));
+
+    const views = [...root.querySelectorAll("[data-view]")];
+    function showView(name) {
+      view = name;
+      root.dataset.view = name;
+      root.querySelector('[data-ui="workspace"]').hidden = name === "serial";
+      root.querySelector(".modebar").hidden = name === "serial";
+      terminal.show(name === "serial");
+      for (const button of views) {
+        button.setAttribute("aria-pressed", String(button.dataset.view === name));
+      }
+    }
+    for (const button of views) {
+      button.addEventListener("click", () => showView(button.dataset.view));
+    }
+    showView("tune");
   </script>
 </body>
 </html>

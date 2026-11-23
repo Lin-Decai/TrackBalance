@@ -426,7 +426,7 @@ static void test_map_track(void)
     nearf(m->kappa, 0.0f);
 
     /* 路径朝 +Y，车头朝 45°（偏右 45°，未超 75° 保护线）
-     * → 目标在车的左侧 → 应当左转 → steer > 0（实车标定：steer>0 是左转） */
+     * → 目标在车的左侧 → 应当左转 → steer < 0（steer>0 是左轮更快、右转） */
     Map_ClearPath();
     Map_AddPoint(500, 0);
     Map_AddPoint(500, 300);
@@ -437,9 +437,9 @@ static void test_map_track(void)
     Map_Step(&photo, &enc, 0.0f, 1000U);
     m = Map_Get();
     assert(m->kappa > 0.0f);
-    assert(m->steer > 0.0f);
+    assert(m->steer < 0.0f);
 
-    /* 路径朝 −Y，车头朝 −45° → 目标在车的右侧 → 应当右转 → steer < 0 */
+    /* 路径朝 −Y，车头朝 −45° → 目标在车的右侧 → 应当右转 → steer > 0 */
     Map_ClearPath();
     Map_AddPoint(500, 0);
     Map_AddPoint(500, -300);
@@ -450,7 +450,7 @@ static void test_map_track(void)
     Map_Step(&photo, &enc, 0.0f, 1010U);
     m = Map_Get();
     assert(m->kappa < 0.0f);
-    assert(m->steer < 0.0f);
+    assert(m->steer > 0.0f);
 
     /* 车头与路径差 180°：必须被方向保护挡住，不输出转向也不输出速度 */
     Map_ClearPath();
@@ -466,8 +466,27 @@ static void test_map_track(void)
     assert(m->steer == 0.0f);
     assert(m->speed == 0.0f);
 
+    /* 偏航阻尼符号：M_KFF=0 关掉前馈，只剩 +Kyaw*GZ。
+     * GZ>0 是逆时针，应出右转指令（steer>0）去抵抗；GZ<0 反之。 */
+    g_params.map_kff = 0.0f;
+    g_params.map_kyaw = 0.06f;
+    for (int dir = -1; dir <= 1; dir += 2) {
+        Map_ClearPath();
+        Map_AddPoint(0, 0);
+        Map_AddPoint(2000, 0);
+        Map_SetPose(0, 0, 0.0f);
+        Map_SetMode(MAP_OPEN);
+        Map_RunStart();
+        for (uint32_t i = 1U; i <= 10U; ++i) {
+            Map_Step(&photo, &enc, 30.0f * (float)dir, 2000U + (i * 10U));
+        }
+        m = Map_Get();
+        assert((m->steer * (float)dir) > 0.1f);
+    }
+    g_params.map_kff = 1.0f;
+
     Map_SetMode(MAP_OFF);
-    puts("PASS: map odometry integration and pure-pursuit steer sign");
+    puts("PASS: map odometry integration, steer sign and yaw damping sign");
 }
 
 int main(void)

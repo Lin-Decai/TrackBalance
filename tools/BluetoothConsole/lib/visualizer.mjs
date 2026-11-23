@@ -1,63 +1,77 @@
 import { connectDevice } from "./transport.mjs";
 import { Capture, channelFor, chartFor, drawPlot, formatValue, frameIndexAt } from "./telemetry.mjs";
 import {
-  alarmView, consoleView, controlView, dataView, definition, diagnosticsView, panelsFor,
+  alarmView, consoleView, controlView, dataView, definition, diagnosticsView, noteView, panelsFor,
   parameterView, statusView,
 } from "./modules.mjs";
 import { imageView, xyView } from "./graphics.mjs";
 
 const dashboard = `
   <header class="topbar">
-    <div class="masthead">
+    <div class="devicebar">
       <h1 class="brand"><span class="brand-mark">kimy</span> <span>Device Console</span></h1>
-      <div class="header-tools">
-        <div class="connection-indicator" data-ui="connection" role="status"></div>
+      <div class="view-switch" role="group" aria-label="页面">
+        <button type="button" data-view="tune" aria-pressed="true">调参</button>
+        <button type="button" data-view="serial" aria-pressed="false">串口</button>
+      </div>
+      <form class="setup device-setup" data-ui="setup">
+        <label data-field="adapter">项目适配器<select data-ui="adapter"></select></label>
+        <label>连接方式<select data-ui="transport"></select></label>
+        <fieldset data-ui="transport-fields" hidden></fieldset>
+        <button type="submit" class="primary" data-ui="connect"></button>
+        <p class="help device-notice" data-ui="notice" role="status"></p>
+      </form>
+      <div class="connection-indicator" data-ui="connection" role="status"></div>
+      <div class="device-tools">
+        <button type="button" data-ui="diagnose" hidden>诊断</button>
+        <div class="topbar-slot" data-ui="device-actions"></div>
         <div class="theme-switch" role="group" aria-label="界面主题">
           <button type="button" data-theme-choice="light" aria-pressed="false">浅色</button>
           <button type="button" data-theme-choice="dark" aria-pressed="false">深色</button>
         </div>
       </div>
     </div>
-  </header>
-  <div class="dashboard">
-    <aside class="sidebar" aria-label="连接与侧栏">
-      <form class="panel setup" data-ui="setup">
-        <h2>连接设备</h2>
-        <label>项目适配器<select data-ui="adapter"></select></label>
-        <label>连接方式<select data-ui="transport"></select></label>
-        <fieldset data-ui="transport-fields" hidden></fieldset>
-        <button type="submit" class="primary" data-ui="connect"></button>
-        <p class="help" data-ui="notice" role="status"></p>
-      </form>
-      <div class="registered-panels" data-ui="sidebar-panels"></div>
-    </aside>
-    <div class="main-column">
-      <section class="chart-panel">
-        <div class="panel-heading">
-          <div>
-            <h2>采集记录</h2>
-            <div class="capture-meta">
-              <span data-ui="capture-status" aria-live="polite"></span>
-              <div class="log-links" data-ui="log-links"></div>
-            </div>
-          </div>
-          <button type="button" class="primary" data-ui="capture">开始采集</button>
+    <div class="modebar">
+      <div class="mode-select">
+        <div class="segmented" data-ui="primary-modes" role="group" aria-label="运行模式"></div>
+        <div class="segmented" data-ui="track-modes" role="group" aria-label="循迹来源" hidden></div>
+      </div>
+      <div class="mode-actions">
+        <span class="run-chip" data-ui="run-chip"></span>
+        <div class="topbar-slot" data-ui="mode-actions"></div>
+        <div class="segmented" data-ui="mode-views" role="group" aria-label="视图" hidden>
+          <button type="button" data-mode-view="live" aria-pressed="true">实时</button>
+          <button type="button" data-mode-view="params" aria-pressed="false">参数</button>
         </div>
-        <div class="panel-tabs" data-ui="panel-tabs" role="group" aria-label="项目面板" hidden></div>
-        <div class="chart-controls" data-ui="chart-controls" hidden>
-          <div class="time-controls">
-            <div class="timeline">
-              <div class="timeline-label"><span>采集时间</span><output data-ui="time-readout"></output></div>
-              <input type="range" data-ui="time-slider" min="0" max="0" step="1" value="0" aria-label="采集时间">
-            </div>
-            <button type="button" data-ui="follow">暂停画面</button>
-          </div>
-        </div>
-        <div class="registered-panels" data-ui="main-panels"></div>
-        <div class="registered-panels" data-ui="footer-panels"></div>
-      </section>
+        <span class="capture-status" data-ui="capture-status" aria-live="polite"></span>
+        <div class="log-links" data-ui="log-links"></div>
+        <button type="button" class="capture" data-ui="capture">开始采集</button>
+      </div>
     </div>
-  </div>`;
+  </header>
+  <main class="workspace" data-ui="workspace">
+    <p class="guidance" data-ui="guide" role="status"></p>
+    <div class="landing" data-ui="landing">
+      <h2></h2>
+      <div class="landing-actions" data-ui="landing-actions"></div>
+      <p class="help" data-ui="landing-help"></p>
+    </div>
+    <div class="workspace-body" data-ui="workspace-body">
+      <div class="workspace-main">
+        <div class="registered-panels" data-ui="main-panels"></div>
+      </div>
+    </div>
+    <div class="timeline-bar chart-controls" data-ui="chart-controls" hidden>
+      <div class="time-controls">
+        <div class="timeline">
+          <div class="timeline-label"><span>回看时间</span><output data-ui="time-readout"></output></div>
+          <input type="range" data-ui="time-slider" min="0" max="0" step="1" value="0" aria-label="回看时间">
+        </div>
+        <button type="button" data-ui="follow">暂停画面</button>
+      </div>
+    </div>
+  </main>
+  <section class="terminal" data-ui="terminal" hidden></section>`;
 
 const addressFields = `
   <label>设备地址<input name="host" placeholder="IP 或主机名" required></label>
@@ -131,7 +145,9 @@ function chartView(document, chart) {
   return { node, canvas, values, error, message: node.querySelector(".plot-message") };
 }
 
-export function mountDeviceConsole(root, adapters, { readSources, saveLogs, openNetwork } = {}) {
+export function mountDeviceConsole(root, adapters, {
+  readSources, saveLogs, openNetwork, onFrame, onLink, paused,
+} = {}) {
   const entries = Object.entries(adapters);
   if (!entries.length) throw new Error("请至少注册一个项目适配器。");
   const document = root.ownerDocument;
@@ -153,6 +169,12 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
   const messages = [];
   const downloads = [];
   let selected;
+  let activeGroup = null;      // null | "pid" | "track" | "device"
+  let activeTrack = null;      // tracking 子模式配置
+  let activeView = "live";     // "live" | "params"
+  let lastGroup = "track";
+  let modePending = null;
+  let liveLink = null;
   let connected;
   let lastStats;
   let history;
@@ -192,6 +214,216 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
     ui["capture-status"].dataset.error = error;
   }
 
+  const workspaceKey = () => {
+    if (!selected?.workspaces) return "main";
+    if (activeGroup === "device") return "device";
+    if (activeGroup === "pid") return "pid";
+    return activeTrack?.workspace ?? null;
+  };
+  const modeActive = () => Boolean(selected?.workspaces) &&
+    (activeGroup === "pid" || (activeGroup === "track" && Boolean(activeTrack)));
+  const needLanding = () => Boolean(selected?.workspaces) &&
+    (activeGroup === null || (activeGroup === "track" && !activeTrack));
+
+  function renderModes() {
+    const config = selected.workspaces;
+    ui["primary-modes"].replaceChildren();
+    ui["track-modes"].replaceChildren();
+    for (const mode of config?.primary ?? []) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.mode = mode.id;
+      button.dataset.hint = mode.hint ?? "";
+      button.textContent = mode.label;
+      if (mode.hint) button.title = mode.hint;
+      button.addEventListener("click", () => switchGroup(mode.id));
+      ui["primary-modes"].append(button);
+    }
+    for (const track of config?.tracking ?? []) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.mode = track.id;
+      button.dataset.hint = track.hint ?? "";
+      button.textContent = track.label;
+      if (track.hint) button.title = track.hint;
+      button.addEventListener("click", () => switchTrack(track));
+      ui["track-modes"].append(button);
+    }
+    ui["primary-modes"].hidden = !(config?.primary?.length);
+    ui.diagnose.hidden = !config?.device;
+    ui.diagnose.textContent = config?.device?.label ?? "诊断";
+    ui.diagnose.setAttribute("aria-pressed", "false");
+  }
+
+  function renderLanding() {
+    if (!needLanding()) {
+      ui.landing.hidden = true;
+      return;
+    }
+    const tracking = activeGroup === "track";
+    ui.landing.hidden = false;
+    ui.landing.querySelector("h2").textContent = tracking ? "选择循迹来源" : "选择运行模式";
+    ui["landing-help"].textContent = tracking
+      ? "光电只看光电；地图/混合才会出现赛道图。选好后进入实时页面，右上可切参数。"
+      : "先选模式，采集记录、调参参数和赛道图才会出现。";
+    const actions = ui["landing-actions"];
+    actions.replaceChildren();
+    const items = tracking ? selected.workspaces?.tracking ?? [] : selected.workspaces?.primary ?? [];
+    for (const item of items) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = tracking ? "" : "primary";
+      button.textContent = item.label;
+      button.addEventListener("click", () => {
+        if (tracking) switchTrack(item);
+        else switchGroup(item.id);
+      });
+      actions.append(button);
+    }
+  }
+
+  function applyWorkspace() {
+    const key = workspaceKey();
+    root.dataset.workspace = key ?? "none";
+    root.dataset.workspaceMode = selected.workspaces ? "states" : "legacy";
+    root.dataset.modeView = activeView;
+    const config = selected.workspaces;
+    for (const button of ui["primary-modes"].children) {
+      button.setAttribute("aria-pressed", String(button.dataset.mode === activeGroup));
+    }
+    for (const button of ui["track-modes"].children) {
+      button.setAttribute("aria-pressed",
+        String(activeGroup === "track" && button.dataset.mode === activeTrack?.id));
+    }
+    ui["track-modes"].hidden = activeGroup !== "track" || !(config?.tracking?.length);
+    ui.diagnose.setAttribute("aria-pressed", String(activeGroup === "device"));
+    const showViews = modeActive() && activeGroup !== "device";
+    ui["mode-views"].hidden = !showViews;
+    for (const button of ui["mode-views"].querySelectorAll("[data-mode-view]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.modeView === activeView));
+    }
+    renderLanding();
+    const landing = needLanding();
+    ui["workspace-body"].hidden = landing;
+    for (const panel of panels) {
+      let visible;
+      if (panel.position === "topbar") {
+        visible = (panel.workspaces ?? ["*"]).some((scope) =>
+          scope === "*" || scope === key || (scope === "track" && activeGroup === "track"));
+        if (panel.name === "发车") visible = visible && activeView === "live";
+      } else {
+        visible = !landing && (panel.workspace === undefined ||
+          (panel.workspace === key && (panel.view ?? "live") === activeView));
+      }
+      if (!visible && !panel.node.hidden) {
+        for (const { release } of panel.controls) release?.();
+      }
+      panel.node.hidden = !visible;
+    }
+    const captureAllowed = modeActive() && activeView === "live";
+    ui.capture.hidden = !captureAllowed && captureState !== "recording";
+    updateTimeline();
+    updateControls();
+  }
+
+  function requestMode(track) {
+    const session = connected;
+    if (!session?.ready || track?.mode === undefined) return;
+    const token = {};
+    const action = {
+      label: "切换循迹来源",
+      run: async (api) => {
+        try {
+          return await selected.setTrackMode(api, track.mode);
+        } finally {
+          if (modePending === token) modePending = null;
+        }
+      },
+    };
+    modePending = token;
+    const job = session.job;
+    if (job?.kind === "status" || job?.kind === "sample") job.controller.abort();
+    session.queue.push({ action, value: undefined, release: false });
+    runQueuedControl(session);
+  }
+
+  function switchGroup(group) {
+    if (!selected.workspaces) return;
+    if (connected?.ready && connected.values.runOn) {
+      notice("先停车再切换运行模式。", true);
+      return;
+    }
+    if (group === activeGroup && !(group === "track")) return;
+    activeGroup = group;
+    activeTrack = null;
+    activeView = "live";
+    lastGroup = group === "device" ? lastGroup : group;
+    applyWorkspace();
+  }
+
+  function switchTrack(track) {
+    if (!track) return;
+    if (connected?.ready && connected.values.runOn) {
+      notice("先停车再切换循迹来源。", true);
+      return;
+    }
+    const same = activeGroup === "track" && activeTrack?.id === track.id && activeView === "live";
+    activeGroup = "track";
+    activeTrack = track;
+    activeView = "live";
+    lastGroup = "track";
+    applyWorkspace();
+    if (connected?.ready && track.mode !== undefined &&
+        Number(connected.values.mapMode) !== track.mode) {
+      requestMode(track);
+    } else if (!same && !connected) {
+      /* 离线选择会在下次连接后补发 MODE。 */
+      modePending = null;
+    }
+  }
+
+  function switchDevice() {
+    if (!selected.workspaces?.device) return;
+    if (activeGroup === "device") {
+      activeGroup = lastGroup;
+    } else {
+      lastGroup = activeGroup ?? "track";
+      activeGroup = "device";
+    }
+    activeView = "live";
+    applyWorkspace();
+  }
+
+  function switchView(next) {
+    if (!modeActive() || activeGroup === "device") return;
+    if (next !== "live" && next !== "params") return;
+    activeView = next;
+    applyWorkspace();
+  }
+
+  function updateGuidance() {
+    const session = connected;
+    let text;
+    if (!session?.ready) {
+      text = "未连接设备。在顶部选择连接方式并连接。";
+    } else if (selected.workspaces && activeGroup === null) {
+      text = "先选择运行模式：PID 三环调参，或循迹调参。";
+    } else if (selected.workspaces && activeGroup === "track" && !activeTrack) {
+      text = "选择循迹来源：光电 / 地图 / 混合。";
+    } else {
+      text = selected.guidance?.(session.values, {
+        group: activeGroup, track: activeTrack?.id, workspace: workspaceKey(),
+        tracking: activeGroup === "track", view: activeView, capture: captureState,
+      }) ?? "已连接设备。";
+      const hasCurves = panels.some(({ node, usesTimeline }) => !node.hidden && usesTimeline);
+      if (activeView === "live" && captureState !== "recording" && hasCurves) {
+        text += " 点「开始采集」后曲线才更新。";
+      }
+    }
+    ui.guide.textContent = text;
+    ui.guide.dataset.online = String(Boolean(session?.ready));
+  }
+
   function enabledByAdapter(session, action) {
     return !action.enabledWhen || Boolean(action.enabledWhen(session.values));
   }
@@ -207,6 +439,7 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
 
   function updateControls() {
     const ready = Boolean(connected?.ready);
+    if (!connected) modePending = null;
     const job = connected?.job?.kind;
     const busy = job === "control" || job === "stop";
     const queued = connected?.queue.length;
@@ -222,9 +455,39 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
     ui.connection.textContent = ready ? "已连接 · " + connected.wire.name : connected ?
       ui.connect.textContent : "未连接";
     ui.connection.dataset.online = ready;
+    const wire = ready ? connected.wire : null;
+    if (wire !== liveLink) {
+      liveLink = wire;
+      onLink?.(wire ? { name: wire.name, send: (text) => wire.send(text) } : null);
+    }
+    const runOn = Boolean(connected?.values.runOn);
+    const modeButtons = [...ui["primary-modes"].children, ...ui["track-modes"].children];
+    for (const button of modeButtons) {
+      button.disabled = ready && runOn;
+      button.title = button.disabled ? "先停车再切换模式" : (button.dataset.hint ?? "");
+    }
+    ui.diagnose.disabled = ready && runOn;
+    ui.diagnose.title = ui.diagnose.disabled ? "先停车再进入诊断" : "";
+    for (const button of ui["mode-views"].querySelectorAll("[data-mode-view]")) {
+      button.disabled = ready && runOn && button.dataset.modeView === "params";
+      button.title = button.disabled ? "行驶中不能改参数，先停车" : "";
+    }
+    ui["run-chip"].textContent = ready ?
+      (connected.values.balanceOn ? "平衡 开" : "平衡 关") + " · " +
+      (runOn ? "运行 中" : "已停车") : "";
+    ui["run-chip"].dataset.run = String(runOn);
+    for (const panel of panels) {
+      if (panel.position === "topbar" && panel.name === "发车") {
+        panel.node.hidden = !(activeGroup === "track" && activeTrack && activeView === "live") && !runOn;
+      }
+    }
     ui.capture.textContent = ({ idle: "开始采集", recording: "停止采集", saving: "正在保存…", unsaved: "重试保存" })[captureState];
     ui.capture.disabled = captureState === "saving" ||
       (captureState === "idle" && (!ready || pendingConfiguration));
+    ui.capture.hidden = !(modeActive() && activeView === "live") && captureState !== "recording";
+    ui.capture.dataset.recording = String(captureState === "recording");
+    ui["capture-status"].hidden = (!ready && captureState === "idle") ||
+      (!modeActive() && captureState !== "recording");
     for (const { enable } of consoles) enable(ready && !busy && !queued && !pendingConfiguration, {
       serial: kind === "serial",
       command: Boolean(selected.command),
@@ -247,6 +510,7 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
         connected?.unconfirmed.has(action.key));
     }
     if (panels.some(({ node, data }) => !node.hidden && data.length)) renderPlots();
+    updateGuidance();
   }
 
   function clearDownloads() {
@@ -262,7 +526,7 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
     sampleMessage = "";
     messages.length = 0;
     clearDownloads();
-    captureNotice("连接设备后可开始采集。");
+    captureNotice("未连接设备。");
     const presets = new Map(Object.entries(selected.transports ?? {}));
     const kinds = new Set([...presets.keys(), ...builtInTransports.keys()]);
     const template = document.createElement("template");
@@ -280,7 +544,16 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
       }
       transports.set(kind, { preset, fields: [...template.content.children] });
     }
+    activeGroup = selected.workspaces ? null : "legacy";
+    activeTrack = null;
+    activeView = "live";
+    lastGroup = "track";
+    modePending = null;
+    const adapterField = ui.adapter.closest("label");
+    if (adapterField) adapterField.hidden = entries.length < 2;
+    renderModes();
     mountPanels();
+    applyWorkspace();
     selectTransport();
   }
 
@@ -298,32 +571,30 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
     alarms.length = diagnostics.length = parameterPanels.length = 0;
     channelIndices.clear();
     for (const [id, spec] of Object.entries(selected.channels ?? {})) registerChannel(id, spec);
-    const targets = { sidebar: ui["sidebar-panels"], main: ui["main-panels"], footer: ui["footer-panels"] };
+    const targets = {
+      topbarDevice: ui["device-actions"], topbarMode: ui["mode-actions"],
+      workspace: ui["main-panels"],
+    };
     for (const target of Object.values(targets)) target.replaceChildren();
 
-    const main = [];
-    for (const { label, position = "main", columns = 1, mobileColumns = position === "sidebar" ? columns : 1,
-      modules } of panelsFor(selected)) {
+    for (const { label, position = "workspace", workspace, view, workspaces, slot, rows,
+      columns = 1, mobileColumns = 1, modules } of panelsFor(selected)) {
       const entries = Object.entries(modules ?? {});
       if (!entries.length) continue;
-      if (!Object.hasOwn(targets, position) ||
+      if (!["topbar", "workspace", "main", "sidebar", "footer"].includes(position) ||
           [columns, mobileColumns].some((count) => !Number.isInteger(count) || count < 1)) {
         throw new Error("面板 " + (label ?? "") + " 的位置或列数无效。");
       }
-      const node = document.createElement("section");
-      node.className = position === "sidebar" ? "registered-panel panel" : "registered-panel";
-      const heading = document.createElement("h2");
       const name = label ?? "面板 " + (panels.length + 1);
-      if (label) {
-        heading.textContent = label;
-        node.setAttribute("aria-label", label);
-        node.append(heading);
-      }
       const grid = document.createElement("div");
       grid.className = "module-grid";
       grid.style.setProperty("--columns", columns);
       grid.style.setProperty("--mobile-columns", mobileColumns);
-      const panel = { node, heading, name, plots: [], data: [], controls: [], usesTimeline: false };
+      if (typeof rows === "string" && rows.trim()) grid.style.gridTemplateRows = rows;
+      const panel = {
+        node: null, heading: null, name, position, workspace, view, workspaces,
+        plots: [], data: [], controls: [], usesTimeline: false,
+      };
       for (const [key, entry] of entries) {
         const reference = typeof entry === "string";
         if (reference && !Object.hasOwn(selected.modules ?? {}, entry)) {
@@ -340,27 +611,43 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
         }
         grid.append(widget);
       }
-      addCurvePicker(panel);
-      node.append(grid);
-      targets[position].append(node);
-      panels.push(panel);
-      if (position === "main") main.push(panel);
-    }
-    ui["panel-tabs"].replaceChildren();
-    const useTabs = selected.panelMode !== "stack" && main.length > 1;
-    ui["panel-tabs"].hidden = !useTabs;
-    if (useTabs) {
-      for (const panel of main) {
-        panel.heading.hidden = true;
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = panel.name;
-        button.addEventListener("click", () => showPanel(main, panel));
-        panel.tab = button;
-        ui["panel-tabs"].append(button);
+
+      if (position === "topbar") {
+        const group = document.createElement("div");
+        group.className = "topbar-panel";
+        if (label) {
+          group.setAttribute("role", "group");
+          group.setAttribute("aria-label", label);
+        }
+        for (const widget of [...grid.children]) {
+          widget.classList.remove("wide");
+          widget.style.removeProperty("--span");
+          widget.style.removeProperty("--mobile-span");
+          group.append(widget);
+        }
+        targets[slot === "mode" ? "topbarMode" : "topbarDevice"].append(group);
+        panel.node = group;
+        panel.workspaces = workspaces ?? ["*"];
+        panels.push(panel);
+        continue;
       }
-      showPanel(main, main[0]);
-    } else updateTimeline();
+
+      const node = document.createElement("section");
+      node.className = "registered-panel workspace-panel";
+      panel.node = node;
+      if (label) {
+        const heading = document.createElement("h2");
+        heading.textContent = label;
+        node.setAttribute("aria-label", label);
+        node.append(heading);
+        panel.heading = heading;
+      }
+      if (!workspace) addCurvePicker(panel);
+      node.append(grid);
+      targets.workspace.append(node);
+      panels.push(panel);
+    }
+    updateTimeline();
   }
 
   function registerChannel(id, spec) {
@@ -406,6 +693,36 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
     } else if (spec.type === "diagnostics") {
       widget = diagnosticsView(document, spec);
       diagnostics.push(widget);
+    } else if (spec.type === "note") {
+      widget = noteView(document, spec);
+      widget.node.classList.toggle("wide", spec.wide ?? true);
+    } else if (spec.type === "stack") {
+      /* 把一个面板的模块竖着叠成一栏；card 变体合并成一张面板。
+       * 用于"左侧控制 + 右侧地图/曲线"这种状态空间布局。 */
+      const node = document.createElement("div");
+      node.className = "module-stack" + (spec.card ? " card" : "") + (spec.fill ? " fill" : "");
+      if (spec.label) {
+        const title = document.createElement("h3");
+        title.className = "stack-title";
+        title.textContent = spec.label;
+        node.append(title);
+      }
+      const stackColumns = spec.columns ?? 1;
+      if (!Number.isInteger(stackColumns) || stackColumns < 1) {
+        throw new Error("堆叠模块 " + id + " 的列数无效。");
+      }
+      node.style.setProperty("--stack-columns", stackColumns);
+      if (typeof spec.rows === "string" && spec.rows.trim()) {
+        node.style.gridTemplateRows = spec.rows;
+      }
+      for (const [childId, entry] of Object.entries(spec.modules ?? {})) {
+        const reference = typeof entry === "string";
+        const childSpec = reference ? selected.modules?.[entry] : entry;
+        if (!childSpec) throw new Error("堆叠模块 " + id + " 引用了未注册的组件 " + entry + "。");
+        node.append(mountModule(panel, reference ? entry : childId, childSpec, reference ? entry : childId));
+      }
+      widget = { node };
+      widget.node.classList.toggle("wide", Boolean(spec.wide));
     } else if (spec.type === "console") {
       const send = ({ text, bytes, display, encoding }) => {
         const serial = ui.transport.value === "serial";
@@ -443,20 +760,11 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
     return widget.node;
   }
 
-  function showPanel(main, active) {
-    for (const panel of main) {
-      const visible = panel === active;
-      if (!visible && !panel.node.hidden) {
-        for (const { release } of panel.controls) release?.();
-      }
-      panel.node.hidden = !visible;
-      panel.tab.setAttribute("aria-pressed", String(visible));
-    }
-    updateTimeline();
-  }
-
   function updateTimeline() {
-    ui["chart-controls"].hidden = !panels.some(({ node, usesTimeline }) => !node.hidden && usesTimeline);
+    const allowed = modeActive() && activeView === "live" && !needLanding();
+    const frames = history?.frames.length ?? 0;
+    ui["chart-controls"].hidden = !allowed || !frames ||
+      !panels.some(({ node, usesTimeline }) => !node.hidden && usesTimeline);
     renderPlots();
   }
 
@@ -670,6 +978,9 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
     if (report.running !== undefined) session.mayRun = Boolean(report.running);
     const time = "更新于 " + clock();
     for (const { update } of statuses) update(report.rows ?? [], time);
+    /* STATUS 回读后同步开关、参数和实时读数；否则合并后的平衡/发车按钮
+     * 只能等下一次人工操作才刷新。 */
+    updateControls();
     if (confirmed && session.pendingConfiguration.size) {
       throw new Error("设备状态回读未包含配置项 " + Array.from(session.pendingConfiguration).join("、") + "。");
     }
@@ -684,7 +995,7 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
     history.add(sample);
     sampleMessage = "";
     captureNotice("采集中 · " + history.frames.length + " 帧");
-    renderPlots();
+    updateTimeline();
   }
 
   function sampleError(error) {
@@ -696,6 +1007,7 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
   function receiveFrame(session, text, frame) {
     if (connected !== session) return;
     record("接收", text);
+    onFrame?.(text);
     if (!session.adapter.onFrame) return;
     try {
       const report = session.adapter.onFrame(frame, session.memory);
@@ -725,6 +1037,7 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
       if (connected !== session) return;
       connected = undefined;
       statusTime("连接已断开");
+      captureNotice("未连接设备。");
       notice(closed.status === "fulfilled" ? "设备连接已断开。" : closed.reason.message, closed.status !== "fulfilled");
       updateControls();
       return;
@@ -764,6 +1077,7 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
           session.job?.controller.abort();
           connected = undefined;
           statusTime("连接已断开");
+          captureNotice("连接已断开。");
           notice(session.mayRun ? reason + " 设备状态待确认。" : reason, true);
           void saveCapture();
           updateControls();
@@ -780,6 +1094,12 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
         showStatus(session, report, true);
       }
       session.ready = true;
+      captureNotice("已连接，可开始采集。");
+      /* 离线选好循迹来源后，连接成功时把 MODE 补发给设备。 */
+      if (selected.workspaces && activeGroup === "track" && activeTrack?.mode !== undefined &&
+          Number(session.values.mapMode) !== activeTrack.mode) {
+        requestMode(activeTrack);
+      }
     } catch (error) {
       await session.wire?.close().catch(() => {});
       if (connected === session) {
@@ -900,7 +1220,7 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
     clearDownloads();
     captureNotice("正在采集。");
     updateControls();
-    renderPlots();
+    updateTimeline();
   }
 
   function download(content, type) {
@@ -946,7 +1266,7 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
       captureNotice("写入日志失败。 " + error.message, true);
     } finally {
       updateControls();
-      renderPlots();
+      updateTimeline();
     }
   }
 
@@ -968,7 +1288,13 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
 
   const timer = view.setInterval(() => {
     const session = connected;
-    if (!session?.ready || session.job) return;
+    if (!session?.ready) return;
+    if (paused?.()) {
+      const job = session.job;
+      if (job?.kind === "status" || job?.kind === "sample") job.controller.abort();
+      return;
+    }
+    if (session.job) return;
     const now = performance.now();
     const sampleDue = captureState === "recording" && channels.length && session.adapter.sample &&
       !session.sampleUnavailable && now >= session.nextSample;
@@ -1019,6 +1345,10 @@ export function mountDeviceConsole(root, adapters, { readSources, saveLogs, open
     if (captureState === "idle") startCapture();
     else void saveCapture();
   });
+  ui.diagnose.addEventListener("click", switchDevice);
+  for (const button of ui["mode-views"].querySelectorAll("[data-mode-view]")) {
+    button.addEventListener("click", () => switchView(button.dataset.modeView));
+  }
   view.addEventListener("beforeunload", (event) => {
     if (captureState !== "idle" || connected?.mayRun || connected?.held.size) event.preventDefault();
   }, { signal: lifetime.signal });

@@ -12,10 +12,11 @@
 
 `adapters/balance-car.mjs` 是这台自平衡循迹小车的适配器，界面只有它一个项目。
 
-- 连接：VG6328A 透传，选「串口（USB／COM／蓝牙 SPP）」，115200；另注册了 `ble`，三个 UUID 留空时自动匹配 Nordic UART 或 FFE0/FFE1。
+- 连接：VG6328A 透传，选「串口（USB／COM／蓝牙 SPP）」，115200；另注册了 `ble`，三个 UUID 留空时自动匹配 Nordic UART 或 FFE0/FFE1。连接区固定在页面最顶端。
 - 回读：`STATUS` + `MAP` + `PARAM` + `LINE P`，参数键就是固件 `SET` 认的名字（`A_`／`S_`／`T_`／`M_`／`R_`／`L_`）。
 - 写入：逐条 `SET 键 值`，写完控制台自动回读，参数面板显示设备真实值。
-- 赛道：`adapters/track.mjs` 里有两条中心线，由 `tools/track/round_corners.py` 从 `track.json`（大赛道）和 `track_small.json`（调试矩形）生成；侧栏「赛道」切赛道、选顺／逆时针，再在「赛道图」页点位置发 `MPOS`。
+- 页面：顶部切「调参 / 串口」。调参页先选运行模式；PID 三环调参和循迹调参（再分光电/地图/混合）各自进入独立状态空间，只有地图/混合出现赛道图。串口页是独立收发窗格，和调参页共用连接。
+- 赛道：`adapters/track.mjs` 里有两条中心线，由 `tools/track/round_corners.py` 从 `track.json`（大赛道）和 `track_small.json`（调试矩形）生成；地图/混合页的「主赛道/小赛道」「逆时针/顺时针」是两个本地开关，点地图中心线会先发 `TRACK 0|1` 再发 `MPOS`。CALGYRO 在发车前、关闭平衡后可用。
 
 ## 给使用者
 
@@ -99,6 +100,7 @@ flowchart LR
 | `command(api, text)` | 解析控制台中的文本命令。识别为配置修改时调用 `api.configure(changes)`，普通操作可调用 `api.ask` 或 `api.send`。 |
 | `sample(api)` | 采集期间读取一帧数据，返回 `{ points, tick }`。返回 `undefined` 跳过本帧，返回 `null` 停止轮询。 |
 | `onFrame(frame, memory)` | 同步处理设备主动上报，可返回 `{ status, values, sample }`。不要声明为 `async`。 |
+| `guidance(values, context)` | 返回工作区顶部那句下一步。`context` 含 `group / track / workspace / view / tracking / capture`。 |
 
 控件的 `run(api, value)` 可以调用 `api.ask(command, parse, timeoutMs)` 等待回执。`parse(frame)` 返回 `undefined` 表示继续等待，返回其他值表示请求完成。`command` 设为 `null` 时只等待回执。`timeoutMs` 包含写入等待和回执等待。单个连接同一时间只能有一个 `api.ask` 请求。
 
@@ -127,19 +129,51 @@ flowchart LR
 | `curve` | 用 `channel` 指定通道，可设 `windowMs`、`gapMs`、`unit` 和 `series`。 |
 | `value`、`bar`、`table` | 数据源 `source` 可用共享状态键或 `{ channel, series }`。条形图可设 `min`、`max`，表格以 `rows` 登记。 |
 | `status`、`console` | 状态组件显示 `rows`。控制台显示收发日志，可设 `open: true` 默认展开。 |
+| `note` | 静态说明，写 `text`，用于解释"这一步会发生什么"。 |
+| `stack` | 把若干模块叠成一栏；可设 `columns`、`card`、`label`、`fill`、`rows`。`card` 合并为一张面板，`rows` 直接写 `grid-template-rows`（例如 `"minmax(0,1fr) 190px"`）。 |
 | `alarms` | `source` 指向共享状态中的告警数组。告警可含 `id`、`code`、`label`、`severity`、`message`、`timestamp`、`active`、`acknowledged`。等级为 `critical`、`warning` 或 `info`。可提供 `acknowledge(api, alarm)`。 |
 | `parameters` | 用 `parameters` 登记 `{ key, label, min, max, step, unit }`，面板显示设备值和新值输入框，支持批量应用修改。键不能重复。适配器需实现 `write` 和完整 `status.values`。 |
 | `diagnostics` | 自动显示连接状态、收发字节与帧数、请求超时、解析错误、写入失败和响应延迟。 |
 | `button` | 点击执行 `run(api)`。可设 `stop: true`、`motion: true`、`enabledWhen(values)` 和 `record`。配置修改应走 `api.configure`。 |
 | `normally-open`、`momentary` | 按下和松开分别向 `run(api, value)` 传入 `true`、`false`。 |
 | `normally-closed` | 按下和松开分别传入 `false`、`true`。 |
-| `toggle`、`slider` | 交替按键可设 `initial`。滑块可设 `min`、`max`、`step`、`initial`、`unit` 和方向。绑定键应是 `status.values` 中的配置项。 |
+| `toggle`、`slider` | 交替按键可设 `initial`；`labelOf(value)` 把**下一步动作**写到按钮上（停着显示「发车」、跑起来显示「停车」；大赛道显示「小赛道」、小赛道显示「主赛道」；逆时针显示「顺时针」）。滑块可设 `min`、`max`、`step`、`initial`、`unit` 和方向。绑定键应是 `status.values` 中的配置项。 |
 | `xy` | 可用常量、共享状态键或采样通道配置点和线。交互回调收到 `{ id, kind, label, x, y }`，配置修改应走 `api.configure`。 |
 | `image`、`svg` | 素材放在 `adapters/assets/`。项目内 SVG 可通过 `new URL(..., import.meta.url)` 引用。 |
 
 按键加 `local: true` 就只在界面里生效：不连设备也能点，值不存进会话，`run` 收到的 `api` 是 `undefined`（只能用来切显示、改样式，发命令的按键不要加）。
 
-用面板的 `position` 选择 `main`、`sidebar` 或 `footer`，用 `columns` 和 `mobileColumns` 指定列数。组件可设 `wide: true` 占整行，或用 `span` 指定跨列数。适配器设为 `panelMode: "stack"` 时，主区面板依次展示。图片样式可配置宽高、对齐、背景和 `fit`。
+用面板的 `position` 选择 `workspace`（主区，旧名 `main`）、`sidebar`、`footer` 或 `topbar`，用 `columns` 和 `mobileColumns` 指定列数。组件可设 `wide: true` 占整行，或用 `span` 指定跨列数。图片样式可配置宽高、对齐、背景和 `fit`。
+
+### 状态空间（先选模式再出页面）
+
+适配器用 `workspaces` 声明两级模式，界面据此生成模式栏、落地页和顶栏动作，不再把采集/参数/赛道图固定成常驻页：
+
+```js
+workspaces: {
+  primary: [
+    { id: "pid", label: "PID 三环调参", hint: "只开平衡，不发车" },
+    { id: "track", label: "循迹调参" },
+  ],
+  tracking: [
+    { id: "photo", label: "光电", mode: 0, workspace: "photo" },
+    { id: "map", label: "地图", mode: 1, workspace: "map" },
+    { id: "hybrid", label: "混合", mode: 2, workspace: "hybrid" },
+  ],
+  device: { label: "诊断", workspace: "device" },
+},
+setTrackMode(api, mode) { /* 点循迹来源时下发 MODE */ },
+```
+
+- 面板用 `workspace` 归到某个状态空间，用 `view: "live" | "params"` 区分实时页和参数页；顶栏面板用 `slot: "device" | "mode"` 和 `workspaces: ["*" | "photo" | ...]` 决定常驻/条件出现。
+- 初始不选中模式，先显示「选择运行模式」；点循迹后才出现三个循迹来源，选完才出对应页面。
+- `guidance(values, context)` 按 `context.workspace / view / tracking` 返回顶部那句下一步。
+- 模式按钮在 `values.runOn` 时锁住；`发车/停车` 只属于循迹实时页，但如果设备在跑，其它页面也会保留「停车」入口。
+- 省略 `workspaces` 时，所有面板按旧方式放在一个工作区，旧的单层适配器仍可用。
+
+### 页面切换与串口页
+
+顶栏「调参 / 串口」由 `index.html` 控制：调参页显示状态空间，串口页复用同一条连接，收发分左右窗格，各自有复制/清空，底部是发送行。串口页打开时暂停调参页轮询，切回后恢复。终端模块是 `lib/terminal.mjs`，不需要适配器额外提供接口。
 
 ### 验收清单
 

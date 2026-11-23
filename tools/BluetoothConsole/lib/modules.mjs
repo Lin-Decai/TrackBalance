@@ -75,8 +75,15 @@ export function controlView(document, id, spec, request) {
         node.setAttribute("aria-description", pending ? position + " · " + pending : position);
         if (!held) contact.clear();
       } else {
-        active = Boolean(value ?? spec.initial ?? false);
+        const current = value ?? spec.initial ?? false;
+        active = Boolean(current);
         node.setAttribute("aria-pressed", String(active));
+        /* 交替按键可以用 labelOf 把“当前状态”写在按钮上：
+         * 发车/停车、主赛道/小赛道、逆时针/顺时针。 */
+        if (typeof action.labelOf === "function") {
+          const label = String(action.labelOf(current));
+          if (node.textContent !== label) node.textContent = label;
+        }
       }
     },
   };
@@ -492,6 +499,7 @@ export function parameterView(document, id, spec, request) {
   const readAction = {
     label: "读取设备参数",
     readback: true,
+    enabledWhen: spec.enabledWhen,
     run: (api) => reportOperation(api, "正在读取设备…", async () => {
       await api.readback();
       return "已更新设备值。";
@@ -499,6 +507,7 @@ export function parameterView(document, id, spec, request) {
   };
   const writeAction = {
     label: "应用参数修改",
+    enabledWhen: spec.enabledWhen,
     run: (api, changes) => reportOperation(api, "正在写入并回读…", async () => {
       const confirmed = await api.configure(changes);
       const adjusted = [];
@@ -547,6 +556,14 @@ export function parameterView(document, id, spec, request) {
       updateActions();
     },
   };
+}
+
+/* 静态说明：解释这一步会发生什么，不依赖设备状态。 */
+export function noteView(document, spec) {
+  const node = document.createElement("p");
+  node.className = "module-note";
+  node.textContent = spec.text ?? "";
+  return { node };
 }
 
 export function diagnosticsView(document, spec) {

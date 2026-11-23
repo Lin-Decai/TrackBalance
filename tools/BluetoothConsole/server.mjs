@@ -30,6 +30,7 @@ const staticFiles = {
   "lib/graphics.mjs": moduleType,
   "lib/transport.mjs": moduleType,
   "lib/telemetry.mjs": moduleType,
+  "lib/terminal.mjs": moduleType,
 };
 const assetPrefix = "/adapters/assets/";
 const assetsDir = join(root, "adapters", "assets");

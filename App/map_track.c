@@ -17,8 +17,8 @@
  *   6. 开环+闭环时叠加光电横向修正：steer += Kpos · pos
  *   7. 按曲率减速
  *
- * 符号：ω > 0 是逆时针（左转），实车标定 steer > 0 同样是左转，
- *       所以第 5 步不加负号。
+ * 符号：ω > 0 是逆时针（左转）。固件里 steer > 0 是左轮更快、车头右转（顺时针），
+ *       所以第 5 步 steer 要加负号，偏航阻尼取 +Kyaw*GZ。
  * ==========================================================================*/
 
 
@@ -650,20 +650,20 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             /* ---------- 4/5. 角速度 → 左右轮速差 → 目标速差 ---------- */
             v_mm_s = speed * 100.0f / map_cpm();
             omega = v_mm_s * kappa;                        /* rad/s，逆时针为正 */
-            /* 符号由实车标定（2026-11-22 18:00 日志，编码器已修复的干净工况）：
-             *   ST=-4.5 -> TUR=-26.6 -> PR=-66 / PL=-39（右轮占空比更大）
-             *   车实际 HD 从 154 递减到 105 —— 即【向右转】。
-             * 说明电机左右通道与固件命名相反：r'turn_out<0' 让右轮更快，车却右转。
-             * 因此 steer 与 omega（左转为正）同号。
-             * 注：line_track 用的是同一套 SetLineSteer 却能稳定循线，
-             * 说明光电 pos 的符号也反了（两个负号相乘），所以只改地图这一路。 */
-            steer = omega * g_params.map_track_mm * map_cpm() * 0.01f;
+            /* 符号（2026-11-23 用小图实车日志重新核对，推翻 11-22 的结论）：
+             * steer 是左右轮目标速差，steer > 0 = 左轮更快 = 车头右转（顺时针）。
+             * 日志同一帧：TUR=+43.5、PL=-76/PR=-32（左轮更快）时 GZ=-175 度/秒（顺时针）；
+             * STEER=-4 时 HD 在增加（逆时针）。可见 GZ>0 逆时针、steer>0 右转，
+             * 与 line_track 的 pos>0（线在右）、steer>0、右转一致。
+             * ω>0 是左转，所以 steer 取负。11-22 的「steer>0 是左转」会让前馈和
+             * 偏航阻尼同时变成正反馈。 */
+            steer = -omega * g_params.map_track_mm * map_cpm() * 0.01f;
             steer *= g_params.map_kff;
 
             /* ---------- 5'. 偏航阻尼 ----------
              * 纯跟踪本身没有阻尼项：横向偏差一变就满舵，车必然左右振荡。
              * 光电模式靠 PY = Kd_yaw*GZ 抑制，地图这一路原来缺这一项。 */
-            steer -= g_params.map_kyaw * yaw_dps;
+            steer += g_params.map_kyaw * yaw_dps;   /* GZ>0 逆时针，出右转指令抵抗 */
 
             /* ---------- 6. 可选的五路光电横向修正 ---------- */
             if ((s_st.mode == MAP_HYBRID) && (photo != 0) && (photo->lost == 0U)) {
