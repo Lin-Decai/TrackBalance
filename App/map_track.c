@@ -85,7 +85,7 @@ static float cos_deg(float d)
 /* 差速 / 平均速度 上限。1.0 = 允许内轮完全停转，此时最小转弯半径 = 轮距 = 195mm。
  * 原来 0.8（半径 244mm）在 J1 那种 400mm 内要转 90 度的位置不够用，
  * 实测车切内道后前视点甩到对侧，越纠越偏。 */
-#define MAP_DIF_RATIO 1.0f
+#define MAP_DIF_RATIO 0.7f   /* 不让内轮停转，避免平衡车掉速与速度环互激 */
 
 /* 曲率上限：半径不小于 250mm。
  * 实测 Ld=80 时，偏 100mm 就能算出 κ=0.031（半径 32mm），换算成速差要 ±22，
@@ -98,8 +98,11 @@ static float cos_deg(float d)
  * 8 counts/10ms 时约 8×13=104mm，正好能咬住 J1 的 V 形路段。 */
 #define MAP_LD_PER_COUNT 13.0f
 #define MAP_LD_MIN_MM    100.0f
+#define MAP_KAPPA_ALPHA   0.25f   /* 曲率低通，约 40ms 时间常数 */
+#define MAP_SPEED_SLEW    0.12f   /* 目标速度每拍最大变化量 counts/10ms */
 
-#include "track_path.h"   /* 圆角化后的三条环线，由 tools/track/round_corners.py 生成 */
+#include "track_path.h"        /* 正式赛道：完整一圈 + 两个环岛 */
+#include "track_path_small.h"   /* 80x120 小矩形调试图，TRACK 1 切换 */
 
 typedef struct {
     const char *name;
@@ -116,6 +119,13 @@ static const MapLoop kLoops[] = {
 };
 #define MAP_LOOP_COUNT (sizeof(kLoops) / sizeof(kLoops[0]))
 
+/* 小图：只有一条环线，用于隔离预建图循迹的变量（直线 + 90 度直角） */
+static const MapLoop kLoopsSmall[] = {
+    { "small", SmallFull, (uint16_t)(sizeof(SmallFull) / sizeof(SmallFull[0])) },
+};
+#define MAP_LOOP_SMALL_COUNT (sizeof(kLoopsSmall) / sizeof(kLoopsSmall[0]))
+static uint8_t s_track_sel;   /* 0 = 正式赛道（默认），1 = 小图 */
+
 /* 手工下发的路径缓冲（MAPP）。为空时使用内置环线。 */
 static int16_t  s_pts[MAP_MAX_PTS][2];
 static uint16_t s_n;
@@ -127,6 +137,8 @@ static uint8_t  s_run;                 /* 1 = 已发车（MODE 只选来源，ST
 static uint16_t s_path_n;
 static MapStatus s_st;
 static uint32_t s_last_ms;
+static float    s_kappa_f;
+static float    s_speed_out;
 static uint32_t s_run_ms;              /* 发车时刻，用于速度斜坡 */
 #define MAP_START_RAMP_MS 600U        /* 发车后 600ms 内把目标速度从 0 拉到设定值 */
 
@@ -182,8 +194,11 @@ static void map_select_loop(float x, float y)
     uint16_t best_n = 0U;
     uint16_t best_i = 0U;
 
-    for (uint16_t l = 0U; l < MAP_LOOP_COUNT; ++l) {
-        const MapLoop *lp = &kLoops[l];
+    const MapLoop *tbl = (s_track_sel != 0U) ? kLoopsSmall : kLoops;
+    uint16_t tbl_n = (s_track_sel != 0U) ? (uint16_t)MAP_LOOP_SMALL_COUNT
+                                         : (uint16_t)MAP_LOOP_COUNT;
+    for (uint16_t l = 0U; l < tbl_n; ++l) {
+        const MapLoop *lp = &tbl[l];
         for (uint16_t i = 0U; (i + 1U) < lp->n; ++i) {
             float ax = (float)lp->pts[i][0];
             float ay = (float)lp->pts[i][1];
@@ -265,7 +280,9 @@ void Map_Init(void)
 void Map_RunStart(void)
 {
     s_run = 1U;
-    s_run_ms = 0U;          /* 第一拍 Map_Step 里记时刻 */
+    s_run_ms = 0U;
+    s_kappa_f = 0.0f;
+    s_speed_out = 0.0f;          /* 第一拍 Map_Step 里记时刻 */
     s_st.running = 1U;
     s_st.finished = 0U;
     s_last_ms = 0U;
@@ -282,6 +299,26 @@ void Map_RunStop(void)
 uint8_t Map_IsRunning(void)
 {
     return s_run;
+}
+
+void Map_SetTrack(uint8_t sel)
+{
+    s_track_sel = (sel != 0U) ? 1U : 0U;
+    s_path = 0;
+    s_path_n = 0U;
+    s_st.ready = 0U;
+    s_st.total = 0U;
+    s_st.wp = 0U;
+    if ((s_x != 0.0f) || (s_y != 0.0f)) {
+        map_select_loop(s_x, s_y);
+        s_st.total = s_path_n;
+        s_st.ready = (s_path_n >= 2U) ? 1U : 0U;
+    }
+}
+
+uint8_t Map_GetTrack(void)
+{
+    return s_track_sel;
 }
 
 void Map_SetMode(MapMode m)
@@ -597,6 +634,10 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             } else if (kappa < -MAP_KAPPA_MAX) {
                 kappa = -MAP_KAPPA_MAX;
             }
+            /* 低通：κ 从位姿噪声放大后直接串到目标速度，不滤波会让速度目标
+             * 在 5.7~6.5 之间持续跳动，表现为"直道莫名发抽"。 */
+            s_kappa_f += MAP_KAPPA_ALPHA * (kappa - s_kappa_f);
+            kappa = s_kappa_f;
             s_st.kappa = kappa;
 
             /* ---------- 7'. 先按曲率减速（下面算 v 要用到）---------- */
@@ -639,6 +680,19 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 }
                 ramp = (float)(now_ms - s_run_ms) / (float)MAP_START_RAMP_MS;
                 speed *= clampf(ramp, 0.0f, 1.0f);
+            }
+
+            /* ---------- 目标速度斜率限制 ---------- */
+            {
+                if (speed > s_speed_out + MAP_SPEED_SLEW) {
+                    speed = s_speed_out + MAP_SPEED_SLEW;
+                } else if (speed < s_speed_out - MAP_SPEED_SLEW) {
+                    speed = s_speed_out - MAP_SPEED_SLEW;
+                }
+                if (speed < 0.0f) {
+                    speed = 0.0f;
+                }
+                s_speed_out = speed;
             }
 
             /* ---------- 限幅：差速不能超过平均速度，否则内轮反转 ---------- */

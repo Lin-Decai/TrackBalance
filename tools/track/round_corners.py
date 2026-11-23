@@ -105,12 +105,12 @@ def build_loop(core, sigma, spacing, pins):
     return list(pts) + [pts[0]]
 
 
-def emit_c_header(loops):
+def emit_c_header(loops, prefix=""):
     out = ["/* 由 tools/track/round_corners.py 自动生成，不要手改。",
            " * 源数据 tools/track/track.json，单位 mm。尖角已平滑成圆弧，",
            " * 原因见脚本头注释：原始折线在顶点处曲率无穷大，本车过不去。 */",
-           "#ifndef TRACK_PATH_H",
-           "#define TRACK_PATH_H",
+           "#ifndef TRACK_PATH_" + (prefix or "MAIN") + "_H",
+           "#define TRACK_PATH_" + (prefix or "MAIN") + "_H",
            "",
            "#include <stdint.h>",
            ""]
@@ -118,12 +118,12 @@ def emit_c_header(loops):
         pts = lp["points"]
         out.append("/* loop %s: %d pts (closed), length %.3f m */" %
                    (lp["label"], len(pts), polyline_length(pts) / 1000.0))
-        out.append("static const int16_t %s[%d][2] = {" % (lp["c_name"], len(pts)))
+        out.append("static const int16_t %s%s[%d][2] = {" % (prefix, lp["c_name"], len(pts)))
         for x, y in pts:
             out.append("    {%5d,%5d}," % (int(round(x)), int(round(y))))
         out.append("};")
         out.append("")
-    out.append("#endif /* TRACK_PATH_H */")
+    out.append("#endif /* TRACK_PATH_" + (prefix or "MAIN") + "_H */")
     return "\n".join(out) + "\n"
 
 
@@ -162,9 +162,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sigma", type=float, default=100.0, help="平滑半径 mm（≈圆角半径）")
     ap.add_argument("--spacing", type=float, default=50.0, help="输出点间距 mm")
+    ap.add_argument("--track", default=TRACK_JSON, help="输入的 track.json")
+    ap.add_argument("--header", default=C_HEADER, help="输出的 C 头文件")
+    ap.add_argument("--prefix", default="", help="C 数组名前缀，例如 Small")
     args = ap.parse_args()
 
-    with io.open(TRACK_JSON, encoding="utf-8") as f:
+    with io.open(args.track, encoding="utf-8") as f:
         data = json.load(f)
     nodes = data["nodes"]
 
@@ -178,7 +181,11 @@ def main():
         if math.hypot(core[0][0] - core[-1][0], core[0][1] - core[-1][1]) < 1e-6:
             core = core[:-1]
         pts = build_loop(core, args.sigma, args.spacing, pins)
-        ident, c_name = IDS[index] if index < len(IDS) else ("loop%d" % index, "kLoop%d" % index)
+        if len(data["loops"]) == 1:
+            ident, c_name = "small", "Full"      # 单条环线：<prefix>Full
+        else:
+            ident, c_name = (IDS[index] if index < len(IDS)
+                             else ("loop%d" % index, "kLoop%d" % index))
         loops.append({"id": ident, "label": lp["name"], "c_name": c_name,
                       "points": pts,
                       "raw_len": polyline_length(core + [core[0]])})
@@ -197,6 +204,16 @@ def main():
         return [points[0]] + list(reversed(points[1:-1])) + [points[0]]
 
     by_id = {lp["id"]: lp for lp in loops}
+    if "main" not in by_id:
+        # 单条环线的图（80x120 小矩形）：只导出 C 头，不做"拼完整一圈"
+        with io.open(args.header, "w", encoding="utf-8", newline="\n") as f:
+            f.write(emit_c_header(loops, args.prefix))
+        for lp in loops:
+            print("%-8s %3d 点，长度 %.3f m" % (lp["label"], len(lp["points"]),
+                  polyline_length(lp["points"]) / 1000.0))
+        print("已写入: " + args.header)
+        return
+
     main_pts = ensure_ccw(by_id["main"]["points"])
     ring_r = ensure_ccw(by_id["right"]["points"])
     ring_l = ensure_ccw(by_id["left"]["points"])
@@ -226,8 +243,8 @@ def main():
     # 上位机画两张图：大赛道（完整一圈）和小赛道。主环/环岛的单独曲线会和
     # 完整一圈重叠、悬停时各管各的，所以不导出。
     small = {"id": "small", "label": "小赛道", "points": load_polygon(SMALL_JSON)}
-    with io.open(C_HEADER, "w", encoding="utf-8", newline="\n") as f:
-        f.write(emit_c_header(loops_out))
+    with io.open(args.header, "w", encoding="utf-8", newline="\n") as f:
+        f.write(emit_c_header(loops_out, args.prefix))
     with io.open(JS_TRACK, "w", encoding="utf-8", newline="\n") as f:
         f.write(emit_js([{"id": "big", "label": "大赛道", "points": full["points"]}, small]))
 

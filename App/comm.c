@@ -589,6 +589,18 @@ static void comm_command(const char *text)
         (void)snprintf(msg, sizeof(msg), "MILE CNT=%.0f MM=%.1f\r\n",
                        (double)Map_GetOdoCounts(), (double)Map_GetOdoMm());
         Comm_SendText(msg);
+    } else if (strcmp(text, "TRACK 0") == 0 || strcmp(text, "TRACK 1") == 0) {
+        /* 切换内置图：0 = 正式赛道，1 = 80x120 小矩形调试图 */
+        if ((Map_IsRunning() != 0U) || (Line_IsRunning() != 0U)) {
+            Comm_SendText("ERR busy, STOP first\r\n");
+        } else {
+            Map_SetTrack((uint8_t)(text[6] - '0'));
+            if (text[6] == '0') {
+                Comm_SendText("OK TRACK 0 official\r\n");
+            } else {
+                Comm_SendText("OK TRACK 1 small\r\n");
+            }
+        }
     } else if (strncmp(text, "MODE ", 5U) == 0) {
         /* 运行中不允许切换来源：车正在按某一路走，突然换一路会瞬间改变动作。 */
         if ((Map_IsRunning() != 0U) || (Line_IsRunning() != 0U)) {
@@ -646,9 +658,10 @@ static void comm_command(const char *text)
         const MapStatus *m = Map_Get();
         char msg[176];
         (void)snprintf(msg, sizeof(msg),
-                       "MAP MODE=%u RUN=%u SRV=%u BLK=%u RDY=%u N=%u WP=%u FIN=%u X=%.0f Y=%.0f "
+                       "MAP TRK=%u MODE=%u RUN=%u SRV=%u BLK=%u RDY=%u N=%u WP=%u FIN=%u X=%.0f Y=%.0f "
                        "HD=%.1f H0=%.1f ODO=%.0f DS=%.0f K=%.5f ST=%.1f SP=%.1f YB=%.2f\r\n",
-                       (unsigned)m->mode, (unsigned)m->running, (unsigned)m->rev, (unsigned)m->blocked,
+                       (unsigned)Map_GetTrack(), (unsigned)m->mode, (unsigned)m->running,
+                       (unsigned)m->rev, (unsigned)m->blocked,
                        (unsigned)m->ready, (unsigned)m->total,
                        (unsigned)m->wp, (unsigned)m->finished,
                        (double)m->x_mm, (double)m->y_mm, (double)m->hd_deg, (double)m->hd0_deg,

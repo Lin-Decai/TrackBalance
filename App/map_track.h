@@ -55,6 +55,10 @@ void     Map_Init(void);
 
 /* ---- 模式与路径（由蓝牙命令调用）---- */
 void     Map_SetMode(MapMode m);
+
+/* 内置图切换：0 = 正式赛道，1 = 80x120 小矩形调试图 */
+void     Map_SetTrack(uint8_t sel);
+uint8_t  Map_GetTrack(void);
 MapMode  Map_GetMode(void);
 
 /* 发车闸门：MODE 只负责"选来源"，真正开始走要 START。
