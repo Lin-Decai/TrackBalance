@@ -246,18 +246,6 @@ export function dataView(document, id, spec) {
   output.className = "data-value";
   node.append(output);
   if (type === "value") return { node, update: (read) => { output.textContent = valueText(read(source), unit); } };
-  if (type === "indicator") {
-    /* 只显示一个方块，靠颜色表示亮/灭；不写文字。 */
-    output.hidden = true;
-    const box = document.createElement("span");
-    box.className = "data-indicator";
-    node.append(box);
-    return { node, update: (read) => {
-      const on = Number(read(source)) !== 0;
-      box.dataset.on = String(on);
-      node.setAttribute("aria-label", (label ?? id) + (on ? " 亮" : " 灭"));
-    } };
-  }
   if (type !== "bar" || ![min, max].every(Number.isFinite) || max <= min) {
     throw new Error("图表 " + id + " 的类型或范围无效。");
   }

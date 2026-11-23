@@ -131,11 +131,11 @@ async function readStatus(api) {
       mapY: Number(map.Y) / 1000,
       linePos: Number(status.POS),
       /* 五路光电：位图 B 的 bit0..bit4，亮=1。界面用 5 个小灯显示 */
-      s0: (Number("0x" + status.B) & 0x01) ? 1 : 0,
-      s1: (Number("0x" + status.B) & 0x02) ? 1 : 0,
-      s2: (Number("0x" + status.B) & 0x04) ? 1 : 0,
-      s3: (Number("0x" + status.B) & 0x08) ? 1 : 0,
-      s4: (Number("0x" + status.B) & 0x10) ? 1 : 0,
+      s0: (Number("0x" + status.B) & 0x01) ? "●" : "·",
+      s1: (Number("0x" + status.B) & 0x02) ? "●" : "·",
+      s2: (Number("0x" + status.B) & 0x04) ? "●" : "·",
+      s3: (Number("0x" + status.B) & 0x08) ? "●" : "·",
+      s4: (Number("0x" + status.B) & 0x10) ? "●" : "·",
       /* 当前路段：和助手沟通"在哪个位置"用 */
       segText: (map.RDY === "1")
         ? "第 " + map.WP + " / " + map.N + " 段" + (map.FIN === "1" ? "（已走完）" : "")
@@ -600,17 +600,17 @@ export const balance = {
         side: {
           type: "stack", card: true, fill: true, span: 1, modules: {
             linePos: { type: "bar", label: "光电偏差", source: "linePos", min: -100, max: 100 },
+            seg: { type: "value", label: "当前路段", source: "segText" },
             /* 五路光电：五个并排的小格，● 亮 = 该路看到黑线 */
             leds: {
               type: "stack", columns: 5, modules: {
-                led0: { type: "indicator", label: "光1", source: "s0" },
-                led1: { type: "indicator", label: "光2", source: "s1" },
-                led2: { type: "indicator", label: "光3", source: "s2" },
-                led3: { type: "indicator", label: "光4", source: "s3" },
-                led4: { type: "indicator", label: "光5", source: "s4" },
+                led0: { type: "value", label: "1", source: "s0" },
+                led1: { type: "value", label: "2", source: "s1" },
+                led2: { type: "value", label: "3", source: "s2" },
+                led3: { type: "value", label: "4", source: "s3" },
+                led4: { type: "value", label: "5", source: "s4" },
               },
             },
-            seg: { type: "value", label: "当前路段", source: "segText" },
 
             state: {
               type: "table", label: "循迹", rows: [
@@ -666,6 +666,7 @@ export const balance = {
               title: "关闭平衡并保持静止约 1 秒",
               run: calibrateGyro,
             },
+            seg: { type: "value", label: "当前路段", source: "segText" },
             state: {
               type: "table", label: "地图状态", rows: [
                 { label: "路径", source: "mapPathText" },
@@ -712,17 +713,17 @@ export const balance = {
               run: calibrateGyro,
             },
             linePos: { type: "bar", label: "光电偏差", source: "linePos", min: -100, max: 100 },
+            seg: { type: "value", label: "当前路段", source: "segText" },
             /* 五路光电：五个并排的小格，● 亮 = 该路看到黑线 */
             leds: {
               type: "stack", columns: 5, modules: {
-                led0: { type: "indicator", label: "光1", source: "s0" },
-                led1: { type: "indicator", label: "光2", source: "s1" },
-                led2: { type: "indicator", label: "光3", source: "s2" },
-                led3: { type: "indicator", label: "光4", source: "s3" },
-                led4: { type: "indicator", label: "光5", source: "s4" },
+                led0: { type: "value", label: "1", source: "s0" },
+                led1: { type: "value", label: "2", source: "s1" },
+                led2: { type: "value", label: "3", source: "s2" },
+                led3: { type: "value", label: "4", source: "s3" },
+                led4: { type: "value", label: "5", source: "s4" },
               },
             },
-            seg: { type: "value", label: "当前路段", source: "segText" },
 
             state: {
               type: "table", label: "循迹", rows: [
