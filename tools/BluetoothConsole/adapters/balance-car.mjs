@@ -589,11 +589,11 @@ export const balance = {
           type: "stack", card: true, fill: true, span: 1, label: "地图控制", modules: {
             track: {
               type: "toggle", label: "小赛道", bind: "track", initial: false, enabledWhen: (v) => !v.runOn,
-              labelOf: (v) => v ? "主赛道" : "小赛道", run: switchTrack,
+              labelOf: (v) => "当前赛道：" + (v ? "小赛道" : "主赛道"), run: switchTrack,
             },
             direction: {
               type: "toggle", label: "顺时针", initial: false, local: true,
-              labelOf: (v) => v ? "逆时针" : "顺时针", run: selectDirection,
+              labelOf: (v) => "当前方向：" + (v ? "顺时针" : "逆时针"), run: selectDirection,
             },
             calgyro: {
               type: "button", label: "陀螺校准 CALGYRO",
@@ -634,11 +634,11 @@ export const balance = {
           type: "stack", card: true, fill: true, span: 1, label: "光电修正", modules: {
             track: {
               type: "toggle", label: "小赛道", bind: "track", initial: false, enabledWhen: (v) => !v.runOn,
-              labelOf: (v) => v ? "主赛道" : "小赛道", run: switchTrack,
+              labelOf: (v) => "当前赛道：" + (v ? "小赛道" : "主赛道"), run: switchTrack,
             },
             direction: {
               type: "toggle", label: "顺时针", initial: false, local: true,
-              labelOf: (v) => v ? "逆时针" : "顺时针", run: selectDirection,
+              labelOf: (v) => "当前方向：" + (v ? "顺时针" : "逆时针"), run: selectDirection,
             },
             calgyro: {
               type: "button", label: "陀螺校准 CALGYRO",
@@ -666,10 +666,10 @@ export const balance = {
             note: { type: "note", text: "点地图中心线摆位；光电只做修正。CALGYRO 需关闭平衡并静止。" },
           },
         },
+        /* 右侧只放地图，和「地图循迹」页保持一致（不再带转向环曲线） */
         right: {
-          type: "stack", fill: true, span: 2, rows: "minmax(0,1fr) 190px", modules: {
+          type: "stack", fill: true, span: 2, rows: "minmax(0,1fr)", modules: {
             map: { ...map, wide: false },
-            steering: { type: "curve", channel: "steering" },
           },
         },
       },
