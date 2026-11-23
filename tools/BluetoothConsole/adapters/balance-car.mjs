@@ -608,8 +608,6 @@ export const balance = {
       columns: 3, rows: "minmax(0,1fr)", modules: {
         side: {
           type: "stack", card: true, fill: true, span: 1, modules: {
-            linePos: { type: "bar", label: "光电偏差", source: "linePos", min: -100, max: 100 },
-            seg: { type: "value", label: "当前路段", source: "segText" },
             /* 五路光电：五个并排的小格，● 亮 = 该路看到黑线 */
             leds: {
               type: "stack", columns: 5, modules: {
@@ -620,6 +618,8 @@ export const balance = {
                 led4: { type: "bar", label: "5", source: "s4", min: 0, max: 1 },
               },
             },
+            linePos: { type: "bar", label: "光电偏差", source: "linePos", min: -100, max: 100 },
+            seg: { type: "value", label: "当前路段", source: "segText" },
 
             state: {
               type: "table", label: "循迹", rows: [
@@ -721,8 +721,6 @@ export const balance = {
               title: "关闭平衡并保持静止约 1 秒",
               run: calibrateGyro,
             },
-            linePos: { type: "bar", label: "光电偏差", source: "linePos", min: -100, max: 100 },
-            seg: { type: "value", label: "当前路段", source: "segText" },
             /* 五路光电：五个并排的小格，● 亮 = 该路看到黑线 */
             leds: {
               type: "stack", columns: 5, modules: {
@@ -733,6 +731,8 @@ export const balance = {
                 led4: { type: "bar", label: "5", source: "s4", min: 0, max: 1 },
               },
             },
+            linePos: { type: "bar", label: "光电偏差", source: "linePos", min: -100, max: 100 },
+            seg: { type: "value", label: "当前路段", source: "segText" },
 
             state: {
               type: "table", label: "循迹", rows: [
