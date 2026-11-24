@@ -597,8 +597,13 @@ static void comm_command(const char *text)
         } else if (Attitude_Get()->valid == 0U) {
             Comm_SendText("ERR no IMU data\r\n");
         } else {
+            char msg[80];
             Attitude_SetZeroFromNow();
-            Comm_SendText("OK ZERO\r\n");
+            /* 把标定结果回显出来：以后"车看着水平但 P 显示 -6.5"时，
+             * 一眼就能确认是零点问题而不是机械问题。 */
+            (void)snprintf(msg, sizeof(msg), "OK ZERO PZERO=%.2f (P now reads 0)\r\n",
+                           (double)g_params.pitch_zero_deg);
+            Comm_SendText(msg);
         }
     } else if (strcmp(text, "CALGYRO") == 0) {
         /* 陀螺零偏自校准：车必须静止，约 1 秒后自动完成。 */
@@ -782,9 +787,10 @@ static void comm_command(const char *text)
              *
              * 结论：静态歪着的 8° 是这个平衡环救不回来的（D 项不起作用），
              * 所以门槛必须收到 6°。20° 形同虚设。 */
-            char msg[96];
+            char msg[140];
             (void)snprintf(msg, sizeof(msg),
-                           "ERR not steady: P=%.1f GZ=%.1f, hold it upright and still\r\n",
+                           "ERR not steady: P=%.1f GZ=%.1f. If it LOOKS level, "
+                           "the pitch zero is stale: DISABLE then ZERO\r\n",
                            (double)Attitude_Get()->pitch_deg,
                            (double)Imu_GyrToDps(Imu_Get()->gz));
             Comm_SendText(msg);
