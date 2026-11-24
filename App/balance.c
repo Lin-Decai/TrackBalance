@@ -70,6 +70,11 @@ static void balance_sync_params(void)
     s_turn_pid.OutOffset = 0.0f;
 }
 
+/* 速度一阶低通状态（启用时复位，保证每次使能从实测值起步） */
+static float s_ave_f = 0.0f;
+static float s_dif_f = 0.0f;
+static uint8_t s_filt_init = 0U;
+
 void Balance_Init(void)
 {
     Pid_Init(&s_angle_pid);
@@ -94,6 +99,7 @@ void Balance_Init(void)
 
 void Balance_Enable(void)
 {
+    s_filt_init = 0U;   /* 使能瞬间用实测速度初始化滤波器 */
     Pid_Reset(&s_angle_pid);
     Pid_Reset(&s_speed_pid);
     Pid_Reset(&s_turn_pid);
@@ -237,8 +243,16 @@ void Balance_SpeedStep(float speed_l, float speed_r)
         }
     }
 
-    float ave_speed = (speed_l + speed_r) * 0.5f;
-    float dif_speed = speed_l - speed_r;
+    /* 一阶低通：编码器速度噪声会经速度环 -> 目标倾角 -> 直立环放大成摆动。
+     * alpha=0.7 是平衡车通行取值（v = 0.7v + 0.3v_new），代价约 20ms 相位滞后。
+     * 只在首次调用时直接用实测值初始化，避免起步从 0 爬升。 */
+    float ave_raw = (speed_l + speed_r) * 0.5f;
+    float dif_raw = speed_l - speed_r;
+    if (!s_filt_init) { s_ave_f = ave_raw; s_dif_f = dif_raw; s_filt_init = 1U; }
+    s_ave_f = 0.7f * s_ave_f + 0.3f * ave_raw;
+    s_dif_f = 0.7f * s_dif_f + 0.3f * dif_raw;
+    float ave_speed = s_ave_f;
+    float dif_speed = s_dif_f;
 
     /* 速度环 → 目标倾角（对应参考的 AnglePID.Target = SpeedPID.Out）。 */
     s_speed_pid.Target = target_speed;

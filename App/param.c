@@ -30,11 +30,11 @@ void Param_Init(void)
 
     /* 转向环：初始关闭，之后在线整定。 */
     /* 2026-11-20：循迹差速改由 TurnPID 闭环执行，转向环必须使能。 */
-    g_params.turn_kp = 2.5f;
-    g_params.turn_ki = 0.3f;
-    g_params.turn_kd = 0.0f;
+    g_params.turn_kp = 1.0f;      /* 2026-11-24 实测：2.5 会顶限幅、一侧轮进死区 */
+    g_params.turn_ki = 0.1f;
+    g_params.turn_kd = 5.0f;
     g_params.turn_integral_max = 20.0f;
-    g_params.turn_out_max = 50.0f;
+    g_params.turn_out_max = 20.0f;  /* 差速上限：保证内轮不低于启动门槛 */
 
     /* 轴向默认按「X 为车头前后轴、Z 向上」：俯仰取 ax。 */
     g_params.pitch_axis = 0U;
