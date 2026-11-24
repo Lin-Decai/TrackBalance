@@ -768,6 +768,14 @@ static void comm_command(const char *text)
             Comm_SendText("ERR IMU no data, send RECOVER\r\n");
         } else if (Map_IsRunning() != 0U || Line_IsRunning() != 0U) {
             Comm_SendText("ERR already running, STOP first\r\n");
+        } else if ((fabsf(Attitude_Get()->pitch_deg) > 20.0f) ||
+                   (fabsf(Imu_GyrToDps(Imu_Get()->gz)) > 40.0f)) {
+            /* 车没扶稳就发车 = 起步瞬间给转向环一个几十计数的不平衡。
+             * 2026-11-24 21:12 实测：按 START 那一帧 GZ=47.7°/s、SL-SR=20，
+             * 1.6 秒后 P=79° 直接倒地。同样的车、同样的参数，12:17 那次
+             * 静止起步（GZ=-0.1、SL=SR=0）就干干净净跑完了全程。
+             * 所以这里要求：扶正、不转，再发车。 */
+            Comm_SendText("ERR not steady: hold the car upright and still, then START\r\n");
         } else {
             g_params.target_speed = 0.0f;
             if (Map_GetMode() != MAP_OFF) {
