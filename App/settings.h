@@ -24,4 +24,18 @@ void Settings_Poll(void);
 /* 立即把当前参数写入 Flash。1 = 成功。约阻塞 30~50ms，禁止在平衡中调用。 */
 uint8_t Settings_Save(void);
 
+/* 当前这套参数从哪来的：0 = 固件编译进去的默认值，1 = Flash 记录。
+ * 为什么需要它：重新烧录固件只更新 param.c 里的默认值，上电时
+ * Settings_Init() 会用 Flash 记录把它们盖掉 —— 表现就是"烧了新固件，
+ * 参数还是老样子"。有了这个标志（PARAM 里的 SRC=）就能一眼分辨，
+ * 不用再靠改 SETTINGS_VERSION 硬作废。 */
+uint8_t Settings_GetSource(void);
+
+/* 当前 SETTINGS_VERSION。回执里带上它，方便确认"固件版本和 Flash 记录是不是同一代"。 */
+uint8_t Settings_GetVersion(void);
+
+/* 恢复固件编译进去的默认值（Param_Init + Line_Init）并立即落盘。
+ * 只在平衡关闭且未循迹时可用。返回 1 = 成功。 */
+uint8_t Settings_LoadDefaults(void);
+
 #endif /* SETTINGS_H */

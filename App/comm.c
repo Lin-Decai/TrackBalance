@@ -546,10 +546,15 @@ static void comm_command(const char *text)
                        (double)g_params.target_speed);
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
-                       "PARAM PZERO=%.2f PSIGN=%.0f PAXIS=%u GB=%.2f YB=%.2f\r\n",
+                       "PARAM PZERO=%.2f PSIGN=%.0f PAXIS=%u GB=%.2f YB=%.2f "
+                       "SRC=%u VER=%u\r\n",
                        (double)g_params.pitch_zero_deg, (double)g_params.pitch_sign,
                        (unsigned)g_params.pitch_axis,
-                       (double)g_params.gyro_bias_dps, (double)g_params.yaw_bias_dps);
+                       (double)g_params.gyro_bias_dps, (double)g_params.yaw_bias_dps,
+                       /* SRC：0 = 固件默认值，1 = Flash 记录。烧录后如果还是 1，
+                        * 说明你看到的参数来自 Flash，不是新固件里的默认值。 */
+                       (unsigned)Settings_GetSource(),
+                       (unsigned)Settings_GetVersion());
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
                        "PARAM M_CPM=%.3f M_TRACK=%.1f M_LD=%.1f M_KFF=%.3f M_KYAW=%.3f "
@@ -620,6 +625,18 @@ static void comm_command(const char *text)
             Comm_SendText("OK SAVE\r\n");
         } else {
             Comm_SendText("ERR SAVE flash\r\n");
+        }
+    } else if (strcmp(text, "DEFAULTS") == 0) {
+        /* 把固件里编译进去的默认参数写回 RAM 并落盘。
+         * 用途：重新烧录后，Flash 里的旧记录会盖掉新的默认值 ——
+         * 这就是"烧了新固件、参数还是老样子"。以前靠改 SETTINGS_VERSION
+         * 硬作废，但那会把现场调好的其它参数一起清掉；现在可以按需恢复。 */
+        if (Balance_IsEnabled() != 0U || Line_IsRunning() != 0U) {
+            Comm_SendText("ERR busy, DISABLE and STOP first\r\n");
+        } else if (Settings_LoadDefaults() != 0U) {
+            Comm_SendText("OK DEFAULTS firmware defaults loaded and saved\r\n");
+        } else {
+            Comm_SendText("ERR DEFAULTS flash write failed\r\n");
         }
     } else if (strcmp(text, "LINE P") == 0) {
         comm_line_params();

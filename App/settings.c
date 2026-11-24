@@ -32,6 +32,7 @@ _Static_assert(sizeof(SettingsRecord) % 4U == 0U, "SettingsRecord must be word a
 _Static_assert(sizeof(SettingsRecord) <= 1024U, "SettingsRecord must fit in one page");
 
 static SettingsRecord s_rec;   /* 放静态区，避免在栈上开一份 */
+static uint8_t s_source;       /* 0 = 固件默认值，1 = Flash 记录（见 Settings_GetSource） */
 
 /* FNV-1a 32 位，够用来发现"没写过/写坏了"。 */
 static uint32_t settings_hash(const void *data, uint32_t len)
@@ -64,6 +65,7 @@ static uint8_t settings_valid(const SettingsRecord *r)
 void Settings_Init(void)
 {
     const SettingsRecord *r = (const SettingsRecord *)SETTINGS_ADDR;
+    s_source = 0U;
     if (settings_valid(r) == 0U) {
         return;                      /* 没有记录：保持 Param_Init / Line_Init 的默认值 */
     }
@@ -72,6 +74,28 @@ void Settings_Init(void)
     *Line_GetParams() = s_rec.line;
     /* 速度目标是运行期状态，不能跟着参数一起恢复，否则上电 ENABLE 就会自己跑。 */
     g_params.target_speed = 0.0f;
+    s_source = 1U;
+}
+
+uint8_t Settings_GetSource(void)
+{
+    return s_source;
+}
+
+uint8_t Settings_GetVersion(void)
+{
+    return SETTINGS_VERSION;
+}
+
+uint8_t Settings_LoadDefaults(void)
+{
+    /* 回到 Param_Init / Line_Init 写死的默认值，然后立刻落盘 ——
+     * 否则下一次 Settings_Poll 的自动保存会把握不住时机，
+     * 用户以为"恢复了"，其实 Flash 里还是旧的。 */
+    Param_Init();
+    Line_Init();
+    s_source = 0U;
+    return Settings_Save();
 }
 
 uint8_t Settings_Save(void)

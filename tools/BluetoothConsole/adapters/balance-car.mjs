@@ -82,7 +82,7 @@ const PARAM_KEYS = [
   "PZERO", "PSIGN", "PAXIS", "GB", "YB",
   "M_CPM", "M_TRACK", "M_LD", "M_KFF", "M_KYAW", "M_KPOS", "M_SPEED", "M_OSCALE",
   "M_ALAT", "M_SPEEDMIN",
-  "R_SPEED", "R_RADIUS", "R_COOL", "R_TMO", "R_STRAIGHT",
+  "R_SPEED", "R_RADIUS", "R_COOL", "R_TMO", "R_STRAIGHT", "SRC", "VER",
 ];
 const LINE_KEYS = [
   "L_KP", "L_KD", "L_KDYAW", "L_POSA", "L_DA", "L_DEAD",
@@ -131,6 +131,12 @@ async function readStatus(api) {
       mapX: Number(map.X) / 1000,
       mapY: Number(map.Y) / 1000,
       mapHeading: Number(map.HD),
+      /* 参数来源：0 = 固件默认值，1 = Flash 记录。
+       * 烧录后如果还是「Flash 记录」，说明你看到的不是新固件的默认值。 */
+      paramSourceText: Number(params.SRC) === 1
+        ? "Flash 记录（不是新固件的默认值）"
+        : "固件默认值",
+      paramVersionText: params.VER === undefined ? "—" : "v" + params.VER,
       linePos: Number(status.POS),
       /* 五路光电：位图 B 的 bit0..bit4，亮=1。界面用 5 个小灯显示 */
       s0: (Number("0x" + status.B) & 0x01) ? "●" : "·",
@@ -284,6 +290,15 @@ async function setMode(api, mode) {
 async function calibrateGyro(api) {
   await expect(api, "CALGYRO", "OK CALGYRO ", true);
   return "陀螺校准中，保持静止约 1 秒。";
+}
+
+/* 把固件里编译进去的默认参数写回设备并落盘。
+ * 解决的是"烧了新固件，参数却还是 Flash 里上一版的"——上电时
+ * Settings_Init() 会拿 Flash 记录覆盖 param.c 的默认值。
+ * 以前靠改 SETTINGS_VERSION 硬作废，但那会一起清掉现场调好的其它参数。 */
+async function loadFirmwareDefaults(api) {
+  await expect(api, "DEFAULTS", "OK DEFAULTS ", true);
+  return "已载入固件默认参数并写入 Flash。";
 }
 
 async function calibrateZero(api) {
@@ -593,7 +608,8 @@ export const balance = {
     {
       label: "平衡", position: "topbar", slot: "mode", workspaces: ["*"], modules: {
         row: {
-          type: "stack", columns: 2, modules: {
+          /* 三个按钮排一行：开启平衡 / 陀螺仪校准 / 恢复固件默认值 */
+          type: "stack", columns: 3, modules: {
             balance: {
               type: "toggle", label: "开启平衡", bind: "balanceOn",
               labelOf: (v) => v ? "停止平衡" : "开启平衡",
@@ -607,6 +623,15 @@ export const balance = {
               enabledWhen: (v) => !v.balanceOn && !v.runOn,
               title: "关闭平衡并保持静止约 1 秒",
               run: calibrateGyro,
+            },
+            /* 恢复固件默认值：烧录后 Flash 里的旧记录会盖掉新默认值，
+             * 这个按钮就是用来把握住"新固件到底生效了没有"。
+             * 会覆盖 Flash，所以必须有平衡关闭、未循迹两个前提。 */
+            defaults: {
+              type: "button", label: "恢复固件默认值",
+              enabledWhen: (v) => !v.balanceOn && !v.runOn,
+              title: "把固件里编译的默认参数写回设备并存进 Flash（会覆盖当前参数）",
+              run: loadFirmwareDefaults,
             },
           },
         },
@@ -830,6 +855,13 @@ export const balance = {
         },
         side: {
           type: "stack", card: true, fill: true, span: 1, label: "维护", modules: {
+            /* 一眼确认「现在跑的这套参数是新固件的默认值，还是 Flash 里的旧记录」 */
+            source: {
+              type: "table", label: "参数来源", rows: [
+                { label: "来自", source: "paramSourceText" },
+                { label: "记录版本", source: "paramVersionText" },
+              ],
+            },
             diagnostics: { type: "diagnostics", label: "通信诊断" },
             zero: {
               type: "button", label: "零点标定",
