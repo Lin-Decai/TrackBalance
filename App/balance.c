@@ -234,7 +234,13 @@ void Balance_SpeedStep(float speed_l, float speed_r)
     }
 
     /* 速度目标：短时测试优先，其次是循迹速度，最后是 TSPEED。 */
-    float target_speed = (s_line_mode != 0U) ? s_line_speed : g_params.target_speed;
+    /* 不循迹（line_mode=0）时目标速度必须为 0。
+     * 原来的 else 分支用 g_params.target_speed（TSPEED 命令设的值），
+     * 一旦之前 SET TSPEED 8 并 SAVE 过，地图模式未发车就会一直用 8 当目标，
+     * 使能瞬间速度环就把它放大成满舵 —— 实测 MODE 1 使能即冲到 SL=83，
+     * 而 MODE 0 因为走 s_line_speed（未发车=0）所以正常。
+     * 2026-11-24 修复。 */
+    float target_speed = (s_line_mode != 0U) ? s_line_speed : 0.0f;
     if (s_speed_test_active != 0U) {
         if ((int32_t)(HAL_GetTick() - s_speed_test_end) >= 0) {
             s_speed_test_active = 0U;
