@@ -81,7 +81,7 @@ static float cos_deg(float d)
 }
 
 
-#define MAP_FINISH_MM 60.0f    /* 距终点这么近就认为走完了 */
+#define MAP_FINISH_MM 60.0f    /* 开链路径：距末点这么近就认为走完了 */
 /* 差速 / 平均速度 上限。1.0 = 允许内轮完全停转，此时最小转弯半径 = 轮距 = 195mm。
  * 原来 0.8（半径 244mm）在 J1 那种 400mm 内要转 90 度的位置不够用，
  * 实测车切内道后前视点甩到对侧，越纠越偏。 */
@@ -152,6 +152,9 @@ static uint8_t  s_rev;                 /* 1 = 逆着点序走（由车头朝向�
 static uint8_t  s_run;                 /* 1 = 已发车（MODE 只选来源，START 才走） */
 static uint8_t  s_wp_ok;               /* 1 = s_st.wp 是可以当搜索窗口中心的段号 */
 static uint8_t  s_pose_ok;             /* 1 = 收到过 MPOS（位姿是外部指定的，不是开机默认的 0,0） */
+static uint8_t  s_closed;              /* 1 = 路径首尾重合（闭环），可以绕回起点继续走 */
+static uint16_t s_start_seg;           /* 发车时所在的段号，闭环靠它判"跑完一圈" */
+static uint8_t  s_armed;               /* 1 = 发车后已经离开过起点段（避免一起步就判终点） */
 static uint16_t s_path_n;
 static MapStatus s_st;
 static uint32_t s_last_ms;
@@ -202,6 +205,69 @@ static const int16_t *map_pt(uint16_t i)
 static float map_cpm(void)
 {
     return (g_params.map_cpm > 0.1f) ? g_params.map_cpm : 10.0f;
+}
+
+/* 扫描第 k 段，更新"离车最近的线段"。k 最大为 s_path_n-2（末段合法）。 */
+static void map_scan_seg(uint16_t k, float *best, uint16_t *seg, float *seg_t)
+{
+    const int16_t *pk = map_pt(k);
+    const int16_t *pk1 = map_pt((uint16_t)(k + 1U));
+    float ax = (float)pk[0];
+    float ay = (float)pk[1];
+    float ex = (float)pk1[0] - ax;
+    float ey = (float)pk1[1] - ay;
+    float tx = s_x - ax;
+    float ty = s_y - ay;
+    float den = (ex * ex) + (ey * ey);
+    float t = (den > 1.0f) ? (((tx * ex) + (ty * ey)) / den) : 0.0f;
+    float qx;
+    float qy;
+    float d2;
+
+    if (t < 0.0f) {
+        t = 0.0f;
+    } else if (t > 1.0f) {
+        t = 1.0f;
+    }
+    qx = tx - (t * ex);
+    qy = ty - (t * ey);
+    d2 = (qx * qx) + (qy * qy);
+    if (d2 < *best) {
+        *best = d2;
+        *seg = k;
+        *seg_t = t;
+    }
+}
+
+/* 路径首尾重合 = 闭环（内置的大图和小图都是）。
+ * 闭环必须能"绕回第一个点"，否则车一过发车线：
+ *   ① 前视点没地方可指，DS 从 Ld² 掉到几十毫米，转向瞬间失控；
+ *   ② 只能靠"到达最后一个点"判定跑完 —— 那样只有正好从发车线起步才算一圈。
+ * 2026-11-24 实车就是这么误停的：从第 268 段起步，跑 3640mm 就判了终点。 */
+static void map_update_closed(void)
+{
+    s_closed = 0U;
+    if ((s_path != 0) && (s_path_n >= 3U)) {
+        const int16_t *a = map_pt(0);
+        const int16_t *b = map_pt((uint16_t)(s_path_n - 1U));
+        float dx = (float)b[0] - (float)a[0];
+        float dy = (float)b[1] - (float)a[1];
+        s_closed = (((dx * dx) + (dy * dy)) < 100.0f) ? 1U : 0U;   /* 10mm 以内算重合 */
+    }
+}
+
+/* 闭环上两个段号之间的最短距离（段数）。开链时就是普通差值。 */
+static uint16_t map_seg_dist(uint16_t a, uint16_t b)
+{
+    uint16_t d = (a > b) ? (uint16_t)(a - b) : (uint16_t)(b - a);
+    if ((s_closed != 0U) && (s_path_n >= 3U)) {
+        uint16_t ring = (uint16_t)(s_path_n - 1U);
+        uint16_t e = (uint16_t)(ring - d);
+        if (e < d) {
+            d = e;
+        }
+    }
+    return d;
 }
 
 /* 按给定位置挑出最近的环线与线段下标（内置赛道用）。 */
@@ -277,6 +343,7 @@ static void map_select_loop(float x, float y)
         s_st.wp = best_i;
     }
     s_wp_ok = 1U;      /* 这是全局扫描的结果，可以直接当搜索窗口中心 */
+    map_update_closed();
 }
 
 void Map_Init(void)
@@ -296,6 +363,9 @@ void Map_Init(void)
     s_run = 0U;
     s_wp_ok = 0U;
     s_pose_ok = 0U;
+    s_closed = 0U;
+    s_start_seg = 0U;
+    s_armed = 0U;
 }
 
 uint8_t Map_RunStart(void)
@@ -319,6 +389,9 @@ uint8_t Map_RunStart(void)
     s_st.running = 1U;
     s_st.finished = 0U;
     s_last_ms = 0U;
+    /* 闭环"跑完一圈"的基准：发车时所在的段。起点在哪都行，跑回这里就停。 */
+    s_start_seg = s_st.wp;
+    s_armed = 0U;
     return 0U;
 }
 
@@ -348,6 +421,7 @@ void Map_SetTrack(uint8_t sel)
     s_st.total = 0U;
     s_st.wp = 0U;
     s_wp_ok = 0U;      /* 换图了，旧段号不能当搜索窗口中心 */
+    s_closed = 0U;
     /* 用显式标志判断"摆过位姿没有"，不要用 (x,y) != (0,0)：
      * 车正好被放在原点时那是合法位姿，旧写法会跳过重选环线，
      * 结果 ready 一直是 0、发车直接报没路径。 */
@@ -388,6 +462,7 @@ void Map_SetMode(MapMode m)
         s_path_n = s_n;
         s_st.wp = 0U;
         s_wp_ok = 0U;    /* 手工路径从第 0 段开始，不能沿用上一条路径的段号 */
+        map_update_closed();
     } else {
         map_select_loop(s_x, s_y);
     }
@@ -410,6 +485,7 @@ void Map_ClearPath(void)
     s_st.ready = 0U;
     s_st.finished = 0U;
     s_wp_ok = 0U;
+    s_closed = 0U;
 }
 
 uint8_t Map_AddPoint(int16_t x_mm, int16_t y_mm)
@@ -422,6 +498,7 @@ uint8_t Map_AddPoint(int16_t x_mm, int16_t y_mm)
     ++s_n;
     s_path = s_pts;              /* 一旦手工下发，就用手工路径 */
     s_path_n = s_n;
+    map_update_closed();
     s_st.total = s_n;
     s_st.ready = (s_n >= 2U) ? 1U : 0U;
     return 1U;
@@ -445,6 +522,7 @@ void Map_SetPose(int16_t x_mm, int16_t y_mm, float hd_deg)
         s_path = s_pts;
         s_path_n = s_n;
         s_rev = 0U;
+        map_update_closed();
     } else {
         /* 否则按位置从内置的三条环线里选最近的一段 */
         map_select_loop(s_x, s_y);
@@ -566,60 +644,41 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
          *
          * 车每拍只前进 1~2mm，所以以上一次的段号为中心开 ±MAP_SEARCH_WIN 段
          * 的窗口；只有窗口内的最近点仍然偏得离谱（MPOS 刚把位姿挪走、刚换路径）
-         * 才退回全局扫描。结果与全局扫描一致，平时开销降到约 1/14。 */
+         * 才退回全局扫描。结果与全局扫描一致，平时开销降到约 1/14。
+         *
+         * 闭合路径（见 s_closed）的段号是一个环，窗口要允许跨过 0 / 末尾边界，
+         * 否则车一过发车线，窗口就卡在末尾，最近点再也回不到 0 号段。 */
         {
-            uint16_t last = (uint16_t)(s_path_n - 2U);
-            uint16_t lo = 0U;
-            uint16_t hi = last;
+            uint16_t lastseg = (uint16_t)(s_path_n - 2U);   /* 最大段号 */
+            uint16_t ring = (uint16_t)(lastseg + 1U);       /* 闭合时的段数 */
             uint8_t windowed = 0U;
 
-            if (s_wp_ok != 0U && (s_st.wp <= last)) {
-                lo = (s_st.wp > MAP_SEARCH_WIN)
-                   ? (uint16_t)(s_st.wp - MAP_SEARCH_WIN) : 0U;
-                hi = (uint16_t)((s_st.wp + MAP_SEARCH_WIN > last)
-                                ? last : (s_st.wp + MAP_SEARCH_WIN));
+            if ((s_wp_ok != 0U) && (s_st.wp <= lastseg)) {
+                int16_t base = (int16_t)s_st.wp;
                 windowed = 1U;
+                for (int16_t d = -(int16_t)MAP_SEARCH_WIN;
+                     d <= (int16_t)MAP_SEARCH_WIN; ++d) {
+                    int16_t kk = (int16_t)(base + d);
+                    if (s_closed == 0U) {
+                        if ((kk < 0) || (kk > (int16_t)lastseg)) {
+                            continue;
+                        }
+                        map_scan_seg((uint16_t)kk, &best, &seg, &seg_t);
+                    } else {
+                        int32_t k2 = (((int32_t)kk % (int32_t)ring) + (int32_t)ring)
+                                     % (int32_t)ring;
+                        map_scan_seg((uint16_t)k2, &best, &seg, &seg_t);
+                    }
+                }
             }
-
-            for (uint32_t pass = 0U; pass < 2U; ++pass) {
-                for (uint16_t k = lo; k <= hi; ++k) {
-                    const int16_t *pk = map_pt(k);
-                    const int16_t *pk1 = map_pt((uint16_t)(k + 1U));
-                    float ax = (float)pk[0];
-                    float ay = (float)pk[1];
-                    float ex = (float)pk1[0] - ax;
-                    float ey = (float)pk1[1] - ay;
-                    float tx = s_x - ax;
-                    float ty = s_y - ay;
-                    float den = (ex * ex) + (ey * ey);
-                    float t = (den > 1.0f) ? (((tx * ex) + (ty * ey)) / den) : 0.0f;
-                    float qx;
-                    float qy;
-                    float d2;
-
-                    if (t < 0.0f) {
-                        t = 0.0f;
-                    } else if (t > 1.0f) {
-                        t = 1.0f;
-                    }
-                    qx = tx - (t * ex);
-                    qy = ty - (t * ey);
-                    d2 = (qx * qx) + (qy * qy);
-                    if (d2 < best) {
-                        best = d2;
-                        seg = k;
-                        seg_t = t;
-                    }
-                }
-                /* 窗口内就找到了正常的最近点：不用再全局扫。 */
-                if (!((windowed != 0U) && (best > (MAP_SEARCH_FAR * MAP_SEARCH_FAR)))) {
-                    break;
-                }
-                /* 位姿离窗口太远：退回全局，并把 best 重置成"还没找到"。 */
-                windowed = 0U;
-                lo = 0U;
-                hi = last;
+            /* 窗口内没有可信结果：全局扫一遍 */
+            if ((windowed == 0U) || (best > (MAP_SEARCH_FAR * MAP_SEARCH_FAR))) {
                 best = 1e18f;
+                seg = 0U;
+                seg_t = 0.0f;
+                for (uint16_t k = 0U; k <= lastseg; ++k) {
+                    map_scan_seg(k, &best, &seg, &seg_t);
+                }
             }
         }
         s_st.wp = seg;
@@ -678,8 +737,30 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             s_st.blocked = 0U;
         }
 
-        /* ② 终点：已经走到最后一段且离末点足够近 */
-        if ((seg + 1U) >= (s_path_n - 1U)) {
+        /* ② 终点判定。
+         * 闭环：回到「发车时所在的那一段」算跑完一圈。
+         *   必须先离开起点 ≥MAP_ARM_SEGS 段才武装，否则一起步就满足条件。
+         *   不能用"到达最后一个点"—— 闭环的首尾是同一个点，那样只有正好
+         *   从发车线起步才算一圈；从别处起步就会跑半个弯就被判终点
+         *   （2026-11-24 实车：从第 268 段起步，3640mm 就停了）。
+         * 开链（手工 MAPP 且首尾不重合）：仍然按"到最后一个点附近"判。 */
+        if (s_closed != 0U) {
+            uint16_t d = map_seg_dist(seg, s_start_seg);
+            /* 武装阈值按环长取 1/4，不能写死段数：
+             * 小图只有 72 段，环上两点的最大距离也才 36 段，写死 20 尚可，
+             * 但再短的闭环就永远武装不了。 */
+            uint16_t arm = (uint16_t)((s_path_n - 1U) / 4U);
+            if (arm < 4U) {
+                arm = 4U;
+            }
+            if (d > arm) {
+                s_armed = 1U;
+            } else if ((s_armed != 0U) && (d <= 1U)) {
+                s_st.finished = 1U;
+                Map_RunStop();
+                return;
+            }
+        } else if ((seg + 1U) >= (s_path_n - 1U)) {
             const int16_t *pl = map_pt((uint16_t)(s_path_n - 1U));
             float ex = (float)pl[0] - s_x;
             float ey = (float)pl[1] - s_y;
@@ -695,21 +776,30 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             }
         }
 
-        /* ③ 从最近点沿路径前进 Ld，段内插值出前视点 */
+        /* ③ 从最近点沿路径前进 Ld，段内插值出前视点。
+         * 闭环时走完最后一段要接回第 0 个点继续量，否则快过发车线时
+         * 前视点被截在末点上，DS 从 Ld² 掉到几十毫米，转向会突然变急。
+         * 迭代次数用 s_path_n 封顶：闭环下 Ld 若大于整圈长度，没有这个
+         * 上限就会死循环。 */
         remain = ld;
         i = seg;
-        for (;;) {
+        for (uint16_t guard = 0U; guard <= s_path_n; ++guard) {
             uint16_t nxt = (uint16_t)(i + 1U);
             float nx;
             float ny;
             float sl;
 
             if (nxt >= s_path_n) {
-                break;                  /* 到路径末尾还没走够 Ld：就用当前点 */
+                if (s_closed == 0U) {
+                    break;              /* 开链：到末尾还没走够 Ld，就用当前点 */
+                }
+                nxt = 0U;               /* 闭环：接回第一个点 */
             }
-            const int16_t *pn = map_pt(nxt);
-            nx = (float)pn[0];
-            ny = (float)pn[1];
+            {
+                const int16_t *pn = map_pt(nxt);
+                nx = (float)pn[0];
+                ny = (float)pn[1];
+            }
             sl = sqrt_f(((nx - cx) * (nx - cx)) + ((ny - cy) * (ny - cy)));
             if (sl <= 0.5f) {
                 i = nxt;

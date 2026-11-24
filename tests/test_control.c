@@ -649,6 +649,78 @@ static void test_map_nearest_search(void)
     puts("PASS: nearest-point windowed search, finish gate and pose-flag track select");
 }
 
+/* 闭环路径（2026-11-24）：kFull / SmallFull 的首尾是同一个点，所以
+ *   ① 前视点必须能绕回第 0 个点继续量，不能截在末点上（否则 DS 从 Ld²
+ *      掉到几十毫米，转向在发车线附近突然变急）；
+ *   ② 终点不能按"到达末点"判，否则只有正好从发车线起步才算一圈 ——
+ *      实车从第 268 段起步，跑 3640mm 就被判终点停住了。
+ * 这里用一个半径 500mm、36 段的圆环，按 v/R 给偏航角速度，让推算位姿
+ * 真的沿环走一圈，检查「中途不判终点」+「绕回起点才判终点」。 */
+static void test_map_closed_loop(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+    const float pi = 3.14159265f;
+    const int16_t R = 500;
+    const int N = 36;                          /* 36 段，每段 10° */
+    float ld2;
+    uint8_t finished_at = 0U;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;                   /* 1 计数 = 1mm */
+    g_params.map_oscale = 1.0f;
+    g_params.map_speed = 6.0f;                 /* → Ld = 180mm */
+    g_params.map_ld_mm = 180.0f;
+    g_params.map_kpos = 0.0f;
+    g_params.map_kpose = 0.0f;
+    ld2 = 180.0f * 180.0f;
+
+    Map_Init();
+    Map_ClearPath();
+    /* 圆心原点、半径 500mm，逆时针 36 段；最后一个点回到第一个点 → 闭环 */
+    for (int i = 0; i <= N; ++i) {
+        float a = (2.0f * pi * (float)i) / (float)N;
+        int16_t x = (int16_t)((float)R * cosf(a));
+        int16_t y = (int16_t)((float)R * sinf(a));
+        assert(Map_AddPoint(x, y) == 1U);
+    }
+    /* 车放在 (500,0)，沿逆时针切线方向（+Y）朝北 */
+    Map_SetPose(R, 0, 90.0f);
+    Map_SetMode(MAP_OPEN);
+    assert(Map_RunStart() == 0U);
+
+    /* 每拍走 5mm，角速度 = v/R = 1 rad/s = 57.3°/s → 每 628 拍走完一圈 */
+    enc.speed_l = 5;
+    enc.speed_r = 5;
+    for (uint32_t i = 1U; i <= 700U; ++i) {
+        Map_Step(&photo, &enc, 57.29578f, i * 10U);
+        m = Map_Get();
+        assert(m->blocked == 0U);
+        if (finished_at == 0U) {
+            /* 前视点全程都不许塌掉（含跨过首尾接缝的那一段） */
+            assert(m->tgt_d2 > (ld2 * 0.75f));
+            /* 没走够 3/4 圈之前不许判终点 */
+            if (i < 480U) {
+                assert(m->finished == 0U);
+            }
+            if (m->finished != 0U) {
+                assert(i > 560U);              /* 必须真的跑够一圈 */
+                finished_at = (uint8_t)i;
+                assert(Map_IsRunning() == 0U);
+                nearf(m->speed, 0.0f);
+                nearf(m->steer, 0.0f);
+            }
+        }
+    }
+    assert(finished_at != 0U);                 /* 一圈之内必须判到终点 */
+    /* 跑完再发车要报"已走完"，MPOS 之后才能再来一轮 */
+    assert(Map_RunStart() == 3U);
+    Map_SetPose(R, 0, 90.0f);
+    assert(Map_RunStart() == 0U);
+    puts("PASS: closed path wraps lookahead and finishes on returning to start");
+}
+
 int main(void)
 {
     test_compensation();
@@ -662,6 +734,7 @@ int main(void)
     test_pid_feedback();
     test_map_track();
     test_map_nearest_search();
+    test_map_closed_loop();
     puts("All host checks passed; physical vehicle behavior remains unverified.");
     return 0;
 }
