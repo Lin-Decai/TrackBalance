@@ -26,7 +26,7 @@ void Param_Init(void)
     g_params.speed_ki = 0.015f;
     g_params.speed_kd = 0.0f;
     g_params.speed_integral_max = 100.0f;   /* ErrorIntMax */
-    g_params.speed_out_max = 20.0f;         /* 目标倾角限幅（度） */
+    g_params.speed_out_max = 8.0f;  /* 目标倾角限幅，恢复成能用的 8 度 */         /* 目标倾角限幅（度） */
     /* 位置环：速度环只能把速度拉到 0，位置没有任何项约束，
      * 实测会以 30~50mm/s 慢速游走。加这一层把累计位移拉回 0。
      * 初值保守，靠 SET POS_KP / POS_KD 现场调。 */
@@ -35,11 +35,11 @@ void Param_Init(void)
 
     /* 转向环：初始关闭，之后在线整定。 */
     /* 2026-11-20：循迹差速改由 TurnPID 闭环执行，转向环必须使能。 */
-    g_params.turn_kp = 1.0f;      /* 2026-11-24 实测：2.5 会顶限幅、一侧轮进死区 */
-    g_params.turn_ki = 0.1f;
-    g_params.turn_kd = 5.0f;
+    g_params.turn_kp = 2.5f;      /* 2026-11-24 决定：恢复 11-21 的值，先保证能跑完 */
+    g_params.turn_ki = 0.3f;
+    g_params.turn_kd = 0.0f;
     g_params.turn_integral_max = 20.0f;
-    g_params.turn_out_max = 20.0f;  /* 差速上限：保证内轮不低于启动门槛 */
+    g_params.turn_out_max = 50.0f;
 
     /* 轴向默认按「X 为车头前后轴、Z 向上」：俯仰取 ax。 */
     g_params.pitch_axis = 0U;
@@ -98,5 +98,5 @@ void Param_Init(void)
     g_params.map_kpos = 0.15f;
     /* 位姿修正：pos=50 时每拍移 5mm，几拍收敛，不会跳变 */
     g_params.map_kpose = 0.10f;
-    g_params.map_speed = 8.0f;
+    g_params.map_speed = 6.0f;      /* 2026-11-24 目标：只要能跑完全程，慢无所谓 */
 }

@@ -11,7 +11,7 @@
 #define SETTINGS_ADDR      0x0800FC00UL
 #define SETTINGS_MAGIC     0x52414342UL   /* "BCAR"（小端） */
 /* 2：删掉了 2026-11-22 那批环岛/直道判定的死参数，AppParams 变短 —— 旧记录按版本直接作废。 */
-#define SETTINGS_VERSION   2U
+#define SETTINGS_VERSION   3U   /* 2026-11-24：参数恢复 11-21 基线，作废旧 Flash 记录 */
 
 typedef struct {
     uint32_t  magic;
