@@ -111,10 +111,29 @@ static void test_drive_signs(void)
 
     Balance_Enable();
     g_params.speed_kp = 1.0f;
+    /* 2026-11-24 行为变更：TSPEED（g_params.target_speed）不再参与速度环目标，
+     * 目标速度只来自循迹层的 s_line_speed。否则 Flash 里存过一次
+     * SET TSPEED 8 之后，地图模式「只开平衡」就会拿 8 当目标冲出去。
+     * 这里先把这条锁住：不循迹时给多大的 TSPEED，速度环都不许出力。 */
     g_params.target_speed = 10.0f;
+    Balance_SpeedStep(0.0f, 0.0f);
+    assert(Balance_Get()->speed_out == 0.0f);
+    /* 要验证速度环出力，必须真的打开循迹并给目标速度。 */
+    Balance_SetLineMode(1U);
+    Balance_SetLineSpeed(10.0f);
+    Balance_SetLineSteer(0.0f);
+    Balance_SpeedStep(0.0f, 0.0f);
+    assert(Balance_Get()->speed_out > 0.0f);
+    /* 循迹模式下转向环执行的是目标速差 */
+    Balance_SetLineSteer(20.0f);
+    Balance_SpeedStep(0.0f, 0.0f);
+    assert(Balance_Get()->turn_out > 0.0f);
+    /* 台架 TURN 测试只在「不循迹」时生效：循迹时目标速差接管，
+     * 注入的 bias 会被忽略（否则过弯时会和循迹指令打架）。 */
+    Balance_SetLineMode(0U);
     Balance_StartTurnTest(20.0f, 1000U);
     Balance_SpeedStep(0.0f, 0.0f);
-    assert(Balance_Get()->speed_out > 0.0f && Balance_Get()->turn_out > 0.0f);
+    assert(Balance_Get()->turn_out > 0.0f);
     Balance_Disable();
     Balance_Enable();
     Balance_AngleStep(0.0f);
@@ -128,6 +147,23 @@ static void test_drive_signs(void)
     Balance_SetLineSteer(0.0f);
     Balance_SpeedStep(0.0f, 0.0f);
     nearf(Balance_Get()->turn_out, 0.0f);
+
+    /* 2026-11-24：转向环空载锁 0。
+     * 目标速差长期为 0 时，转向环的反馈量只有编码器 1~3 计数的量化噪声，
+     * Kp 会把它放大成左右反对称的差速指令 —— 这就是"地图/混合模式只开平衡
+     * 整车抽动、光电模式不抽"的差别。累计够 TURN_IDLE_MS 后必须严格锁 0。 */
+    g_params.turn_ki = 0.3f;
+    Balance_SetLineMode(1U);
+    Balance_SetLineSteer(0.0f);
+    /* 左右轮速差持续 3 计数（纯噪声），转向积分会被喂大 */
+    for (unsigned i = 0; i < 12U; ++i) {
+        Balance_SpeedStep(5.0f, 2.0f);
+    }
+    assert(Balance_Get()->turn_out == 0.0f);
+    /* 一旦出现真实转向需求，立刻恢复闭环，不等计时 */
+    Balance_SetLineSteer(12.0f);
+    Balance_SpeedStep(0.0f, 0.0f);
+    assert(Balance_Get()->turn_out > 0.0f);
     puts("PASS: drive signs, turn feedback, clean re-enable state");
 }
 
@@ -526,6 +562,83 @@ static void test_map_track(void)
     puts("PASS: map odometry integration, steer sign and yaw damping sign");
 }
 
+/* 最近点搜索窗口（2026-11-24）：全局扫描 kFull 的 342 段，72MHz 软浮点下约
+ * 4ms/拍，占掉 10ms 控制周期四成。改成「以上一次的段号为中心开窗口 + 位姿跳变
+ * 时退回全局」。这里锁住两个行为，防止优化把地图跑偏：
+ *   ① 正常行驶时窗口能一路跟上；
+ *   ② MPOS 把位姿挪到窗口外时必须退回全局扫描，不能卡在旧段号。 */
+static void test_map_nearest_search(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;         /* 1 计数 = 1mm，便于算位置 */
+    g_params.map_oscale = 1.0f;
+    g_params.map_speed = 4.0f;
+    g_params.map_ld_mm = 60.0f;
+    g_params.map_kpos = 0.0f;
+    g_params.map_kpose = 0.0f;
+
+    Map_Init();
+    Map_ClearPath();
+    /* 90 个点、间距 20mm，沿 +X 排到 1780mm */
+    for (int16_t i = 0; i < 90; ++i) {
+        assert(Map_AddPoint((int16_t)(i * 20), 0) == 1U);
+    }
+    Map_SetPose(0, 0, 0.0f);
+    Map_SetMode(MAP_OPEN);
+    assert(Map_RunStart() == 0U);
+
+    /* 车不动：最近点停在 0 段 */
+    Map_Step(&photo, &enc, 0.0f, 10U);
+    assert(Map_Get()->wp == 0U);
+
+    /* 每拍前进 20mm，40 拍走 800mm -> 第 40 段 */
+    enc.speed_l = 20;
+    enc.speed_r = 20;
+    for (uint32_t i = 1U; i <= 40U; ++i) {
+        Map_Step(&photo, &enc, 0.0f, 10U + (i * 10U));
+    }
+    m = Map_Get();
+    assert(m->wp >= 38U && m->wp <= 41U);
+
+    /* 位姿被 MPOS 挪到 1600mm（远超 ±12 段窗口）-> 必须全局兜底 */
+    enc.speed_l = 0;
+    enc.speed_r = 0;
+    Map_SetPose(1600, 0, 0.0f);
+    Map_Step(&photo, &enc, 0.0f, 5000U);
+    m = Map_Get();
+    assert(m->wp >= 78U && m->wp <= 82U);
+
+    /* 走到终点必须真正退出运行：否则上报 RUN=2、速度恒 0，
+     * 上位机看不出已结束，再点发车还会静默无动作。 */
+    Map_SetPose(1770, 0, 0.0f);
+    assert(Map_RunStart() == 0U);
+    Map_Step(&photo, &enc, 0.0f, 6000U);
+    m = Map_Get();
+    assert(m->finished == 1U);
+    assert(Map_IsRunning() == 0U);
+    assert(m->speed == 0.0f && m->steer == 0.0f);
+    /* 未重新摆位前不许再发车（要报 FIN，而不是假装发车成功） */
+    assert(Map_RunStart() == 3U);
+    /* 重新点起点后可以再来一轮 */
+    Map_SetPose(0, 0, 0.0f);
+    assert(Map_RunStart() == 0U);
+
+    /* Map_SetTrack 的"摆过位姿没有"必须用标志判断，不能用 (x,y)!=(0,0)：
+     * 车正好放在原点是合法位姿。 */
+    Map_Init();
+    Map_SetTrack(0);
+    assert(Map_Get()->ready == 0U);        /* 没摆过位姿 -> 不假装 ready */
+    Map_SetPose(0, 0, 0.0f);
+    assert(Map_Get()->ready == 1U);
+    Map_SetTrack(0);
+    assert(Map_Get()->ready == 1U);        /* 原点也要重选环线 */
+    puts("PASS: nearest-point windowed search, finish gate and pose-flag track select");
+}
+
 int main(void)
 {
     test_compensation();
@@ -538,6 +651,7 @@ int main(void)
     test_line_search_timeout_stops_steer();
     test_pid_feedback();
     test_map_track();
+    test_map_nearest_search();
     puts("All host checks passed; physical vehicle behavior remains unverified.");
     return 0;
 }

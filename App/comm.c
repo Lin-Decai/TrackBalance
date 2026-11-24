@@ -99,7 +99,7 @@ static void comm_report(void)
         "STEER=%.1f ER=%.1f PP=%.2f PD=%.2f PY=%.2f PH=%.2f "
         "GZ=%.1f HD=%.1f P=%.1f "
         "TUR=%.1f SL=%d SR=%d PL=%d PR=%d "
-        "RC=%u OF=%u RG=%u IMU=%d CFG=%.3g,%.3g,%.3g,%d\r\n",
+        "RC=%u OF=%u RG=%u BK=%u IMU=%d CFG=%.3g,%.3g,%.3g,%d\r\n",
         (unsigned)Balance_IsEnabled(), (unsigned)Balance_GetDisableReason(),
         /* RUN 统一表示"车是否在跑"：地图模式下取地图的运行状态，
          * 否则取循迹层的。这样上位机不必区分两套状态。 */
@@ -122,6 +122,9 @@ static void comm_report(void)
         (double)o->turn_out,
         (int)e->speed_l, (int)e->speed_r, (int)o->left, (int)o->right,
         (unsigned)l->recover_ms, (unsigned)l->off_ms, (unsigned)l->ring,
+        /* BK = 地图「车头朝向与路径不符」标志。原来只有 MAP 里有 BLK，
+         * STATUS 看不到，发车后 SP=0 时无法一眼判断是它挡住了。 */
+        (unsigned)((Map_GetMode() != MAP_OFF) ? Map_Get()->blocked : 0U),
         st->init_code,
         (double)lp->kp, (double)lp->kd, (double)lp->kd_yaw, (int)lp->pos_dead);
     Comm_SendText(len >= 0 && (size_t)len < sizeof(message)
@@ -437,6 +440,14 @@ static void comm_set(const char *arg)
         }
         g_params.map_speed = v;
     } else if (strcmp(key, "TSPEED") == 0) {
+        /* 2026-11-24 起 TSPEED 不再参与控制：目标速度只来自循迹层
+         * （s_line_speed），不循迹时恒为 0。保留这个 key 只为兼容旧脚本，
+         * 但必须做范围检查 —— 原来是裸赋值，nan/inf 之外多大的数都能
+         * 经 SAVE 写进 Flash，PARAM 回读时看着正常、实际早就没有意义。 */
+        if (v < -60.0f || v > 60.0f) {
+            Comm_SendText("ERR TSPEED -60..60 (unused, target speed comes from tracking)\r\n");
+            return;
+        }
         g_params.target_speed = v;
     } else if (strcmp(key, "FALL") == 0) {
         if (v < 10.0f || v > 180.0f) {
@@ -510,14 +521,15 @@ static void comm_command(const char *text)
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
                        "PARAM S_KP=%.3f S_KI=%.4f S_KD=%.3f S_IMAX=%.1f S_MAX=%.1f POS_KP=%.3f POS_KD=%.3f "
-                       "TURN=%.3f T_KI=%.3f T_KD=%.3f T_IMAX=%.1f T_MAX=%.1f\r\n",
+                       "TURN=%.3f T_KI=%.3f T_KD=%.3f T_IMAX=%.1f T_MAX=%.1f TSPEED=%.1f\r\n",
                        (double)g_params.speed_kp, (double)g_params.speed_ki,
                        (double)g_params.speed_kd, (double)g_params.speed_integral_max,
                        (double)g_params.speed_out_max,
                        (double)g_params.pos_kp, (double)g_params.pos_kd,
                        (double)g_params.turn_kp,
                        (double)g_params.turn_ki, (double)g_params.turn_kd,
-                       (double)g_params.turn_integral_max, (double)g_params.turn_out_max);
+                       (double)g_params.turn_integral_max, (double)g_params.turn_out_max,
+                       (double)g_params.target_speed);
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
                        "PARAM PZERO=%.2f PSIGN=%.0f PAXIS=%u GB=%.2f YB=%.2f\r\n",
@@ -723,16 +735,39 @@ static void comm_command(const char *text)
         } else if (Map_IsRunning() != 0U || Line_IsRunning() != 0U) {
             Comm_SendText("ERR already running, STOP first\r\n");
         } else {
-            if (Balance_IsEnabled() == 0U) {
-                Balance_Enable();
-            }
             g_params.target_speed = 0.0f;
             if (Map_GetMode() != MAP_OFF) {
-                Map_RunStart();          /* 地图模式：只开地图这一路 */
+                /* 地图模式：先确认真的能走，再开平衡。
+                 * 以前无条件回 OK START，而 Map_Step 的方向一致性保护
+                 * （BLK=1）会让地图一直输出 SP=0/STEER=0 —— 车原地不动，
+                 * 日志里却是"已发车"，2026-11-24 实测就是这样被误导的。 */
+                const MapStatus *m = Map_Get();
+                uint8_t why = Map_RunStart();
+                if (why != 0U) {
+                    char msg[96];
+                    if (why == 1U) {
+                        Comm_SendText("ERR map no path: click the track first (RDY=1)\r\n");
+                    } else if (why == 3U) {
+                        Comm_SendText("ERR map finished: click a new start point (MPOS)\r\n");
+                    } else {
+                        (void)snprintf(msg, sizeof(msg),
+                                       "ERR map heading %.0f vs %.0f deg: car turned after MPOS, resend it\r\n",
+                                       (double)m->hd_deg, (double)m->hd0_deg);
+                        Comm_SendText(msg);
+                    }
+                } else {
+                    if (Balance_IsEnabled() == 0U) {
+                        Balance_Enable();
+                    }
+                    Comm_SendText("OK START\r\n");
+                }
             } else {
+                if (Balance_IsEnabled() == 0U) {
+                    Balance_Enable();
+                }
                 Line_Start(HAL_GetTick());
+                Comm_SendText("OK START\r\n");
             }
-            Comm_SendText("OK START\r\n");
         }
     } else if (strcmp(text, "STOP") == 0 || strcmp(text, "HALT") == 0) {
         /* 软停车：速度斜坡到 0，然后退出循迹；平衡环保持运行，

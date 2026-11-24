@@ -108,6 +108,13 @@ static float cos_deg(float d)
 #define MAP_KAPPA_ALPHA   0.25f   /* 曲率低通，约 40ms 时间常数 */
 #define MAP_SPEED_SLEW    0.12f   /* 目标速度每拍最大变化量 counts/10ms */
 
+/* 最近点搜索窗口（段）。见 Map_Step 第 2 节：
+ * 全局扫描 kFull 的 342 段在 72MHz 软浮点下约 4ms，占 10ms 控制周期四成；
+ * 车每拍只前进 1~2mm，以上一次的段号为中心开窗口就够。 */
+#define MAP_SEARCH_WIN   12U
+/* 窗口内的最近点仍远于这个距离（mm）就认为位姿跳了，退回全局扫描。 */
+#define MAP_SEARCH_FAR   400.0f
+
 #include "track_path.h"        /* 正式赛道：完整一圈 + 两个环岛 */
 #include "track_path_small.h"   /* 80x120 小矩形调试图，TRACK 1 切换 */
 
@@ -141,6 +148,8 @@ static uint16_t s_n;
 static const int16_t (*s_path)[2];
 static uint8_t  s_rev;                 /* 1 = 逆着点序走（由车头朝向决定） */
 static uint8_t  s_run;                 /* 1 = 已发车（MODE 只选来源，START 才走） */
+static uint8_t  s_wp_ok;               /* 1 = s_st.wp 是可以当搜索窗口中心的段号 */
+static uint8_t  s_pose_ok;             /* 1 = 收到过 MPOS（位姿是外部指定的，不是开机默认的 0,0） */
 static uint16_t s_path_n;
 static MapStatus s_st;
 static uint32_t s_last_ms;
@@ -265,6 +274,7 @@ static void map_select_loop(float x, float y)
     } else {
         s_st.wp = best_i;
     }
+    s_wp_ok = 1U;      /* 这是全局扫描的结果，可以直接当搜索窗口中心 */
 }
 
 void Map_Init(void)
@@ -282,10 +292,24 @@ void Map_Init(void)
     s_st.mode = MAP_OFF;
     s_st.running = 0U;
     s_run = 0U;
+    s_wp_ok = 0U;
+    s_pose_ok = 0U;
 }
 
-void Map_RunStart(void)
+uint8_t Map_RunStart(void)
 {
+    /* 先卡住三种"发了车也绝对不会动"的状态，否则上位机只看到 OK START、
+     * MAP 里 SP=0 STEER=0，会误判成循迹算法有问题。 */
+    if ((s_st.ready == 0U) || (s_path == 0) || (s_path_n < 2U)) {
+        return 1U;               /* 没有路径：还没点过起点 / 没选到环线 */
+    }
+    if (s_st.blocked != 0U) {
+        return 2U;               /* 车头与路径方向夹角 > 75°，Map_Step 会拒绝驱动 */
+    }
+    if (s_st.finished != 0U) {
+        return 3U;               /* 上一轮已经走到终点：必须重新点起点（MPOS 清 finished） */
+    }
+
     s_run = 1U;
     s_run_ms = 0U;
     s_kappa_f = 0.0f;
@@ -293,6 +317,7 @@ void Map_RunStart(void)
     s_st.running = 1U;
     s_st.finished = 0U;
     s_last_ms = 0U;
+    return 0U;
 }
 
 void Map_RunStop(void)
@@ -320,7 +345,11 @@ void Map_SetTrack(uint8_t sel)
     s_st.ready = 0U;
     s_st.total = 0U;
     s_st.wp = 0U;
-    if ((s_x != 0.0f) || (s_y != 0.0f)) {
+    s_wp_ok = 0U;      /* 换图了，旧段号不能当搜索窗口中心 */
+    /* 用显式标志判断"摆过位姿没有"，不要用 (x,y) != (0,0)：
+     * 车正好被放在原点时那是合法位姿，旧写法会跳过重选环线，
+     * 结果 ready 一直是 0、发车直接报没路径。 */
+    if (s_pose_ok != 0U) {
         map_select_loop(s_x, s_y);
         s_st.total = s_path_n;
         s_st.ready = (s_path_n >= 2U) ? 1U : 0U;
@@ -356,6 +385,7 @@ void Map_SetMode(MapMode m)
         s_path = s_pts;
         s_path_n = s_n;
         s_st.wp = 0U;
+        s_wp_ok = 0U;    /* 手工路径从第 0 段开始，不能沿用上一条路径的段号 */
     } else {
         map_select_loop(s_x, s_y);
     }
@@ -377,6 +407,7 @@ void Map_ClearPath(void)
     s_st.wp = 0U;
     s_st.ready = 0U;
     s_st.finished = 0U;
+    s_wp_ok = 0U;
 }
 
 uint8_t Map_AddPoint(int16_t x_mm, int16_t y_mm)
@@ -400,11 +431,13 @@ void Map_SetPose(int16_t x_mm, int16_t y_mm, float hd_deg)
     s_y = (float)y_mm;
     s_hd = hd_deg;
     s_st.hd0_deg = hd_deg;
+    s_pose_ok = 1U;     /* 位姿由此刻起由外部指定，(0,0) 也是合法值 */
     s_odo = 0.0f;
     s_st.wp = 0U;
     s_st.finished = 0U;
     s_last_ms = 0U;
 
+    s_wp_ok = 0U;     /* 位姿被挪走了，上一次的段号不再可信 */
     if (s_n >= 2U) {
         /* 手工下发过路径：优先用它（手工路径没有环绕方向概念，固定正序） */
         s_path = s_pts;
@@ -516,37 +549,71 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
         float dy;
         float dist2;
 
-        /* ① 全局找最近点（37 段，10ms 一次，开销可忽略） */
-        for (uint16_t k = 0U; (k + 1U) < s_path_n; ++k) {
-            const int16_t *pk = map_pt(k);
-            const int16_t *pk1 = map_pt((uint16_t)(k + 1U));
-            float ax = (float)pk[0];
-            float ay = (float)pk[1];
-            float ex = (float)pk1[0] - ax;
-            float ey = (float)pk1[1] - ay;
-            float tx = s_x - ax;
-            float ty = s_y - ay;
-            float den = (ex * ex) + (ey * ey);
-            float t = (den > 1.0f) ? (((tx * ex) + (ty * ey)) / den) : 0.0f;
-            float qx;
-            float qy;
-            float d2;
+        /* ① 找最近点。
+         * 全局扫描 = (s_path_n-1) 段，kFull 有 343 个点即 342 段，每段十几次
+         * 软浮点库调用，72MHz 无 FPU 下约 4ms —— 占掉 10ms 控制周期的四成。
+         * 原注释写的"37 段，开销可忽略"是主环只有 37 个点时的结论，早已过期。
+         *
+         * 车每拍只前进 1~2mm，所以以上一次的段号为中心开 ±MAP_SEARCH_WIN 段
+         * 的窗口；只有窗口内的最近点仍然偏得离谱（MPOS 刚把位姿挪走、刚换路径）
+         * 才退回全局扫描。结果与全局扫描一致，平时开销降到约 1/14。 */
+        {
+            uint16_t last = (uint16_t)(s_path_n - 2U);
+            uint16_t lo = 0U;
+            uint16_t hi = last;
+            uint8_t windowed = 0U;
 
-            if (t < 0.0f) {
-                t = 0.0f;
-            } else if (t > 1.0f) {
-                t = 1.0f;
+            if (s_wp_ok != 0U && (s_st.wp <= last)) {
+                lo = (s_st.wp > MAP_SEARCH_WIN)
+                   ? (uint16_t)(s_st.wp - MAP_SEARCH_WIN) : 0U;
+                hi = (uint16_t)((s_st.wp + MAP_SEARCH_WIN > last)
+                                ? last : (s_st.wp + MAP_SEARCH_WIN));
+                windowed = 1U;
             }
-            qx = tx - (t * ex);
-            qy = ty - (t * ey);
-            d2 = (qx * qx) + (qy * qy);
-            if (d2 < best) {
-                best = d2;
-                seg = k;
-                seg_t = t;
+
+            for (uint32_t pass = 0U; pass < 2U; ++pass) {
+                for (uint16_t k = lo; k <= hi; ++k) {
+                    const int16_t *pk = map_pt(k);
+                    const int16_t *pk1 = map_pt((uint16_t)(k + 1U));
+                    float ax = (float)pk[0];
+                    float ay = (float)pk[1];
+                    float ex = (float)pk1[0] - ax;
+                    float ey = (float)pk1[1] - ay;
+                    float tx = s_x - ax;
+                    float ty = s_y - ay;
+                    float den = (ex * ex) + (ey * ey);
+                    float t = (den > 1.0f) ? (((tx * ex) + (ty * ey)) / den) : 0.0f;
+                    float qx;
+                    float qy;
+                    float d2;
+
+                    if (t < 0.0f) {
+                        t = 0.0f;
+                    } else if (t > 1.0f) {
+                        t = 1.0f;
+                    }
+                    qx = tx - (t * ex);
+                    qy = ty - (t * ey);
+                    d2 = (qx * qx) + (qy * qy);
+                    if (d2 < best) {
+                        best = d2;
+                        seg = k;
+                        seg_t = t;
+                    }
+                }
+                /* 窗口内就找到了正常的最近点：不用再全局扫。 */
+                if (!((windowed != 0U) && (best > (MAP_SEARCH_FAR * MAP_SEARCH_FAR)))) {
+                    break;
+                }
+                /* 位姿离窗口太远：退回全局，并把 best 重置成"还没找到"。 */
+                windowed = 0U;
+                lo = 0U;
+                hi = last;
+                best = 1e18f;
             }
         }
         s_st.wp = seg;
+        s_wp_ok = 1U;
 
         {
             const int16_t *pa = map_pt(seg);
@@ -608,6 +675,12 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             float ey = (float)pl[1] - s_y;
             if (((ex * ex) + (ey * ey)) < (MAP_FINISH_MM * MAP_FINISH_MM)) {
                 s_st.finished = 1U;
+                /* 走到终点就真正退出「运行」：只做平衡，不再有速度/转向指令。
+                 * 原来只置 finished，s_run 还是 1 —— 上报 RUN=2（在跑）、
+                 * 实际 SP=0 STEER=0，上位机看不出已经结束，再点发车也会
+                 * 静默无动作（Map_Step 因为 finished 直接 return）。
+                 * 要再跑必须重新点一次起点（MPOS 会清掉 finished）。 */
+                Map_RunStop();
                 return;
             }
         }

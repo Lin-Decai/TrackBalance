@@ -27,6 +27,15 @@ static uint8_t  s_line_mode;
 static float    s_line_steer;
 static float    s_line_speed;
 
+/* 转向环「空载」计时（毫秒）：目标速差持续为 0 的累计时间。 */
+static uint16_t s_turn_idle_ms;
+
+/* 目标速差小于这个值就算「没有转向需求」（单位 counts/10ms）。
+ * 编码器速度差本身有 1~3 计数的量化噪声，比它小的目标没有意义。 */
+#define TURN_IDLE_EPS   0.5f
+/* 空载持续这么久就把转向环复位并锁 0；有真实需求时当场恢复闭环。 */
+#define TURN_IDLE_MS    200U
+
 static float clampf(float v, float lo, float hi)
 {
     if (v > hi) {
@@ -95,6 +104,7 @@ void Balance_Init(void)
     s_line_speed = 0.0f;
     s_speed_test_active = 0U;
     s_turn_test_active = 0U;
+    s_turn_idle_ms = 0U;
 }
 
 void Balance_Enable(void)
@@ -105,6 +115,7 @@ void Balance_Enable(void)
     Pid_Reset(&s_turn_pid);
     s_speed_test_active = 0U;
     s_turn_test_active = 0U;
+    s_turn_idle_ms = 0U;
     /* 重新使能时把上一轮的输出清干净，避免 PID 曲线出现上一次运行的残值。 */
     s_out.speed_out = 0.0f;
     s_out.turn_out = 0.0f;
@@ -120,6 +131,7 @@ void Balance_DisableWithReason(uint8_t why)
     s_why = why;
     s_speed_test_active = 0U;
     s_turn_test_active = 0U;
+    s_turn_idle_ms = 0U;
 }
 
 void Balance_Disable(void)
@@ -296,25 +308,50 @@ void Balance_SpeedStep(float speed_l, float speed_r)
 
     /* 循迹模式下，TurnPID 的目标是「左右轮目标速差」（counts/10ms）；
      * 非循迹模式目标为 0，保持直行。 */
-    s_turn_pid.Target = (s_line_mode != 0U) ? s_line_steer : bias;
-    /* 不循迹（未发车 / MODE 0 且未使能循迹）时转向环必须完全停手：
-     * 平衡过程中左右轮速差本来就在 ±几个计数抖动，Kp=1.0 会把它放大成
+    float steer_target = (s_line_mode != 0U) ? s_line_steer : bias;
+
+    /* 空载判定：目标速差≈0 的累计时间。
+     * 为什么需要它（2026-11-24 实测）：
+     *   转向环的输出是叠加到两轮上的「反对称占空比差」，但它的反馈量
+     *   Actual = speed_l - speed_r 只有 1~3 个编码器计数的量化噪声。
+     *   Kp=2.5 会把这个噪声放大成 ±5~7 计数的差速指令（约 ±6~8% 占空比），
+     *   两轮一正一反地抖动 —— 这就是地图/混合模式「只开平衡整车抽动」的来源。
+     *   同一台车 MODE 0（未 LINE ON，转向环完全停手）就不抽，差别只在这里。
+     * 处理：没有转向需求就复位并锁 0（等价于 MODE 0 的行为）；
+     *   一旦出现过弯需求（|target| >= EPS）立刻恢复闭环，没有延迟。 */
+    if ((s_line_mode != 0U) && (s_turn_test_active == 0U) &&
+        (steer_target < TURN_IDLE_EPS) && (steer_target > -TURN_IDLE_EPS)) {
+        uint16_t step = (uint16_t)(g_params.control_period_ms * SPEED_LOOP_DIVIDER);
+        if (s_turn_idle_ms < 60000U) {
+            s_turn_idle_ms = (uint16_t)((s_turn_idle_ms > (60000U - step))
+                                        ? 60000U : (s_turn_idle_ms + step));
+        }
+    } else {
+        s_turn_idle_ms = 0U;
+    }
+
+    s_turn_pid.Target = steer_target;
+    /* 不循迹（未发车 / MODE 0 且未使能循迹）或转向环空载时，转向环必须完全停手：
+     * 平衡过程中左右轮速差本来就在 ±几个计数抖动，Kp=2.5 会把它放大成
      * 顶限幅的差速，车就原地抽。2026-11-24 实测 TUR 顶 ±20、目标却是 0。 */
-    if ((s_line_mode == 0U) && (s_turn_test_active == 0U)) {
+    if (((s_line_mode == 0U) && (s_turn_test_active == 0U)) ||
+        (s_turn_idle_ms >= TURN_IDLE_MS)) {
         Pid_Reset(&s_turn_pid);
         s_turn_pid.Actual = dif_speed;
         s_out.turn_out = 0.0f;
     } else {
-    /* 循迹时目标速差回到 0（车已回正）就清掉转向积分。
-     * 否则积分会记住刚才"一直差一点"的累积量，车回正后仍然保留差速输出，
-     * 表现为回到中心线还要往原方向偏一点。 */
-    if (s_line_mode != 0U && s_line_steer == 0.0f) {
-        s_turn_pid.ErrorInt = 0.0f;
+        /* 循迹时目标速差回到 0（车已回正）就清掉转向积分。
+         * 否则积分会记住刚才"一直差一点"的累积量，车回正后仍然保留差速输出，
+         * 表现为回到中心线还要往原方向偏一点。 */
+        if (s_line_mode != 0U && s_line_steer == 0.0f) {
+            s_turn_pid.ErrorInt = 0.0f;
+        }
+        s_turn_pid.Actual = dif_speed;
+        Pid_Update(&s_turn_pid);
+        /* 只在闭环分支写输出：原来的无条件赋值会把上面强行锁的 0 又盖掉，
+         * 靠 Pid_Reset 恰好把 Out 清成 0 才没出问题，属于隐患。 */
+        s_out.turn_out = s_turn_pid.Out;
     }
-    s_turn_pid.Actual = dif_speed;
-    Pid_Update(&s_turn_pid);
-    }
-    s_out.turn_out = s_turn_pid.Out;
     s_speed_ms = HAL_GetTick();
 }
 

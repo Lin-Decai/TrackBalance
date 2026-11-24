@@ -67,8 +67,12 @@ uint8_t  Map_GetTrack(void);
 MapMode  Map_GetMode(void);
 
 /* 发车闸门：MODE 只负责"选来源"，真正开始走要 START。
- * 这样可以先把车放好、点好位姿、确认 MAP 数值都对了，再发车。 */
-void     Map_RunStart(void);
+ * 这样可以先把车放好、点好位姿、确认 MAP 数值都对了，再发车。
+ * 返回值：0 = 发车成功；1 = 没有可用路径（RDY=0）；2 = 车头朝向与路径方向不符（BLK=1）；
+ *         3 = 上一轮已走到终点（FIN=1，需重新 MPOS 摆位）。
+ * 失败时不会置 running，调用方必须把原因回给上位机 ——
+ * 否则"点了发车、OK START、车却一动不动"（SP=0 STEER=0 BLK=1）会让人误判成循迹算法坏了。 */
+uint8_t  Map_RunStart(void);
 void     Map_RunStop(void);
 uint8_t  Map_IsRunning(void);
 
