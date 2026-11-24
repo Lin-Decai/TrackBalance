@@ -557,12 +557,23 @@ export const balance = {
     },
     {
       label: "平衡", position: "topbar", slot: "mode", workspaces: ["*"], modules: {
-        balance: {
-          type: "toggle", label: "开启平衡", bind: "balanceOn",
-          labelOf: (v) => v ? "停止平衡" : "开启平衡",
-          motion: true,
-          title: "关闭平衡会立即停电机；发车/停车开关会一起复位。",
-          run: setBalance,
+        row: {
+          type: "stack", columns: 2, modules: {
+            balance: {
+              type: "toggle", label: "开启平衡", bind: "balanceOn",
+              labelOf: (v) => v ? "停止平衡" : "开启平衡",
+              motion: true,
+              title: "关闭平衡会立即停电机；发车/停车开关会一起复位。",
+              run: setBalance,
+            },
+            /* 陀螺仪校准放在顶栏：PID 页也要能用，所以不能只挂在循迹页 */
+            calgyro: {
+              type: "button", label: "陀螺仪校准",
+              enabledWhen: (v) => !v.balanceOn && !v.runOn,
+              title: "关闭平衡并保持静止约 1 秒",
+              run: calibrateGyro,
+            },
+          },
         },
       },
     },
@@ -681,12 +692,6 @@ export const balance = {
                   type: "toggle", label: "顺时针", initial: false, local: true,
                   labelOf: (v) => "当前方向：" + (v ? "顺时针" : "逆时针"), run: selectDirection,
                 },
-                calgyro: {
-                  type: "button", label: "陀螺仪校准",
-                  enabledWhen: (v) => !v.balanceOn && !v.runOn,
-                  title: "关闭平衡并保持静止约 1 秒",
-                  run: calibrateGyro,
-                },
               },
             },
             seg: { type: "value", label: "当前路段", source: "segText" },
@@ -731,12 +736,6 @@ export const balance = {
                 direction: {
                   type: "toggle", label: "顺时针", initial: false, local: true,
                   labelOf: (v) => "当前方向：" + (v ? "顺时针" : "逆时针"), run: selectDirection,
-                },
-                calgyro: {
-                  type: "button", label: "陀螺仪校准",
-                  enabledWhen: (v) => !v.balanceOn && !v.runOn,
-                  title: "关闭平衡并保持静止约 1 秒",
-                  run: calibrateGyro,
                 },
               },
             },
