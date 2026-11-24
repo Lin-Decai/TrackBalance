@@ -333,6 +333,10 @@ static void comm_set(const char *arg)
             return;
         }
         g_params.speed_out_max = v;
+    } else if (strcmp(key, "POS_KP") == 0) {
+        g_params.pos_kp = v;
+    } else if (strcmp(key, "POS_KD") == 0) {
+        g_params.pos_kd = v;
     } else if (strcmp(key, "S_IMAX") == 0) {
         g_params.speed_integral_max = v;
     } else if (strcmp(key, "TURN") == 0) {
@@ -505,11 +509,13 @@ static void comm_command(const char *text)
                        (double)g_params.fall_angle_deg);
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
-                       "PARAM S_KP=%.3f S_KI=%.4f S_KD=%.3f S_IMAX=%.1f S_MAX=%.1f "
+                       "PARAM S_KP=%.3f S_KI=%.4f S_KD=%.3f S_IMAX=%.1f S_MAX=%.1f POS_KP=%.3f POS_KD=%.3f "
                        "TURN=%.3f T_KI=%.3f T_KD=%.3f T_IMAX=%.1f T_MAX=%.1f\r\n",
                        (double)g_params.speed_kp, (double)g_params.speed_ki,
                        (double)g_params.speed_kd, (double)g_params.speed_integral_max,
-                       (double)g_params.speed_out_max, (double)g_params.turn_kp,
+                       (double)g_params.speed_out_max,
+                       (double)g_params.pos_kp, (double)g_params.pos_kd,
+                       (double)g_params.turn_kp,
                        (double)g_params.turn_ki, (double)g_params.turn_kd,
                        (double)g_params.turn_integral_max, (double)g_params.turn_out_max);
         Comm_SendText(msg);

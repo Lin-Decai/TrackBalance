@@ -29,6 +29,8 @@ typedef struct {
     float speed_kd;
     float speed_integral_max;    /* ErrorIntMax */
     float speed_out_max;         /* OutMax：输出即目标倾角的限幅（度） */
+    float pos_kp;                /* 位置环 P：按累计位移(mm)修正目标倾角，度/mm */
+    float pos_kd;                /* 位置环 D：按当前速度修正，度/(counts/10ms) */
 
     /* 转向环（差速闭环，目标来自五路光电偏差） */
     float turn_kp;

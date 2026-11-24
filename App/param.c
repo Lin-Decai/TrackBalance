@@ -27,6 +27,11 @@ void Param_Init(void)
     g_params.speed_kd = 0.0f;
     g_params.speed_integral_max = 100.0f;   /* ErrorIntMax */
     g_params.speed_out_max = 20.0f;         /* 目标倾角限幅（度） */
+    /* 位置环：速度环只能把速度拉到 0，位置没有任何项约束，
+     * 实测会以 30~50mm/s 慢速游走。加这一层把累计位移拉回 0。
+     * 初值保守，靠 SET POS_KP / POS_KD 现场调。 */
+    g_params.pos_kp = 0.020f;
+    g_params.pos_kd = 0.100f;
 
     /* 转向环：初始关闭，之后在线整定。 */
     /* 2026-11-20：循迹差速改由 TurnPID 闭环执行，转向环必须使能。 */

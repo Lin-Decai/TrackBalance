@@ -254,8 +254,25 @@ void Balance_SpeedStep(float speed_l, float speed_r)
     float ave_speed = s_ave_f;
     float dif_speed = s_dif_f;
 
+    /* 位置环：累计位移（counts -> mm），拉回原点。
+     * 只有目标速度为 0（原地保持）时才工作，行驶中不干预循迹。 */
+    static float s_pos_mm = 0.0f;
+    if (target_speed == 0.0f) {
+        s_pos_mm += (g_params.map_cpm > 0.1f) ? (ave_speed / g_params.map_cpm) : 0.0f;
+        if (s_pos_mm > 5000.0f) s_pos_mm = 5000.0f;
+        if (s_pos_mm < -5000.0f) s_pos_mm = -5000.0f;
+    } else {
+        s_pos_mm = 0.0f;   /* 一旦要走，位置基准清零 */
+    }
+    float pos_cmd = 0.0f;
+    if ((target_speed == 0.0f) && (g_params.pos_kp > 0.0f)) {
+        pos_cmd = -g_params.pos_kp * s_pos_mm - g_params.pos_kd * ave_speed;
+        if (pos_cmd > 4.0f) pos_cmd = 4.0f;
+        if (pos_cmd < -4.0f) pos_cmd = -4.0f;
+    }
+
     /* 速度环 → 目标倾角（对应参考的 AnglePID.Target = SpeedPID.Out）。 */
-    s_speed_pid.Target = target_speed;
+    s_speed_pid.Target = target_speed + pos_cmd;
     s_speed_pid.Actual = ave_speed;
     Pid_Update(&s_speed_pid);
     s_out.speed_out = s_speed_pid.Out;
