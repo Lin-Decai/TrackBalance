@@ -465,6 +465,16 @@ static void test_map_track(void)
     /* 沿直线走：期望曲率应接近 0，转向量很小 */
     nearf(m->kappa, 0.0f);
 
+    /* 前视距离必须是 M_SPEED×30 = 180mm，不能被 100mm 下限吃掉。
+     * 2026-11-24 实车就是这个坑：M_SPEED=6 时 Ld 恒为 100mm，
+     * κ 的比例段只剩 ±28mm，车一跑偏就只会打满舵，最后在直角处 BLK 停机。
+     * 车正好在线上，所以「到前视点的距离²」就等于 Ld²。 */
+    g_params.map_speed = 6.0f;
+    g_params.map_ld_mm = 200.0f;
+    Map_Step(&photo, &enc, 0.0f, 600U);
+    m = Map_Get();
+    assert(m->tgt_d2 > 30000.0f && m->tgt_d2 < 34000.0f);   /* 180mm ± 5mm */
+
     /* 路径朝 +Y，车头朝 45°（偏右 45°，未超 75° 保护线）
      * → 目标在车的左侧 → 应当左转 → steer < 0（steer>0 是左轮更快、右转） */
     Map_ClearPath();

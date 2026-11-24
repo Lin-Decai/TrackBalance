@@ -101,9 +101,11 @@ static float cos_deg(float d)
  * 而本车物理最小半径就是 轮距/0.8 ≈ 244mm，算得再大也做不到，所以直接截断。 */
 #define MAP_KAPPA_MAX (1.0f / 180.0f)   /* 允许请求更小的半径（与上面的差速上限匹配） */
 
-/* 前视距离 = 每单位轮速对应的毫米数 × 轮速，上限仍由 M_LD 决定。
- * 8 counts/10ms 时约 8×13=104mm，正好能咬住 J1 的 V 形路段。 */
-#define MAP_LD_PER_COUNT 13.0f
+/* 前视距离 = 每单位轮速对应的毫米数 × 轮速，上限由 M_LD 决定。
+ * 13.0 是 2026-11-22 在 M_SPEED=8 时定的（8×13≈104mm）；
+ * 2026-11-24 放到 30：13 会让 M_SPEED≤6 时的乘积落进 100mm 下限，
+ * 使 M_LD 完全失效、比例段缩到 ±28mm（详见第 2 节 Ld 处的注释）。 */
+#define MAP_LD_PER_COUNT 30.0f
 #define MAP_LD_MIN_MM    100.0f
 #define MAP_KAPPA_ALPHA   0.25f   /* 曲率低通，约 40ms 时间常数 */
 #define MAP_SPEED_SLEW    0.12f   /* 目标速度每拍最大变化量 counts/10ms */
@@ -526,11 +528,19 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
          * 固定 200mm 时，J1 那种"下行 266mm 再折回"的 V 形路段会被整段跨过 ——
          * 前视点落到对面那条腿上，车直接抄近路（2026-11-22 实测）。
          * 下限 100mm：再短会因为曲率对位置误差过于敏感而左右摆。 */
-        float ld_cfg = (g_params.map_ld_mm > 10.0f) ? g_params.map_ld_mm : 10.0f;
-        float ld = ld_cfg;
+        float ld = (g_params.map_ld_mm > 10.0f) ? g_params.map_ld_mm : 10.0f;
         {
-            float v_counts = g_params.map_speed;      /* counts/10ms */
-            float scaled = v_counts * MAP_LD_PER_COUNT;   /* mm */
+            /* 低速收缩：Ld = 速度 × 每计数毫米数。
+             * ⚠ 2026-11-24 修正：原来是 (M_LD, speed×13, 100) 取最小值 ——
+             * M_SPEED=6 时 6×13=78 小于 100 的下限，于是 Ld 恒为 100mm，
+             * 控制台里的 M_LD=200 根本不起作用。
+             * 而 κ = 2·left/Ld²、κ_max = 1/180，Ld=100 时侧偏只要 27.8mm
+             * 就顶到限幅 —— 比例段比一个光电间距还窄，控制器一旦跑偏就只会
+             * 打满舵。实测 2026-11-24-175904：跑过 5m 后 K 长期钉在 ±0.00556，
+             * 曲率减速下限把 SP 压成恒定的 4.2，最后在直角处 BLK 停机。
+             * 系数放大到 30 次/计数：6×30=180 不再被下限吃掉；
+             * 速度 8 时 240 > M_LD=200，仍然按 M_LD 封顶，高速不抄近道。 */
+            float scaled = g_params.map_speed * MAP_LD_PER_COUNT;
             if (scaled < ld) {
                 ld = scaled;
             }
