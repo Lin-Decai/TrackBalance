@@ -108,7 +108,6 @@ static float cos_deg(float d)
 #define MAP_LD_PER_COUNT 30.0f
 #define MAP_LD_MIN_MM    100.0f
 #define MAP_KAPPA_ALPHA   0.25f   /* 曲率低通，约 40ms 时间常数 */
-#define MAP_SPEED_SLEW    0.12f   /* 目标速度每拍最大变化量 counts/10ms */
 
 /* 最近点搜索窗口（段）。见 Map_Step 第 2 节：
  * 全局扫描 kFull 的 342 段在 72MHz 软浮点下约 4ms，占 10ms 控制周期四成；
@@ -116,6 +115,15 @@ static float cos_deg(float d)
 #define MAP_SEARCH_WIN   12U
 /* 窗口内的最近点仍远于这个距离（mm）就认为位姿跳了，退回全局扫描。 */
 #define MAP_SEARCH_FAR   400.0f
+
+/* 路径曲率拟合的半窗长（mm）。见 map_path_kappa：
+ * 300mm 的窗口约等于 5~6 个路径点，能滤掉描点锯齿，又不会把直角抹平。
+ * 同时也是"提前减速"的提前量。 */
+#define MAP_CURV_WIN     150.0f
+/* 目标速度的上下斜率（counts/10ms 每拍 = 5ms 一个 0.01）。
+ * 减速要比加速快得多：进弯前必须及时降下来，出弯慢慢加。 */
+#define MAP_SPEED_SLEW_UP   0.12f
+#define MAP_SPEED_SLEW_DN   0.50f
 
 #include "track_path.h"        /* 正式赛道：完整一圈 + 两个环岛 */
 #include "track_path_small.h"   /* 80x120 小矩形调试图，TRACK 1 切换 */
@@ -254,6 +262,103 @@ static void map_update_closed(void)
         float dy = (float)b[1] - (float)a[1];
         s_closed = (((dx * dx) + (dy * dy)) < 100.0f) ? 1U : 0U;   /* 10mm 以内算重合 */
     }
+}
+
+/* 从路径上的 (seg, seg_t) 沿行驶方向前进 dist 毫米，输出该点坐标。
+ * 闭环会绕回第一个点继续走；开链走到头就停在末点。
+ * dist=0 就是取当前点（用于纯跟踪的前视点）。 */
+static void map_walk_fwd(uint16_t seg, float seg_t, float dist, float *ox, float *oy)
+{
+    float cx;
+    float cy;
+    float remain = dist;
+    uint16_t i = seg;
+    {
+        const int16_t *pa = map_pt(seg);
+        const int16_t *pb = map_pt((uint16_t)(seg + 1U));
+        cx = (float)pa[0] + (seg_t * ((float)pb[0] - (float)pa[0]));
+        cy = (float)pa[1] + (seg_t * ((float)pb[1] - (float)pa[1]));
+    }
+    /* 迭代次数用 s_path_n 封顶：闭环下 dist 若大于整圈长度，没这个上限会死循环。 */
+    for (uint16_t guard = 0U; guard <= s_path_n; ++guard) {
+        uint16_t nxt = (uint16_t)(i + 1U);
+        const int16_t *pn;
+        float nx;
+        float ny;
+        float sl;
+
+        if (nxt >= s_path_n) {
+            if (s_closed == 0U) {
+                break;
+            }
+            nxt = 0U;
+        }
+        pn = map_pt(nxt);
+        nx = (float)pn[0];
+        ny = (float)pn[1];
+        sl = sqrt_f(((nx - cx) * (nx - cx)) + ((ny - cy) * (ny - cy)));
+        if (sl <= 0.5f) {
+            i = nxt;
+            continue;
+        }
+        if (remain <= sl) {
+            float f = remain / sl;
+            cx += f * (nx - cx);
+            cy += f * (ny - cy);
+            break;
+        }
+        remain -= sl;
+        cx = nx;
+        cy = ny;
+        i = nxt;
+    }
+    *ox = cx;
+    *oy = cy;
+}
+
+/* 路径在"车前方约 MAP_CURV_WIN 处"的几何曲率（1/mm）。
+ *
+ * 这是【路径本身】的曲率，和车偏了多少无关：直道接近 0，直角/环岛很大。
+ * 取当前最近点、再往前 W、再往前 2W 三点做外接圆，等效于以车前方 W 处为中心、
+ * 用 ±W 的窗口做局部拟合 —— 既有平滑效果（不追逐点锯齿），又自带 W 的提前量，
+ * 使减速发生在进弯之前而不是弯里。
+ *
+ * 为什么不能用控制曲率 κ（左偏量/Ld²）来限速：车只要偏出 ~Ld²·κmax/2 = 90mm
+ * 它就饱和，而实车几乎一直偏着 —— 于是 R 恒为 180mm、减速系数恒为地板 0.70，
+ * SP 全程钉在 4.2。2026-11-24 日志 2026-11-24-191902 实测就是这样。 */
+static float map_path_kappa(uint16_t seg, float seg_t)
+{
+    const int16_t *p0 = map_pt(seg);
+    float ax;
+    float ay;
+    float bx;
+    float by;
+    float oax = (float)p0[0];
+    float oay = (float)p0[1];
+    float la;
+    float lb;
+    float lc;
+    float area2;      /* 2 × 三角形面积（叉积） */
+
+    map_walk_fwd(seg, seg_t, MAP_CURV_WIN, &ax, &ay);
+    map_walk_fwd(seg, seg_t, MAP_CURV_WIN * 2.0f, &bx, &by);
+
+    la = sqrt_f(((ax - oax) * (ax - oax)) + ((ay - oay) * (ay - oay)));
+    lb = sqrt_f(((bx - ax) * (bx - ax)) + ((by - ay) * (by - ay)));
+    lc = sqrt_f(((bx - oax) * (bx - oax)) + ((by - oay) * (by - oay)));
+    if ((la < 1.0f) || (lb < 1.0f) || (lc < 1.0f)) {
+        return 0.0f;
+    }
+    /* 共线（直道）时叉积≈0，直接返回 0，免得除出一个巨大的 κ */
+    area2 = ((ax - oax) * (by - oay)) - ((ay - oay) * (bx - oax));
+    if (area2 < 0.0f) {
+        area2 = -area2;
+    }
+    if (area2 < 1.0f) {
+        return 0.0f;
+    }
+    /* 外接圆半径 R = a·b·c / (2·面积) = a·b·c / area2，于是 κ = area2/(a·b·c) */
+    return area2 / (la * lb * lc);
 }
 
 /* 闭环上两个段号之间的最短距离（段数）。开链时就是普通差值。 */
@@ -583,6 +688,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
     s_st.steer = 0.0f;
     s_st.speed = 0.0f;
     s_st.kappa = 0.0f;
+    s_st.kappa_path = 0.0f;
 
     /* 未发车也照常推算前视点/曲率，只是不驱动电机：
      * app_main 只在 Map_IsRunning() 时才把结果交给平衡环。
@@ -631,8 +737,6 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
         float best = 1e18f;
         float cx;
         float cy;
-        float remain;
-        uint16_t i;
         float dx;
         float dy;
         float dist2;
@@ -711,9 +815,10 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                     s_x += nx * sigma;
                     s_y += ny * sigma;
                     s_st.pose_corr = sigma;
-                    /* 位姿变了，用新位姿重算最近点，下面算前视点时才是自洽的 */
-                    cx = (float)pa[0] + (seg_t * ((float)pb[0] - (float)pa[0]));
-                    cy = (float)pa[1] + (seg_t * ((float)pb[1] - (float)pa[1]));
+                    /* 位姿沿法线挪了，最近点理论上会变一点点。这里不重新搜：
+                     * 每拍的修正量只有 KPOSE·pos ≈ 5~10mm，下一拍的窗口搜索
+                     * 自然会收敛过去。原来这里"重算"了一遍，但用的还是同一组
+                     * seg/seg_t，等于什么都没做 —— 删掉免得误导。 */
                     s_st.x_mm = s_x;
                     s_st.y_mm = s_y;
                 }
@@ -777,45 +882,10 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
         }
 
         /* ③ 从最近点沿路径前进 Ld，段内插值出前视点。
-         * 闭环时走完最后一段要接回第 0 个点继续量，否则快过发车线时
-         * 前视点被截在末点上，DS 从 Ld² 掉到几十毫米，转向会突然变急。
-         * 迭代次数用 s_path_n 封顶：闭环下 Ld 若大于整圈长度，没有这个
-         * 上限就会死循环。 */
-        remain = ld;
-        i = seg;
-        for (uint16_t guard = 0U; guard <= s_path_n; ++guard) {
-            uint16_t nxt = (uint16_t)(i + 1U);
-            float nx;
-            float ny;
-            float sl;
-
-            if (nxt >= s_path_n) {
-                if (s_closed == 0U) {
-                    break;              /* 开链：到末尾还没走够 Ld，就用当前点 */
-                }
-                nxt = 0U;               /* 闭环：接回第一个点 */
-            }
-            {
-                const int16_t *pn = map_pt(nxt);
-                nx = (float)pn[0];
-                ny = (float)pn[1];
-            }
-            sl = sqrt_f(((nx - cx) * (nx - cx)) + ((ny - cy) * (ny - cy)));
-            if (sl <= 0.5f) {
-                i = nxt;
-                continue;
-            }
-            if (remain <= sl) {
-                float f = remain / sl;
-                cx += f * (nx - cx);
-                cy += f * (ny - cy);
-                break;
-            }
-            remain -= sl;
-            cx = nx;
-            cy = ny;
-            i = nxt;
-        }
+         * 绕环/到底的处理都在 map_walk_fwd 里（闭环接回第 0 点继续量，
+         * 否则快过发车线时前视点被截在末点上，DS 从 Ld² 掉到几十毫米）。
+         * 注意起点用 seg_t 插值后的最近点，不是 seg 的顶点。 */
+        map_walk_fwd(seg, seg_t, ld, &cx, &cy);
 
         dx = cx - s_x;
         dy = cy - s_y;
@@ -854,15 +924,41 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             kappa = s_kappa_f;
             s_st.kappa = kappa;
 
-            /* ---------- 7'. 先按曲率减速（下面算 v 要用到）---------- */
+            /* ---------- 7'. 按【路径几何曲率】限速（下面算 v 要用到）----------
+             *   v_max = sqrt(a_lat / κ_path)
+             * κ_path 是路径本身的曲率（map_path_kappa），与车偏了多少无关：
+             * 直道 ≈0 → 封顶 M_SPEED；直角 κ≈1/150 → 降到 M_SPEED_MIN 附近。
+             * 窗口中心在车前方 MAP_CURV_WIN(150mm)，所以减速发生在进弯之前。
+             * 之前是按控制曲率 κ 打折（r/350 夹在 0.70~1.00）：车一偏就饱和，
+             * 于是全程恒被压到 0.70、SP 钉在 4.2 —— 直道也慢、弯道也没真减速。 */
             {
-                float ak = (kappa < 0.0f) ? -kappa : kappa;
-                float r = (ak > 1e-5f) ? (1.0f / ak) : 1e6f;
-                /* 减速下限 0.45 太狠：曲率稍微一大目标速度就从 8 掉到 3.6，
-                 * 速度环猛刹车 -> 车身前后摔 -> 位姿抖 -> 曲率更大，滚成雪球。
-                 * 实测直道稍有 40mm 横偏，K 就到 0.0056（饱和），速度被拖到 4.1。
-                 * 抬到 0.7：目标速度最低只降到 70%，速度环稳定得多。 */
-                speed *= clampf(r / 350.0f, 0.70f, 1.0f);
+                float kp = map_path_kappa(seg, seg_t);
+                float ak = (kp < 0.0f) ? -kp : kp;
+                float vcap = g_params.map_speed;
+                float vmin = g_params.map_speed_min;
+                float alat = g_params.map_alat;
+
+                if (alat < 10.0f) {
+                    alat = 10.0f;
+                }
+                if (vmin < 0.0f) {
+                    vmin = 0.0f;
+                }
+                if (vmin > vcap) {
+                    vmin = vcap;
+                }
+                if (ak > 1.0e-6f) {
+                    /* sqrt(a/κ) 得到 mm/s，再换算成 counts/10ms */
+                    vcap = sqrt_f(alat / ak) * map_cpm() * 0.01f;
+                    if (vcap > g_params.map_speed) {
+                        vcap = g_params.map_speed;
+                    }
+                }
+                if (vcap < vmin) {
+                    vcap = vmin;
+                }
+                speed = vcap;
+                s_st.kappa_path = kp;
             }
 
             /* ---------- 4/5. 角速度 → 左右轮速差 → 目标速差 ---------- */
@@ -903,12 +999,16 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 speed *= clampf(ramp, 0.0f, 1.0f);
             }
 
-            /* ---------- 目标速度斜率限制 ---------- */
+            /* ---------- 目标速度斜率限制 ----------
+             * 加速慢、减速快：按曲率限速要求目标速度在进弯前及时降下来，
+             * 而加速太快会让速度环把倾角目标打满、车往前摔。 */
             {
-                if (speed > s_speed_out + MAP_SPEED_SLEW) {
-                    speed = s_speed_out + MAP_SPEED_SLEW;
-                } else if (speed < s_speed_out - MAP_SPEED_SLEW) {
-                    speed = s_speed_out - MAP_SPEED_SLEW;
+                float up = MAP_SPEED_SLEW_UP;
+                float dn = MAP_SPEED_SLEW_DN;
+                if (speed > s_speed_out + up) {
+                    speed = s_speed_out + up;
+                } else if (speed < s_speed_out - dn) {
+                    speed = s_speed_out - dn;
                 }
                 if (speed < 0.0f) {
                     speed = 0.0f;

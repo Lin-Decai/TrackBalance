@@ -81,6 +81,7 @@ const PARAM_KEYS = [
   "TURN", "T_KI", "T_KD", "T_IMAX", "T_MAX",
   "PZERO", "PSIGN", "PAXIS", "GB", "YB",
   "M_CPM", "M_TRACK", "M_LD", "M_KFF", "M_KYAW", "M_KPOS", "M_SPEED", "M_OSCALE",
+  "M_ALAT", "M_SPEEDMIN",
   "R_SPEED", "R_RADIUS", "R_COOL", "R_TMO", "R_STRAIGHT",
 ];
 const LINE_KEYS = [
@@ -129,6 +130,7 @@ async function readStatus(api) {
       ...tuning,
       mapX: Number(map.X) / 1000,
       mapY: Number(map.Y) / 1000,
+      mapHeading: Number(map.HD),
       linePos: Number(status.POS),
       /* 五路光电：位图 B 的 bit0..bit4，亮=1。界面用 5 个小灯显示 */
       s0: (Number("0x" + status.B) & 0x01) ? "●" : "·",
@@ -347,7 +349,9 @@ const map = {
     /* 每个原始角点的名字（与 track.json 节点名一致）：用于沟通「在哪一段」 */
     /* 角点：固定槽位，切换赛道时就地改坐标（离线也有效） */
     ...cornerSlots,
-    { id: "car", label: "车", x: "mapX", y: "mapY", radius: 6 },
+    /* 车的圆点 + 朝向箭头：heading 是地图航向（度，逆时针为正），
+     * 直接取 MAP 回执的 HD，这样一眼就能看出"车头朝哪、和路径差多少"。 */
+    { id: "car", label: "车", x: "mapX", y: "mapY", radius: 6, heading: "mapHeading", color: "var(--ink)" },
   ],
 };
 
@@ -482,6 +486,9 @@ const mapParameters = [
   parameter("M_KYAW", "偏航阻尼", 0, 0.5, 0.005),
   parameter("M_KPOS", "光电横向修正", 0, 1, 0.01),
   parameter("M_SPEED", "地图基础速度", 0, 40, 0.5, "计数/10ms"),
+  /* 按路径曲率限速：v = sqrt(M_ALAT / κ_path)。调大 = 弯里更快。 */
+  parameter("M_ALAT", "过弯横向加速度", 10, 500, 5, "mm/s²"),
+  parameter("M_SPEEDMIN", "弯道最低速度", 0, 10, 0.1, "计数/10ms"),
   parameter("M_OSCALE", "打滑修正", 0.3, 2, 0.01),
   parameter("R_SPEED", "环内速度", 0, 30, 0.5, "计数/10ms"),
   parameter("R_RADIUS", "环内跑圆半径", 100, 800, 10, "mm"),

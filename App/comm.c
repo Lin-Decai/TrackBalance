@@ -439,6 +439,20 @@ static void comm_set(const char *arg)
             return;
         }
         g_params.map_speed = v;
+    } else if (strcmp(key, "M_ALAT") == 0) {
+        /* 横向加速度预算 mm/s^2：弯道限速 v = sqrt(a/κ)。
+         * 调大 = 弯里更快；按 v²/R 估，R=200mm 想跑 200mm/s 要 200。 */
+        if (v < 10.0f || v > 2000.0f) {
+            Comm_SendText("ERR M_ALAT 10..2000 mm/s^2\r\n");
+            return;
+        }
+        g_params.map_alat = v;
+    } else if (strcmp(key, "M_SPEEDMIN") == 0) {
+        if (v < 0.0f || v > 20.0f) {
+            Comm_SendText("ERR M_SPEEDMIN 0..20\r\n");
+            return;
+        }
+        g_params.map_speed_min = v;
     } else if (strcmp(key, "TSPEED") == 0) {
         /* 2026-11-24 起 TSPEED 不再参与控制：目标速度只来自循迹层
          * （s_line_speed），不循迹时恒为 0。保留这个 key 只为兼容旧脚本，
@@ -544,6 +558,9 @@ static void comm_command(const char *text)
                        (double)g_params.map_ld_mm, (double)g_params.map_kff,
                        (double)g_params.map_kyaw, (double)g_params.map_kpos, (double)g_params.map_kpose,
                        (double)g_params.map_speed, (double)g_params.map_oscale);
+        (void)snprintf(msg, sizeof(msg),
+                       "PARAM M_ALAT=%.0f M_SPEEDMIN=%.2f\r\n",
+                       (double)g_params.map_alat, (double)g_params.map_speed_min);
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
                        "PARAM R_SPEED=%.1f R_RADIUS=%.0f R_COOL=%u "
@@ -684,7 +701,7 @@ static void comm_command(const char *text)
         char msg[210];
         (void)snprintf(msg, sizeof(msg),
                        "MAP TRK=%u MODE=%u RUN=%u SRV=%u BLK=%u RDY=%u N=%u WP=%u FIN=%u X=%.0f Y=%.0f "
-                       "HD=%.1f H0=%.1f ODO=%.0f DS=%.0f K=%.5f KR=%.5f ST=%.1f "
+                       "HD=%.1f H0=%.1f ODO=%.0f DS=%.0f K=%.5f KR=%.5f KP=%.5f ST=%.1f "
                        "STF=%.1f STP=%.1f PC=%.1f SP=%.1f YB=%.2f\r\n",
                        (unsigned)Map_GetTrack(), (unsigned)m->mode, (unsigned)m->running,
                        (unsigned)m->rev, (unsigned)m->blocked,
@@ -692,7 +709,7 @@ static void comm_command(const char *text)
                        (unsigned)m->wp, (unsigned)m->finished,
                        (double)m->x_mm, (double)m->y_mm, (double)m->hd_deg, (double)m->hd0_deg,
                        (double)m->odo_mm, (double)m->tgt_d2, (double)m->kappa,
-                       (double)m->kappa_raw, (double)m->steer,
+                       (double)m->kappa_raw, (double)m->kappa_path, (double)m->steer,
                        (double)m->steer_ff, (double)m->steer_pos, (double)m->pose_corr,
                        (double)m->speed,
                        (double)g_params.yaw_bias_dps);

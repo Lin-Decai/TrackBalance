@@ -721,6 +721,72 @@ static void test_map_closed_loop(void)
     puts("PASS: closed path wraps lookahead and finishes on returning to start");
 }
 
+/* 按【路径几何曲率】限速（2026-11-24）。
+ * 锁住三件事：
+ *   ① 直道必须跑到 M_SPEED —— 旧实现用控制曲率打折，车一偏就饱和，
+ *      全程被压到 0.70×，日志里 SP 恒为 4.2；
+ *   ② 弯道要真的降速（v = sqrt(a/κ)）；
+ *   ③ M_ALAT 调大，弯道速度要跟着变大。 */
+static void test_map_curve_speed(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;
+    g_params.map_oscale = 1.0f;
+    g_params.map_speed = 6.0f;
+    g_params.map_ld_mm = 180.0f;
+    g_params.map_alat = 80.0f;
+    g_params.map_speed_min = 0.5f;
+    g_params.map_kpos = 0.0f;
+    g_params.map_kpose = 0.0f;
+
+    Map_Init();
+    Map_ClearPath();
+    /* 先直走 400mm，再 90° 向上 */
+    assert(Map_AddPoint(0, 0) == 1U);
+    assert(Map_AddPoint(100, 0) == 1U);
+    assert(Map_AddPoint(200, 0) == 1U);
+    assert(Map_AddPoint(300, 0) == 1U);
+    assert(Map_AddPoint(300, 100) == 1U);
+    assert(Map_AddPoint(300, 200) == 1U);
+    assert(Map_AddPoint(300, 300) == 1U);
+    Map_SetPose(0, 0, 0.0f);
+    Map_SetMode(MAP_OPEN);
+    assert(Map_RunStart() == 0U);
+
+    /* 车停在 (0,0)：前方 300mm 都在直线上，曲率应≈0、速度应到 M_SPEED */
+    for (uint32_t i = 1U; i <= 120U; ++i) {
+        Map_Step(&photo, &enc, 0.0f, i * 10U);
+    }
+    m = Map_Get();
+    nearf(m->kappa_path, 0.0f);
+    nearf(m->speed, 6.0f);
+
+    /* 挪到 (100,0)：前方 150~300mm 正好跨过那个直角 -> 必须降速 */
+    Map_SetPose(100, 0, 0.0f);
+    for (uint32_t i = 121U; i <= 200U; ++i) {
+        Map_Step(&photo, &enc, 0.0f, i * 10U);
+    }
+    m = Map_Get();
+    assert(m->kappa_path > 0.001f);           /* 路径曲率真的被算出来 */
+    assert(m->speed < 3.0f);                  /* 明显低于直道的 6 */
+    {
+        float slow = m->speed;
+
+        /* 同样的弯，把横向加速度预算调大 10 倍 -> 弯里应该明显更快 */
+        g_params.map_alat = 800.0f;
+        for (uint32_t i = 201U; i <= 280U; ++i) {
+            Map_Step(&photo, &enc, 0.0f, i * 10U);
+        }
+        m = Map_Get();
+        assert(m->speed > slow + 1.0f);
+    }
+    puts("PASS: speed planned from path curvature (straight fast / corner slow)");
+}
+
 int main(void)
 {
     test_compensation();
@@ -735,6 +801,7 @@ int main(void)
     test_map_track();
     test_map_nearest_search();
     test_map_closed_loop();
+    test_map_curve_speed();
     puts("All host checks passed; physical vehicle behavior remains unverified.");
     return 0;
 }

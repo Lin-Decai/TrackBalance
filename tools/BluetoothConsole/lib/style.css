@@ -304,6 +304,12 @@
 .pid-visualizer .xy-target[aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
 .pid-visualizer .xy-mark, .pid-visualizer .xy-hit { fill: none; stroke: var(--xy-color); stroke-linecap: round; stroke-linejoin: round; }
 .pid-visualizer .xy-mark { stroke-width: var(--xy-stroke, 2.5px); pointer-events: none; }
+/* 朝向箭头（spec.heading）：只作指示，不参与点选 */
+.pid-visualizer .xy-arrow { pointer-events: none; }
+.pid-visualizer .xy-arrow-shaft {
+  stroke: var(--xy-color); stroke-width: 2px; stroke-linecap: round;
+}
+.pid-visualizer .xy-arrow-head { fill: var(--xy-color); stroke: none; }
 .pid-visualizer .xy-hit { stroke: transparent; stroke-width: max(18px, calc(var(--xy-stroke, 2.5px) + 8px)); pointer-events: stroke; }
 .pid-visualizer .xy-point .xy-mark { fill: var(--surface); }
 .pid-visualizer .xy-point .xy-hit { fill: transparent; stroke: none; pointer-events: all; }

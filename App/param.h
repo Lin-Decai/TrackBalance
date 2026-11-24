@@ -65,6 +65,11 @@ typedef struct {
     float map_track_mm;          /* 轮距 mm，用于把角速度换成左右轮速差 */
     float map_ld_mm;             /* Pure Pursuit 前视距离 mm */
     float map_kff;               /* 地图前馈权重 0~1 */
+    /* 按【路径几何曲率】限速：v_max = sqrt(a_lat / κ_path)。
+     * κ 取的是路径本身的曲率，与"车偏了多少"无关 —— 直道全速，弯道自动降速。
+     * 原来的减速是按控制曲率算的，车一偏就饱和，等于全程打七折。 */
+    float map_alat;              /* 横向加速度预算 mm/s^2，越大过弯越快 */
+    float map_speed_min;         /* 弯道最低速 counts/10ms */
     /* 地图循迹的陀螺阻尼（counts/10ms 每 °/s）。
      * 光电模式有 PY=Kd_yaw*GZ 抑制振荡，地图这路原来完全没有阻尼，
      * 纯跟踪等于一根无阻尼弹簧，实测必然左右摆。 */

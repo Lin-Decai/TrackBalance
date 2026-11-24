@@ -152,7 +152,17 @@ export function xyView(document, id, spec, request, canRun) {
     if (Number.isFinite(spec.strokeWidth) && spec.strokeWidth > 0) {
       node.style.setProperty("--xy-stroke", spec.strokeWidth + "px");
     }
-    node.append(title, mark, hit);
+    /* 可选朝向箭头：spec.heading 是角度（度，逆时针为正、与地图坐标系同向）。
+     * 可以给数字，也可以给 values 里的键名（每帧回读）。
+     * 画在圆点下面一层，箭头从圆点边缘起画，避免盖住点本身。 */
+    const arrow = isPoint && spec.heading !== undefined
+      ? element("g", { class: "xy-arrow", "aria-hidden": "true" })
+      : null;
+    if (arrow) {
+      arrow.append(element("line", { class: "xy-arrow-shaft" }));
+      arrow.append(element("polygon", { class: "xy-arrow-head" }));
+    }
+    node.append(title, ...(arrow ? [arrow] : []), mark, hit);
     const caption = isPoint && spec.label ? element("text", { class: "xy-point-label" }) : null;
     if (caption) {
       caption.textContent = spec.label;
@@ -169,7 +179,9 @@ export function xyView(document, id, spec, request, canRun) {
     }
     layer.append(node);
     const action = typeof spec.run === "function" ? { label: name, run: spec.run, enabledWhen: spec.enabledWhen } : null;
-    const item = { id: spec.id ?? kind + "-" + (index + 1), name, kind, spec, node, mark, hit, caption, action };
+    const item = {
+      id: spec.id ?? kind + "-" + (index + 1), name, kind, spec, node, mark, hit, caption, arrow, action,
+    };
     node.addEventListener("click", (event) => select(item, event));
     node.addEventListener("keydown", (event) => {
       if ((event.key !== "Enter" && event.key !== " ") || event.repeat) return;
@@ -294,6 +306,40 @@ export function xyView(document, id, spec, request, canRun) {
       if (point) {
         const [x, y] = screen[0];
         item.node.setAttribute("transform", "translate(" + x + " " + y + ")");
+        if (item.arrow) {
+          /* 朝向箭头：角度是地图坐标系（+Y 向上、逆时针为正），
+           * 屏幕的 y 轴朝下，所以纵向分量取反。长度用屏幕像素，
+           * 这样放大缩小（改坐标范围）时箭头视觉大小不变。 */
+          const heading = Number(readCoordinate(item.spec.heading));
+          item.arrow.toggleAttribute("hidden", !Number.isFinite(heading));
+          if (Number.isFinite(heading)) {
+            const rad = (heading * Math.PI) / 180;
+            const dxu = Math.cos(rad);
+            const dyu = -Math.sin(rad);
+            const length = 30;
+            const headLen = 8;
+            const headHalf = 4.5;
+            const r0 = item.mark.r.baseVal.value + 2;
+            const shaft = item.arrow.firstChild;
+            const headShape = item.arrow.lastChild;
+            const tipX = dxu * length;
+            const tipY = dyu * length;
+            const baseX = dxu * (length - headLen);
+            const baseY = dyu * (length - headLen);
+            /* 垂直方向 = 把单位方向旋转 90° */
+            const perpX = dyu;
+            const perpY = -dxu;
+            shaft.setAttribute("x1", String(dxu * r0));
+            shaft.setAttribute("y1", String(dyu * r0));
+            shaft.setAttribute("x2", String(baseX));
+            shaft.setAttribute("y2", String(baseY));
+            headShape.setAttribute("points", [
+              tipX + "," + tipY,
+              (baseX + perpX * headHalf) + "," + (baseY + perpY * headHalf),
+              (baseX - perpX * headHalf) + "," + (baseY - perpY * headHalf),
+            ].join(" "));
+          }
+        }
         if (item.caption) {
           /* 文字每帧跟随 spec.label：允许适配器切换赛道时改角点名字 */
           const text = item.spec.label ?? "";

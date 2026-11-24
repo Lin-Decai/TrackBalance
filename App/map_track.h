@@ -45,7 +45,8 @@ typedef struct {
     float    y_mm;
     float    hd_deg;      /* 推算航向 */
     float    odo_mm;      /* 累计里程 */
-    float    kappa;       /* 当前期望曲率 1/mm（诊断） */
+    float    kappa;       /* 控制曲率（左偏量/Ld²，已限幅+低通）（诊断） */
+    float    kappa_path;  /* 路径本身的几何曲率 1/mm（限速用，诊断） */
     float    tgt_d2;      /* 到前视点的距离平方 mm^2（诊断，看下标选对没有） */
     float    steer;       /* 输出：目标速差 */
     float    speed;       /* 输出：目标速度 */
