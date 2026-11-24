@@ -249,8 +249,9 @@ void Balance_SpeedStep(float speed_l, float speed_r)
     float ave_raw = (speed_l + speed_r) * 0.5f;
     float dif_raw = speed_l - speed_r;
     if (!s_filt_init) { s_ave_f = ave_raw; s_dif_f = dif_raw; s_filt_init = 1U; }
-    s_ave_f = 0.7f * s_ave_f + 0.3f * ave_raw;
-    s_dif_f = 0.7f * s_dif_f + 0.3f * dif_raw;
+    /* 2026-11-24 排查：暂时关掉滤波（alpha=1 等于不滤波），确认它是不是"使能就冲"的原因 */
+    s_ave_f = ave_raw;
+    s_dif_f = dif_raw;
     float ave_speed = s_ave_f;
     float dif_speed = s_dif_f;
 
