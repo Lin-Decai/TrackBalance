@@ -12,10 +12,11 @@
 #define SETTINGS_MAGIC     0x52414342UL   /* "BCAR"（小端） */
 /* 2：删掉了 2026-11-22 那批环岛/直道判定的死参数，AppParams 变短 —— 旧记录按版本直接作废。 */
 /* 4：2026-11-24 新增 M_ALAT / M_SPEEDMIN 并改了默认值（曲率限速）。
+ * 5：2026-11-24 T_MAX 50 → 12（快弯里转向环顶限幅把车甩开）。
  * 必须作废旧记录：Settings_Poll 在每次退出平衡时会自动落盘，
- * 所以 Flash 里一定存着一份"旧的 M_ALAT"（第一次烧 150 那版）。
- * 只改 param.c 的默认值不会生效 —— 被 Flash 记录盖掉，这一点已经踩过一次。 */
-#define SETTINGS_VERSION   4U
+ * 所以 Flash 里一定存着上一版的参数。只改 param.c 的默认值不会生效
+ * —— 被 Flash 记录盖掉，这一点已经踩过两次。 */
+#define SETTINGS_VERSION   5U
 
 typedef struct {
     uint32_t  magic;

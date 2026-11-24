@@ -120,10 +120,13 @@ static float cos_deg(float d)
  * 300mm 的窗口约等于 5~6 个路径点，能滤掉描点锯齿，又不会把直角抹平。
  * 同时也是"提前减速"的提前量。 */
 #define MAP_CURV_WIN     150.0f
-/* 目标速度的上下斜率（counts/10ms 每拍 = 5ms 一个 0.01）。
- * 减速要比加速快得多：进弯前必须及时降下来，出弯慢慢加。 */
+/* 目标速度的上下斜率（counts/10ms 每拍）。
+ * 减速要比加速快：进弯前必须及时降下来，出弯慢慢加。
+ * 但 0.50 太狠了 —— 从 10 降到 4 只要 120ms，速度环等于一脚急刹，
+ * 车身前后摔一下、轮子瞬间卸载打滑，转向环随即顶限幅把车甩开
+ * （2026-11-24-194448 L04 处就是这样炸的）。放到 0.25，降速时间翻倍。 */
 #define MAP_SPEED_SLEW_UP   0.12f
-#define MAP_SPEED_SLEW_DN   0.50f
+#define MAP_SPEED_SLEW_DN   0.25f
 
 #include "track_path.h"        /* 正式赛道：完整一圈 + 两个环岛 */
 #include "track_path_small.h"   /* 80x120 小矩形调试图，TRACK 1 切换 */

@@ -39,7 +39,14 @@ void Param_Init(void)
     g_params.turn_ki = 0.3f;
     g_params.turn_kd = 0.0f;
     g_params.turn_integral_max = 20.0f;
-    g_params.turn_out_max = 50.0f;
+    /* 差速限幅（counts/10ms）。原来是 50 —— 直道上 steer≤9 从不触发，
+     * 一到快弯打滑就炸：日志 2026-11-24-194448 L04 处 TUR 顶到 ±50、
+     * SL=12/SR=44、PL=-85/PR=-35，两轮被反向甩开，越甩越打滑。
+     * 按 md/PID_TUNING_NOTES.md 第 5 节的判据，T_MAX 必须让内轮占空比
+     * 保持在启动门槛（约 55%）以上：平均 60% 时最多 10，所以取 12。
+     * 地图给的 steer 上限是 speed×MAP_DIF_RATIO（速度 10 时约 13），
+     * 12 基本够用，又不会把打滑扰动放大成甩尾。 */
+    g_params.turn_out_max = 12.0f;
 
     /* 轴向默认按「X 为车头前后轴、Z 向上」：俯仰取 ax。 */
     g_params.pitch_axis = 0U;

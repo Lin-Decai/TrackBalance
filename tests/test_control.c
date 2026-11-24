@@ -85,6 +85,9 @@ static void test_drive_signs(void)
     Balance_AngleStep(10.0f);
     assert(Balance_Get()->left < 0 && Balance_Get()->right < 0);
 
+    /* 这一段验证的是「平均 ± 差速/2」的合成算术，不是差速限幅，
+     * 所以把 T_MAX 放大到能容纳 20（默认值已改成 12，见 param.c）。 */
+    g_params.turn_out_max = 50.0f;
     Balance_SetLineMode(1U);
     Balance_SetLineSteer(20.0f);
     Balance_SpeedStep(0.0f, 0.0f);
