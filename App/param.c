@@ -15,7 +15,7 @@ void Param_Init(void)
     /* ---- 2026-11-18 整定结果（直立环 + 速度环 + 死区补偿）----
      * 直立环临界值 P=5/D=15，按 0.6 倍退：P=3 / D=9。
      * 本车静摩擦门槛约 55%，用 OutOffset=43 把死区压到可接受范围。 */
-    g_params.angle_kp = 3.0f;
+    g_params.angle_kp = 3.6f;   /* 2026-11-24 加滤波后实测：3.0/3.3/3.6/4.0 -> 4.3/4.3/3.5/4.1 */
     g_params.angle_ki = 0.0f;
     g_params.angle_kd = 9.0f;
     g_params.angle_integral_max = 600.0f;   /* ErrorIntMax，Ki=0 时不起作用 */
