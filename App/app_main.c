@@ -23,6 +23,7 @@ static uint8_t s_auto_started;
 #if APP_STALL_PROTECT
 static uint32_t s_stall_ms;
 static uint32_t s_enc_ms;   /* 单侧轮速长时间为 0 的累计时间（编码器失效/单侧堵转） */
+static uint32_t s_nomove_ms; /* 要它走却不走的累计时间（占空比不够高时也能抓到） */
 #endif
 
 /* 速度环窗口累积：角度环每个周期都累加，攒够 SPEED_LOOP_DIVIDER 个再平均一次，
@@ -201,12 +202,31 @@ void App_Poll(void)
             } else {
                 s_enc_ms = 0U;
             }
+
+            /* 「要它走却走不动」：目标速度明显 > 0，两轮却都接近 0。
+             * 覆盖上面两条判据都漏掉的情况 —— 2026-11-24 20:09 实车顶死在
+             * M13→M14 直道上：占空比只有 -53%/-45%（俯仰误差小，角度环给不了
+             * 更大），SL=SR=0 持续 15 秒都没触发任何保护，车就那么趴着耗电。
+             * 这里不看占空比，只问"命令它走、它走了没有"。 */
+            {
+                BalancePidStatus ps = Balance_GetPidStatus();
+                float want = ps.speed.target;
+                if (want < 0.0f) {
+                    want = -want;
+                }
+                if ((want >= 3.0f) && (spd_l <= 1) && (spd_r <= 1)) {
+                    s_nomove_ms += elapsed;
+                } else {
+                    s_nomove_ms = 0U;
+                }
+            }
 #endif
 
             /* IMU 掉线、倾角超限、堵转：立即退出平衡并停机。 */
             if ((uint32_t)(now - s_imu_ok_tick) > APP_IMU_STALL_MS) {
                 Balance_DisableWithReason(BAL_WHY_IMU);
                 Line_Disable();   /* 任何保护性停机都退出循迹，必须手动重新 LINE ON */
+                Map_RunStop();    /* 地图同理：否则 RUN 还报在跑、速度却是 0 */
                 Motor_Stop();
             }
 #if APP_FALL_PROTECT
@@ -214,6 +234,7 @@ void App_Poll(void)
                      att->pitch_deg < -g_params.fall_angle_deg) {
                 Balance_DisableWithReason(BAL_WHY_FALL);
                 Line_Disable();
+                Map_RunStop();
                 Motor_Stop();
             }
 #endif
@@ -221,7 +242,21 @@ void App_Poll(void)
             else if (s_stall_ms >= MOTOR_STALL_MS) {
                 Balance_DisableWithReason(BAL_WHY_STALL);
                 Line_Disable();
+                Map_RunStop();
                 Motor_Stop();
+                s_stall_ms = 0U;
+                s_enc_ms = 0U;
+                s_nomove_ms = 0U;
+            }
+            else if (s_nomove_ms >= MOTOR_NOMOVE_MS) {
+                /* 目标速度和实际速度长期对不上：车被挡住 / 轮子被卡。
+                 * 停机比继续趴着耗电安全，而且 WHY=STALL 会亮故障灯、
+                 * 上位机也能一眼看出来，不用再靠人盯日志。 */
+                Balance_DisableWithReason(BAL_WHY_STALL);
+                Line_Disable();
+                Map_RunStop();
+                Motor_Stop();
+                s_nomove_ms = 0U;
                 s_stall_ms = 0U;
                 s_enc_ms = 0U;
             }
@@ -230,9 +265,11 @@ void App_Poll(void)
                  * 不停车的话转向环会把这当成"车在偏"，越纠越偏直到原地打转。 */
                 Balance_DisableWithReason(BAL_WHY_STALL);
                 Line_Disable();
+                Map_RunStop();
                 Motor_Stop();
                 s_enc_ms = 0U;
                 s_stall_ms = 0U;
+                s_nomove_ms = 0U;
             }
 #endif
             else {
@@ -244,6 +281,7 @@ void App_Poll(void)
              * 提前触发保护（看起来像"一开平衡就停机"）。 */
             s_stall_ms = 0U;
             s_enc_ms = 0U;
+            s_nomove_ms = 0U;
 #endif
         }
     }
