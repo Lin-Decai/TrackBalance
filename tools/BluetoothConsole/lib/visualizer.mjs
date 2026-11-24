@@ -349,10 +349,11 @@ export function mountDeviceConsole(root, adapters, {
 
   /* 进入实时页就自动开始记录：地图摆位、TRACK/MPOS、发车和整段运行都在同一份日志里。
    * 已经录着时不重置，切换模式/参数页也不会断，直到用户点「停止采集」。 */
+  /* 2026-11-24：不再"进页面就自动采集"。
+   * 原行为会在点模式/视图按钮时就开录像，导致日志开头混入大量未发车数据。
+   * 现在只保留手动「开始采集」，采集起点由使用者决定（发车前点一次）。 */
   function autoCapture() {
-    if (paused?.() || !connected?.ready || captureState !== "idle") return;
-    if (!modeActive() || activeView !== "live") return;
-    startCapture();
+    return;
   }
 
   function switchGroup(group) {
