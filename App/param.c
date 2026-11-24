@@ -19,8 +19,17 @@ void Param_Init(void)
     g_params.angle_ki = 0.0f;
     g_params.angle_kd = 9.0f;
     g_params.angle_integral_max = 600.0f;   /* ErrorIntMax，Ki=0 时不起作用 */
-    g_params.angle_out_offset = 43.0f;      /* 静摩擦补偿 */
-    g_params.angle_out_soft_zone = 0.0f;    /* 保留实车基线，蓝牙 A_SOFT 可开启渐入 */
+    /* 2026-11-24 20:21 实车跑通全程（闭合环 17m）的配置，已作为默认值写入。
+     * 45 / 20 是怎么来的：
+     *   · 43 时车会卡在死区地板上（日志 20:14 L03、19:52 M13→M14）：
+     *     输出 ≈ A_OFFSET + 很小的 PD ≈ 45%，低于实测静摩擦门槛 55%，
+     *     轮子不转 → 车不动 → 俯仰不变 → 输出不变，死锁。
+     *     速度环积分救不了：积分让"目标倾角"变大，角度误差反而变小，输出更小。
+     *   · 55 又太大，车平衡不了（用户实测）。
+     *   · 45 + A_SOFT 20 正好：零附近按比例渐入不猛跳，需要出力时能过门槛。
+     * A_OFFSET 与 A_KP/A_KD 是耦合的，这三个值必须一起看。 */
+    g_params.angle_out_offset = 45.0f;      /* 静摩擦补偿 */
+    g_params.angle_out_soft_zone = 20.0f;   /* 补偿渐入区，抑制平衡点附近的方波 */
 
     g_params.speed_kp = 0.6f;
     g_params.speed_ki = 0.015f;
