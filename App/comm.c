@@ -768,14 +768,26 @@ static void comm_command(const char *text)
             Comm_SendText("ERR IMU no data, send RECOVER\r\n");
         } else if (Map_IsRunning() != 0U || Line_IsRunning() != 0U) {
             Comm_SendText("ERR already running, STOP first\r\n");
-        } else if ((fabsf(Attitude_Get()->pitch_deg) > 20.0f) ||
+        } else if ((fabsf(Attitude_Get()->pitch_deg) > 6.0f) ||
                    (fabsf(Imu_GyrToDps(Imu_Get()->gz)) > 40.0f)) {
-            /* 车没扶稳就发车 = 起步瞬间给转向环一个几十计数的不平衡。
-             * 2026-11-24 21:12 实测：按 START 那一帧 GZ=47.7°/s、SL-SR=20，
-             * 1.6 秒后 P=79° 直接倒地。同样的车、同样的参数，12:17 那次
-             * 静止起步（GZ=-0.1、SL=SR=0）就干干净净跑完了全程。
-             * 所以这里要求：扶正、不转，再发车。 */
-            Comm_SendText("ERR not steady: hold the car upright and still, then START\r\n");
+            /* 发车那一刻车必须是【静止 + 基本直立】。
+             *
+             * 2026-11-24 21:12：按 START 那一帧 GZ=+47.7°/s、SL-SR=20，
+             *   1.6 秒后 P=79° 倒地。
+             * 2026-11-24 21:15：按 START 那一刻 pitch 静止地停在 8.07°，
+             *   三帧纹丝不动 → D 项（-Kd×Δ俯仰）恒为 0，只剩很弱的 P，
+             *   拉不回来，车往前跑越趴越低，最后 P=105° 倒地。
+             *   同参数、12:17 那次第一次采样也是 8.02°，但下一帧就掉到
+             *   2.31° —— 俯仰在快速变化，D 项 ≈ +51 一脚蹬回来，跑完了全程。
+             *
+             * 结论：静态歪着的 8° 是这个平衡环救不回来的（D 项不起作用），
+             * 所以门槛必须收到 6°。20° 形同虚设。 */
+            char msg[96];
+            (void)snprintf(msg, sizeof(msg),
+                           "ERR not steady: P=%.1f GZ=%.1f, hold it upright and still\r\n",
+                           (double)Attitude_Get()->pitch_deg,
+                           (double)Imu_GyrToDps(Imu_Get()->gz));
+            Comm_SendText(msg);
         } else {
             g_params.target_speed = 0.0f;
             if (Map_GetMode() != MAP_OFF) {
