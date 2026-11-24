@@ -487,7 +487,8 @@ const mapParameters = [
   parameter("M_KPOS", "光电横向修正", 0, 1, 0.01),
   parameter("M_SPEED", "地图基础速度", 0, 40, 0.5, "计数/10ms"),
   /* 按路径曲率限速：v = sqrt(M_ALAT / κ_path)。调大 = 弯里更快。 */
-  parameter("M_ALAT", "过弯横向加速度", 10, 500, 5, "mm/s²"),
+  /* v=sqrt(M_ALAT/κ)：调【小】弯道更慢，调大弯道更快（开方关系，不是线性） */
+  parameter("M_ALAT", "过弯横向加速度（小=更慢）", 10, 500, 5, "mm/s²"),
   parameter("M_SPEEDMIN", "弯道最低速度", 0, 10, 0.1, "计数/10ms"),
   parameter("M_OSCALE", "打滑修正", 0.3, 2, 0.01),
   parameter("R_SPEED", "环内速度", 0, 30, 0.5, "计数/10ms"),
