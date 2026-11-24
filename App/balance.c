@@ -291,6 +291,14 @@ void Balance_SpeedStep(float speed_l, float speed_r)
     /* 循迹模式下，TurnPID 的目标是「左右轮目标速差」（counts/10ms）；
      * 非循迹模式目标为 0，保持直行。 */
     s_turn_pid.Target = (s_line_mode != 0U) ? s_line_steer : bias;
+    /* 不循迹（未发车 / MODE 0 且未使能循迹）时转向环必须完全停手：
+     * 平衡过程中左右轮速差本来就在 ±几个计数抖动，Kp=1.0 会把它放大成
+     * 顶限幅的差速，车就原地抽。2026-11-24 实测 TUR 顶 ±20、目标却是 0。 */
+    if ((s_line_mode == 0U) && (s_turn_test_active == 0U)) {
+        Pid_Reset(&s_turn_pid);
+        s_turn_pid.Actual = dif_speed;
+        s_out.turn_out = 0.0f;
+    } else {
     /* 循迹时目标速差回到 0（车已回正）就清掉转向积分。
      * 否则积分会记住刚才"一直差一点"的累积量，车回正后仍然保留差速输出，
      * 表现为回到中心线还要往原方向偏一点。 */
@@ -299,6 +307,7 @@ void Balance_SpeedStep(float speed_l, float speed_r)
     }
     s_turn_pid.Actual = dif_speed;
     Pid_Update(&s_turn_pid);
+    }
     s_out.turn_out = s_turn_pid.Out;
     s_speed_ms = HAL_GetTick();
 }

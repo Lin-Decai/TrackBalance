@@ -101,8 +101,10 @@ static void test_drive_signs(void)
     g_params.turn_kp = 1.0f;
     Balance_SpeedStep(4.0f, 0.0f);
     Balance_AngleStep(10.0f);
-    /* Left wheel too fast: correction makes its forward duty smaller. */
-    assert(Balance_Get()->left > Balance_Get()->right);
+    /* 2026-11-24 行为变更：不循迹（LineMode=0）时转向环必须完全停手。
+     * 原因：平衡过程左右轮速差本来就在 ±几个计数抖动，Kp=1.0 会把它放大成
+     * 顶限幅的差速，实测 TUR 顶 ±20、目标却是 0，车原地抽。 */
+    assert(Balance_Get()->turn_out == 0.0f);
     Balance_Disable();
     Balance_AngleStep(10.0f);
     assert(Balance_Get()->left == 0 && Balance_Get()->right == 0);
