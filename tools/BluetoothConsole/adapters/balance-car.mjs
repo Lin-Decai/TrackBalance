@@ -148,6 +148,13 @@ async function readStatus(api) {
       leftMotor: Number(status.PL),
       rightMotor: Number(status.PR),
       runText: runTextOf(status),
+      /* mapMode 必须是【设备实际值】，不能只是 setMode 时自己 publish 的期望值。
+       * 原来只写了 modeText，mapMode 永远停留在"控制台以为的"，于是：
+       *   · MODE 1 因 ERR busy 被拒时，界面照样显示地图模式，固件还是 MODE 0
+       *     —— 发车起的是光电循迹，人以为地图在控制；
+       *   · 固件被重新烧录/复位后，控制台还以为模式没变，再也不会补发 MODE。
+       * 2026-11-24 实车白跑两轮就是它。 */
+      mapMode: Number.isFinite(mode) ? mode : 0,
       modeText: MODE_LABEL[mode] ?? String(map.MODE),
       poseText: "(" + map.X + ", " + map.Y + ") mm · " + map.HD + "°",
       speedText: Number.isFinite(average)
@@ -232,8 +239,17 @@ async function setBalance(api, on) {
 }
 
 async function startRun(api) {
-  /* 地图/混合模式必须先在地图上点过起点，否则地图会按错的位姿开车。 */
+  /* 先卡住"页面和固件模式不一致"：发车指令是同一句 START，
+   * 固件按自己的 MODE 决定起哪一路 —— 界面在地图页、固件却是 MODE 0 时，
+   * 起来的是光电循迹，日志里只会看到地图的旁路推算在乱走。
+   * 这种情况必须拒绝，不能让车带着错误的预期上路。 */
   const mode = Number(api.values.mapMode ?? 0);
+  const want = api.desiredMode;
+  if (Number.isFinite(want) && want !== mode) {
+    throw new Error("固件当前是「" + (MODE_LABEL[mode] ?? mode) + "」，不是本页对应的「" +
+      (MODE_LABEL[want] ?? want) + "」。先等它切过去（车在停车减速时切不了），再发车。");
+  }
+  /* 地图/混合模式必须先在地图上点过起点，否则地图会按错的位姿开车。 */
   if (mode !== 0 && Number(api.values.mapReady ?? 0) !== 1) {
     throw new Error("还没选起点：请先在赛道图上点一下（发 MPOS），MAP 里 RDY=1 再发车。");
   }
@@ -517,6 +533,17 @@ export const balance = {
     device: { label: "诊断", workspace: "device" },
   },
   guidance(values = {}, context = {}) {
+    /* 页面和固件模式不一致时，第一句话就把它说清楚。
+     * 2026-11-24 实车就是这样白跑两轮：页面在地图、固件还是 MODE 0，
+     * 发车起来的是光电循迹，人却以为地图在控制。 */
+    if (context.workspace === "map" || context.workspace === "hybrid") {
+      const want = context.workspace === "map" ? 1 : 2;
+      const have = Number(values.mapMode);
+      if (Number.isFinite(have) && have !== want) {
+        return "⚠ 固件当前是「" + (MODE_LABEL[have] ?? have) + "」，还没切到本页的「" +
+          MODE_LABEL[want] + "」。车停稳后会自动补发 MODE；切换成功前「发车」会被拒绝。";
+      }
+    }
     if (values.runOn) {
       return "行驶中 · " + (values.modeText ?? "循迹") +
         (values.speedText ? " · 车速 " + values.speedText : "") +

@@ -899,6 +899,13 @@ export function mountDeviceConsole(root, adapters, {
       signal,
       memory: session.memory,
       values: session.values,
+      /* 界面当前所在循迹页对应的 MODE（光电 0 / 地图 1 / 混合 2；不在循迹页为
+       * undefined）。用 getter 而不是快照：动作执行的时刻要以当时的页面为准。
+       * 适配器可以拿它和 values.mapMode（设备实际值）比对，杜绝
+       * "页面显示地图模式、车却按光电循迹跑"。 */
+      get desiredMode() {
+        return activeGroup === "track" ? activeTrack?.mode : undefined;
+      },
       publish(values) {
         signal.throwIfAborted();
         publishValues(session, values);
@@ -986,9 +993,37 @@ export function mountDeviceConsole(root, adapters, {
     }
   }
 
+  /* 界面所在页 ↔ 固件实际 MODE 的自愈。
+   *
+   * 为什么需要：切到「地图」页时会发 MODE 1，但如果那一刻设备还在上一次
+   * STOP 的减速斜坡里（RUN=3）、或者链路抖了一下，固件会回 ERR，
+   * 而界面已经切过去了 —— 于是"页面显示地图模式、车其实是光电循迹在跑"，
+   * 人还以为地图在控制（2026-11-24 实车就这样白跑了两轮）。
+   * 现在每次状态回读都比对一次：不一致、设备没在跑、也没有别的任务在排队，
+   * 就补发 MODE。成功与否都会在下一次回读里体现，天然收敛。
+   * 两次补发之间留 1.5s 间隔，避免固件一直拒绝时疯狂重试。 */
+  function reconcileMode(session) {
+    if (connected !== session || !session.ready) return;
+    if (activeGroup !== "track" || activeTrack?.mode === undefined) return;
+    const want = activeTrack.mode;
+    const have = Number(session.values.mapMode);
+    if (Number.isFinite(have) && have === want) return;
+    /* 只挡"会动电机"的任务；状态回读本身是个 status 任务，本函数正是从它里面
+     * 调用的，挡掉 status 就永远补发不了。 */
+    const kind = session.job?.kind;
+    if (kind === "control" || kind === "stop") return;
+    if (session.queue.length) return;                   /* 已经在排队，别插队 */
+    if (session.values.runOn) return;                   /* 车在跑，不许切来源 */
+    if (modePending) return;                            /* 已经在发了 */
+    if (session.modeRetryAt && performance.now() < session.modeRetryAt) return;
+    session.modeRetryAt = performance.now() + 1500;
+    requestMode(activeTrack);
+  }
+
   function showStatus(session, report, confirmed = false) {
     publishValues(session, report.values, confirmed);
     if (report.running !== undefined) session.mayRun = Boolean(report.running);
+    reconcileMode(session);
     const time = "更新于 " + clock();
     for (const { update } of statuses) update(report.rows ?? [], time);
     /* STATUS 回读后同步开关、参数和实时读数；否则合并后的平衡/发车按钮
