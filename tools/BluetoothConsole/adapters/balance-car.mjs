@@ -285,9 +285,29 @@ async function startRun(api) {
   if (mode !== 0 && Number(api.values.mapReady ?? 0) !== 1) {
     throw new Error("还没选起点：请先在赛道图上点一下（发 MPOS），MAP 里 RDY=1 再发车。");
   }
+  /* 上一圈已经走完（FIN=1）时固件会拒绝发车 —— 它怕你挪过车，还按旧位姿开。
+   * 但跑完一圈车本来就停在起点段上，位姿是对的，这里用当前位姿重新下发一次
+   * MPOS 解掉这个锁，省掉"报错→自己去点地图→再发车"那一步。
+   * ⚠ 如果你是【把车拿起来放到别处】的，请先在赛道图上点一下再发车，
+   *   否则会按上一圈的旧位姿起步。 */
+  let rearmed = false;
+  if (mode !== 0 && Number(api.values.mapFinished ?? 0) === 1) {
+    const xmm = Math.round(Number(api.values.mapX) * 1000);
+    const ymm = Math.round(Number(api.values.mapY) * 1000);
+    const h10 = Math.round(Number(api.values.mapHeading) * 10);
+    if (Number.isFinite(xmm) && Number.isFinite(ymm) && Number.isFinite(h10)) {
+      await expect(api, "MPOS " + xmm + " " + ymm + " " + h10, "OK MPOS");
+      rearmed = true;
+    }
+  }
   await expect(api, "START", "OK START");
   api.publish({ balanceOn: true, runOn: true });
-  return { message: "已发车。", started: true };
+  return {
+    message: rearmed
+      ? "已发车（上一圈已走完，已按当前位置重新摆位）。"
+      : "已发车。",
+    started: true,
+  };
 }
 
 /* 停车是安全动作：只等下位机收下命令，不等回执 —— 链路一忙，按钮卡在
