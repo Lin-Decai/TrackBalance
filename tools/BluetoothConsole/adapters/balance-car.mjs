@@ -80,8 +80,8 @@ const PARAM_KEYS = [
   "S_KP", "S_KI", "S_KD", "S_IMAX", "S_MAX",
   "TURN", "T_KI", "T_KD", "T_IMAX", "T_MAX", "T_GYR",
   "PZERO", "PSIGN", "PAXIS", "GB", "YB",
-  "M_CPM", "M_TRACK", "M_LD", "M_KFF", "M_KYAW", "M_KPOS", "M_SPEED", "M_OSCALE",
-  "M_ALAT", "M_SPEEDMIN", "M_KHD", "M_DIF",
+  "M_CPM", "M_TRACK", "M_LD", "M_KFF", "M_KYAW", "M_KPOS", "M_KPD", "M_SPEED", "M_OSCALE",
+  "M_ALAT", "M_SPEEDMIN", "M_KHD", "M_DIF", "M_CSPD",
   "R_SPEED", "R_RADIUS", "R_COOL", "R_TMO", "R_STRAIGHT", "SRC", "VER",
 ];
 const LINE_KEYS = [
@@ -155,12 +155,36 @@ async function readStatus(api) {
        * 250ms 后开始降速，超过 1000mm 固件才停车。 */
       /* 地标对齐：光电看到 Y 口/十字时，把地图位姿拉回真实坐标。
        * 挪得越多说明里程比例越不对 —— 这是调 M_OSCALE 的直接依据。 */
+      /* 地标识别（2026-11-25）：十字 / Y 口 / 120°折返 / 直角 四种。
+       * KIN = 本拍识别到的类型，AR = 有没有"上一段直道跑正过"这个前提。
+       * 没 AR 的话看到什么都不动位姿 —— 这是防误判的闸门。 */
+      mapLmKindText: map.KIN === undefined
+        ? "—（旧固件）"
+        : (Number(map.KIN) === 0
+          ? (map.AR === "1" ? "没看到地标（已就绪）" : "没看到地标（未跑正，不认）")
+          : ["", "十字", "Y 口", "120°折返", "直角"][Number(map.KIN)]
+            + (map.AR === "1" ? "（已识别）" : "（未跑正，不动位姿）")),
       mapLmText: map.LM === undefined
         ? "—（固件不支持）"
         : (Number(map.LM) <= 0
           ? "没触发过"
           : "拉了 " + Math.round(Number(map.LM)) + " mm"
             + (Number(map.LM) >= 200 ? "（里程偏差明显，可据此调 M_OSCALE）" : "")),
+      /* 直道/弯道分区（2026-11-25）：所有弯道纯预建图开环，只有直道让光电闭环。
+       * ZN 是固件查表的结果，POS 是光电此刻测到的横向偏差，
+       * HDI 是航向积分 s_head —— 弯道里 POS 应该一直是 0（光电被关掉了）。 */
+      mapZoneText: map.ZN === undefined
+        ? "—（旧固件，只有拉直段开环）"
+        : (map.ZN === "1"
+          ? "弯道：纯预建图开环（光电已关）"
+          : "直道：光电闭环"),
+      mapCorrectText: map.POS === undefined
+        ? "—（固件不支持）"
+        : (map.ZN === "1"
+          ? "光电已关（POS 不参与）"
+          : "偏差 " + Math.round(Number(map.POS))
+            + "，修正 " + Number(map.STP || 0).toFixed(1)
+            + "，航向积分 " + Math.round(Number(map.HDI || 0)) + "°"),
       mapLostText: map.LS === undefined
         ? "—（固件不支持）"
         : (Number(map.LS) <= 0
@@ -546,13 +570,24 @@ const mapParameters = [
   parameter("M_LD", "前视距离", 20, 600, 5, "mm"),
   parameter("M_KFF", "前馈权重", 0, 2, 0.05),
   parameter("M_KYAW", "偏航阻尼", 0, 0.5, 0.005),
-  parameter("M_KPOS", "光电横向修正", 0, 1, 0.01),
+  /* 这一项满偏的输出是 M_KPOS × 100，要和"差速限幅 = M_DIF × M_SPEED"对得上。
+   * 0.15 时满偏 15，是限幅的两倍 —— 光电一看到线就无条件接管，
+   * 一帧就能把转向从"左打满"翻成"右打满"（L05~L01 的反打）。
+   * 经验值：M_KPOS ≈ M_DIF × M_SPEED / 150。 */
+  parameter("M_KPOS", "光电横向修正（满偏=×100，别超过差速限幅）", 0, 1, 0.01),
+  /* P 项的 D 增益。pos 换探头时会一帧跳 200，给 0.06 就是 12 计数，
+   * 比整条差速限幅还大。取 M_KPOS 的 30~40%。 */
+  parameter("M_KPD", "光电修正 D（抑制左右摆）", 0, 0.5, 0.005),
   /* 混合模式专用。光电模式没有航向基准，只能把偏航角速度积分成"转角"，
    * 到 00100 时反转回正；混合模式有地图切向，航向误差是绝对量，用这一项。 */
   parameter("M_KHD", "航向保持（混合模式）", 0, 1, 0.01),
   /* 急弯转不过来先动这个：目标速差 ≤ 速度 × M_DIF。
    * 调大 = 内轮反转更多、弯更紧；代价是刮擦打滑更狠。 */
   parameter("M_DIF", "差速限幅比（急弯转不过来就加大）", 0.5, 2.5, 0.05),
+  /* 弯道限速系数：分区表判为弯道时速度乘它。0.55 × M_SPEED(6.0) = 3.3。
+   * 以前这是"弯里丢线→降速"顺带压出来的，现在弯道不累计丢线，
+   * 由这一项显式给出。 */
+  parameter("M_CSPD", "弯道限速系数（0.55×基础速度）", 0.3, 1, 0.01),
   parameter("M_SPEED", "地图基础速度", 0, 40, 0.5, "计数/10ms"),
   /* 按路径曲率限速：v = sqrt(M_ALAT / κ_path)。调大 = 弯里更快。 */
   /* v=sqrt(M_ALAT/κ)：调【小】弯道更慢，调大弯道更快（开方关系，不是线性） */
@@ -928,8 +963,11 @@ export const balance = {
              * 超过 1000mm 才停，别再让人以为"卡住了"。 */
             hybrid: {
               type: "table", label: "混合模式光电", rows: [
+                { label: "当前分区", source: "mapZoneText" },
+                { label: "光电修正", source: "mapCorrectText" },
                 { label: "线的状态", source: "mapLostText" },
-                { label: "地标对齐（J1 十字 / J2 Y口）", source: "mapLmText" },
+                { label: "地标识别", source: "mapLmKindText" },
+                { label: "上次地标修正量", source: "mapLmText" },
               ],
             },
             diagnostics: { type: "diagnostics", label: "通信诊断" },

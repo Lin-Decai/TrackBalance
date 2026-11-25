@@ -506,6 +506,22 @@ static void comm_set(const char *arg)
             return;
         }
         g_params.map_kpos = v;
+    } else if (strcmp(key, "M_KPD") == 0) {
+        /* 光电 P 项的 D 增益。pos 换探头时会一帧跳 200，
+         * 0.06 就给 12 counts —— 比整条差速限幅还大。 */
+        if (v < 0.0f || v > 0.5f) {
+            Comm_SendText("ERR M_KPD 0..0.5\r\n");
+            return;
+        }
+        g_params.map_kpos_d = v;
+    } else if (strcmp(key, "M_CSPD") == 0) {
+        /* 弯道限速系数：分区表判为弯道时速度乘它。
+         * 0.55 × M_SPEED(6.0) = 3.3 counts/10ms ≈ 97mm/s。 */
+        if (v < 0.30f || v > 1.0f) {
+            Comm_SendText("ERR M_CSPD 0.3..1\r\n");
+            return;
+        }
+        g_params.map_cspd = v;
     } else if (strcmp(key, "T_GYR") == 0) {
         /* 转向环里陀螺反馈的比例：0 = 只用编码器差速（老行为），1 = 只用陀螺。
          * 缓弯（R≈1200）只需要 8.3°/s，而编码器差速的分辨率是 8.6°/s ——
@@ -656,15 +672,21 @@ static void comm_command(const char *text)
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
                        "PARAM M_CPM=%.3f M_TRACK=%.1f M_LD=%.1f M_KFF=%.3f M_KYAW=%.3f "
-                       "M_KPOS=%.3f M_KPOSE=%.3f M_SPEED=%.1f M_OSCALE=%.3f\r\n",
+                       "M_KPOS=%.3f M_KPD=%.3f M_KPOSE=%.3f M_SPEED=%.1f M_OSCALE=%.3f\r\n",
                        (double)g_params.map_cpm, (double)g_params.map_track_mm,
                        (double)g_params.map_ld_mm, (double)g_params.map_kff,
-                       (double)g_params.map_kyaw, (double)g_params.map_kpos, (double)g_params.map_kpose,
+                       (double)g_params.map_kyaw, (double)g_params.map_kpos,
+                       (double)g_params.map_kpos_d, (double)g_params.map_kpose,
                        (double)g_params.map_speed, (double)g_params.map_oscale);
+        /* 2026-11-25 修：原来这一行没有被发送 —— 紧接着的下一次 snprintf
+         * 在 Comm_SendText 之前就把 buf 覆盖成 M_ALAT 那一行了，
+         * 所以日志里从来没见过 M_KFF / M_KPOS / M_SPEED 的实际值。 */
+        Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
-                       "PARAM M_ALAT=%.0f M_SPEEDMIN=%.2f M_KHD=%.3f M_DIF=%.2f\r\n",
+                       "PARAM M_ALAT=%.0f M_SPEEDMIN=%.2f M_KHD=%.3f M_DIF=%.2f M_CSPD=%.2f\r\n",
                        (double)g_params.map_alat, (double)g_params.map_speed_min,
-                       (double)g_params.map_khd, (double)g_params.map_dif);
+                       (double)g_params.map_khd, (double)g_params.map_dif,
+                       (double)g_params.map_cspd);
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
                        "PARAM R_SPEED=%.1f R_RADIUS=%.0f R_COOL=%u "
@@ -822,24 +844,26 @@ static void comm_command(const char *text)
         }
     } else if (strcmp(text, "MAP") == 0) {
         const MapStatus *m = Map_Get();
-        char msg[240];
+        char msg[280];
         (void)snprintf(msg, sizeof(msg),
-                       "MAP TRK=%u MODE=%u RUN=%u SRV=%u BLK=%u RDY=%u N=%u WP=%u FIN=%u X=%.0f Y=%.0f "
+                       "MAP TRK=%u MODE=%u RUN=%u SRV=%u BLK=%u RDY=%u N=%u WP=%u FIN=%u ZN=%u X=%.0f Y=%.0f "
                        "HD=%.1f H0=%.1f ODO=%.0f DS=%.0f K=%.5f KR=%.5f KP=%.5f ST=%.1f "
-                       "STF=%.1f STP=%.1f PC=%.1f SP=%.1f YB=%.2f "
-                       "OSC=%.3f CAL=%.3f LS=%.0f LM=%.0f\r\n",
+                       "STF=%.1f STP=%.1f POS=%.0f HDI=%.0f PC=%.1f SP=%.1f YB=%.2f "
+                       "OSC=%.3f CAL=%.3f LS=%.0f LM=%.0f KIN=%u AR=%u\r\n",
                        (unsigned)Map_GetTrack(), (unsigned)m->mode, (unsigned)m->running,
                        (unsigned)m->rev, (unsigned)m->blocked,
                        (unsigned)m->ready, (unsigned)m->total,
-                       (unsigned)m->wp, (unsigned)m->finished,
+                       (unsigned)m->wp, (unsigned)m->finished, (unsigned)m->zone,
                        (double)m->x_mm, (double)m->y_mm, (double)m->hd_deg, (double)m->hd0_deg,
                        (double)m->odo_mm, (double)m->tgt_d2, (double)m->kappa,
                        (double)m->kappa_raw, (double)m->kappa_path, (double)m->steer,
-                       (double)m->steer_ff, (double)m->steer_pos, (double)m->pose_corr,
+                       (double)m->steer_ff, (double)m->steer_pos,
+                       (double)m->pos_meas, (double)m->head_int, (double)m->pose_corr,
                        (double)m->speed,
                        (double)g_params.yaw_bias_dps,
                        (double)m->oscale, (double)m->calib, (double)m->lost_mm,
-                       (double)m->lm_fix);
+                       (double)m->lm_fix,
+                       (unsigned)m->lm_kind, (unsigned)m->lm_armed);
         Comm_SendText(msg);
     } else if (strncmp(text, "MOTOR=", 6U) == 0) {
         const char *p = text + 6;

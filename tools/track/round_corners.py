@@ -162,6 +162,172 @@ def mark_open_points(points, chords, tol=30.0):
     return flags
 
 
+def arc_table(points):
+    """闭合折线的累计弧长表，cum[i] 是到第 i 点的弧长，cum[-1] 是全长。"""
+    cum = [0.0]
+    n = len(points)
+    for i in range(n):
+        a, b = points[i], points[(i + 1) % n]
+        cum.append(cum[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+    return cum
+
+
+def point_at(points, cum, s):
+    """沿折线走弧长 s 处的坐标（超出全长自动绕回）。"""
+    total = cum[-1]
+    s %= total
+    lo, hi = 0, len(cum) - 1
+    while lo < hi - 1:
+        mid = (lo + hi) // 2
+        if cum[mid] <= s:
+            lo = mid
+        else:
+            hi = mid
+    seg = cum[lo + 1] - cum[lo]
+    f = 0.0 if seg < 1e-9 else (s - cum[lo]) / seg
+    a = points[lo]
+    b = points[(lo + 1) % len(points)]
+    return (a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1]))
+
+
+def classify_zones(points, k_thresh=0.0010, margin_mm=80.0, min_straight_mm=250.0):
+    """按路径曲率把采样点分成 0=直道 / 1=弯道。
+
+    曲率算法与固件 map_path_kappa 一致：从当前点沿路径量 150mm 与 300mm，
+    两段弦的转角差 / 弧长。这样"生成器判弯"和"固件判弯"用的是同一把尺子。
+
+    为什么要在生成器里离线分类，而不是固件里在线比阈值：
+      ① 阈值一改就要重烧，而且弯道边界会随位姿抖动来回跳，
+         光电一会儿开一会儿关，比一直关着更糟；
+      ② 预建图本来就知道每一段是什么形状，没道理让固件去猜；
+      ③ 在线判弯用的是【前视】曲率，进弯前就关、出弯后才开，
+         起停点固定不了；查表则是每个采样点一个确定答案。
+
+    参数：
+      k_thresh        曲率门限 /mm。直道实测 ≤0.0007，弯道 ≥0.0015，取 0.0010。
+      margin_mm       弯道标记向两侧各扩多少毫米。光电板在车底，等它看到弯
+                      已经晚了，所以宁可早关、晚开。
+      min_straight_mm 扩张之后短于这个长度的"直道"直接并进弯道。
+                      太短的闭环窗口只有几拍，光电刚锁上线就被关掉，
+                      反而会打进一记满舵。
+    """
+    n = len(points)
+    cum = arc_table(points)
+    win = 150.0
+
+    def kappa(i):
+        s = cum[i]
+        a = point_at(points, cum, s)
+        b = point_at(points, cum, s + win)
+        c = point_at(points, cum, s + 2 * win)
+        d1 = math.atan2(b[1] - a[1], b[0] - a[0])
+        d2 = math.atan2(c[1] - b[1], c[0] - b[0])
+        return abs(((d2 - d1 + math.pi) % (2 * math.pi)) - math.pi) / win
+
+    zone = [1 if kappa(i) > k_thresh else 0 for i in range(n)]
+
+    # 沿弧长向两侧扩张（不是按点数 —— 采样间距不均匀）
+    if margin_mm > 0:
+        dist = [0.0 if zone[i] else 1e9 for i in range(n)]
+        for i in range(1, n):
+            step = cum[i + 1] - cum[i]
+            dist[i] = min(dist[i], dist[i - 1] + step)
+        for i in range(n - 2, -1, -1):
+            step = cum[i + 1] - cum[i]
+            dist[i] = min(dist[i], dist[i + 1] + step)
+        zone = [1 if dist[i] <= margin_mm else 0 for i in range(n)]
+
+    # 合并过短的直道段
+    if min_straight_mm > 0:
+        i = 0
+        while i < n:
+            if zone[i] == 0:
+                j = i
+                while j < n and zone[j] == 0:
+                    j += 1
+                if (cum[j] - cum[i]) < min_straight_mm:
+                    for k in range(i, j):
+                        zone[k] = 1
+                i = j
+            else:
+                i += 1
+    return zone
+
+
+def turn_angle(nodes, prev_name, name, next_name):
+    """三个节点处的转角，度，逆时针为正。用【真实节点坐标】算 ——
+    拉直段把中间节点投影到弦上之后，角度就没了，必须用 nodes_true。"""
+    ax, ay = nodes[prev_name]
+    bx, by = nodes[name]
+    cx, cy = nodes[next_name]
+    d1 = math.atan2(by - ay, bx - ax)
+    d2 = math.atan2(cy - by, cx - bx)
+    return math.degrees(((d2 - d1 + math.pi) % (2 * math.pi)) - math.pi)
+
+
+def build_landmarks(nodes, nodes_true, data, full_pts):
+    """生成地标表 [(x, y, kind), ...]，坐标吸附到 kFull 上的最近采样点。
+
+    kind:
+      1  十字（J1）             —— 4~5 路全压
+      2  Y 口（J2）             —— 两段线、中间有洞
+      3  120° 折返的横穿点      —— 拉直段上的中间节点，车是直着穿过去的
+      4  直角 / 急弯            —— 其余 |转角| ≥ 85° 的节点
+
+    为什么 120° 和直角要分开：光电在两个形状下"看到的样子"不一样。
+    折返是几乎对着原路回来，五路板只压得到 1~2 路；直角是斜着横切，
+    能压到 2~3 路并且压在外侧。分开之后，特征和地标可以互相验证 ——
+    在直角处看到 01100 不算数，在折返处看到 11100 也不算数。
+
+    坐标吸附：地标必须是 kFull 上的采样点，否则固件"20mm 内找得到"
+    这一步会失败（见 map_landmark_fix）。"""
+    def attach(x, y):
+        best = min(range(len(full_pts)),
+                   key=lambda k: (full_pts[k][0] - x) ** 2 + (full_pts[k][1] - y) ** 2)
+        return (int(round(full_pts[best][0])), int(round(full_pts[best][1])))
+
+    # 拉直段的"中间节点"= 车直着横穿的那些折返点
+    fold = set()
+    for a, b in data.get("straight_sections", []):
+        order = data["loops"][0]["nodes"]
+        ia, ib = order.index(a), order.index(b)
+        if ia > ib:
+            ia, ib = ib, ia
+        for k in range(ia + 1, ib):
+            fold.add(order[k])
+
+    out = []
+    seen = set()
+
+    def add(name, kind):
+        x, y = nodes[name][0] * 1000.0, nodes[name][1] * 1000.0
+        sx, sy = attach(x, y)
+        key = (sx, sy, kind)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append((sx, sy, kind))
+
+    junctions = data.get("junction_nodes", [])
+    kind_of_junction = {junctions[i]: i + 1 for i in range(len(junctions))}
+
+    for lp in data["loops"]:
+        order = lp["nodes"]
+        if len(order) < 3:
+            continue
+        for i, nm in enumerate(order):
+            if nm in kind_of_junction:
+                add(nm, kind_of_junction[nm])
+                continue
+            if nm in fold:
+                add(nm, 3)
+                continue
+            ang = turn_angle(nodes_true, order[i - 1], nm, order[(i + 1) % len(order)])
+            if abs(ang) >= 85.0:
+                add(nm, 4)
+    return out
+
+
 def emit_c_header(loops, prefix=""):
     out = ["/* 由 tools/track/round_corners.py 自动生成，不要手改。",
            " * 源数据 tools/track/track.json，单位 mm。尖角已平滑成圆弧，",
@@ -185,6 +351,22 @@ def emit_c_header(loops, prefix=""):
             fl = lp["open"]
             for i in range(0, len(fl), 40):
                 out.append("    " + ",".join(str(int(v)) for v in fl[i:i + 40]) + ",")
+            out.append("};")
+        if "zone" in lp:
+            out.append("/* 0 = 直道（光电闭环）, 1 = 弯道（纯预建图开环，光电完全不参与） */")
+            out.append("static const uint8_t %s%sZone[%d] = {" % (prefix, lp["c_name"], len(pts)))
+            zn = lp["zone"]
+            for i in range(0, len(zn), 40):
+                out.append("    " + ",".join(str(int(v)) for v in zn[i:i + 40]) + ",")
+            out.append("};")
+        if "lm" in lp:
+            out.append("/* 地标表 {x, y, kind}，坐标已吸附到本路径的采样点上。")
+            out.append(" *   kind 1 = 十字（4~5 路全压）  2 = Y 口（两段线中间有洞）")
+            out.append(" *        3 = 120 度折返横穿点     4 = 直角 / 急弯 */")
+            out.append("static const int16_t %s%sLm[%d][3] = {"
+                       % (prefix, lp["c_name"], len(lp["lm"])))
+            for x, y, kd in lp["lm"]:
+                out.append("    {%5d,%5d,%2d}," % (x, y, kd))
             out.append("};")
         out.append("")
     out.append("#endif /* TRACK_PATH_" + (prefix or "MAIN") + "_H */")
@@ -230,6 +412,12 @@ def main():
     ap.add_argument("--track", default=TRACK_JSON, help="输入的 track.json")
     ap.add_argument("--header", default=C_HEADER, help="输出的 C 头文件")
     ap.add_argument("--prefix", default="", help="C 数组名前缀，例如 Small")
+    ap.add_argument("--kthresh", type=float, default=0.0010,
+                    help="弯道判定曲率门限 /mm，越大越保守（弯道越少）")
+    ap.add_argument("--margin", type=float, default=80.0,
+                    help="弯道标记两侧各扩多少 mm")
+    ap.add_argument("--minstraight", type=float, default=250.0,
+                    help="短于这个长度的直道并进弯道")
     args = ap.parse_args()
 
     with io.open(args.track, encoding="utf-8") as f:
@@ -334,6 +522,29 @@ def main():
     if chords:
         full["open"] = mark_open_points(full_pts, chords)
         print("开环段占 %d / %d 个采样点" % (sum(full["open"]), len(full["open"])))
+
+    # 直道/弯道分类（2026-11-25）：弯道一律纯预建图开环，只有直道让光电闭环。
+    # 光电板装在小车正下方，等它看到弯道时车头已经过头了 —— 弯道里任何
+    # 光电修正都是滞后的，只会把车推到弯外，所以整条弯道都要关掉。
+    full["zone"] = classify_zones(full_pts, args.kthresh, args.margin,
+                                  args.minstraight)
+    straight_mm = 0.0
+    for i in range(len(full_pts)):
+        if full["zone"][i] == 0:
+            j = (i + 1) % len(full_pts)
+            straight_mm += math.hypot(full_pts[j][0] - full_pts[i][0],
+                                      full_pts[j][1] - full_pts[i][1])
+    print("直道(光电闭环) %d / %d 个采样点，%.0f mm，占一圈 %.0f%%"
+          % (full["zone"].count(0), len(full["zone"]), straight_mm,
+             100.0 * straight_mm / polyline_length(full_pts)))
+
+    # 地标表：十字 / Y 口 / 120° 折返横穿点 / 直角
+    full["lm"] = build_landmarks(nodes, nodes_true, data, full_pts)
+    cnt = {1: 0, 2: 0, 3: 0, 4: 0}
+    for _, _, kd in full["lm"]:
+        cnt[kd] = cnt.get(kd, 0) + 1
+    print("地标 %d 个：十字 %d、Y口 %d、120°折返 %d、直角 %d"
+          % (len(full["lm"]), cnt[1], cnt[2], cnt[3], cnt[4]))
 
     loops_out = [full] + [lp for lp in loops if lp["id"] in ("left", "right")]
     # 上位机画两张图：大赛道（完整一圈）和小赛道。主环/环岛的单独曲线会和

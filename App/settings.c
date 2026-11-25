@@ -18,10 +18,14 @@
  * 8：2026-11-25 混合模式重做：新增 M_KHD（航向保持增益），AppParams 变长。
  * 9：2026-11-25 新增 M_DIF（差速限幅比，急弯转不过来时现场调）。
  * 10：2026-11-25 新增 T_GYR（转向环陀螺反馈比例，治缓弯分辨不出差速）。
+ * 11：2026-11-25 新增 M_KPD / M_CSPD 并改默认值：M_KPOS 0.15 → 0.05
+ *     （光电 P 项满偏 15 是差速限幅的 2 倍，弯里一帧就打满，这就是
+ *     L05~L01 连续弯"反打右转"的来源）；T_MAX 12 → 16；
+ *     AppParams 变长，旧记录必须作废。
  * 必须作废旧记录：Settings_Poll 在每次退出平衡时会自动落盘，
  * 所以 Flash 里一定存着上一版的参数。只改 param.c 的默认值不会生效
  * —— 被 Flash 记录盖掉，这一点已经踩过两次。 */
-#define SETTINGS_VERSION  10U
+#define SETTINGS_VERSION  11U
 
 typedef struct {
     uint32_t  magic;

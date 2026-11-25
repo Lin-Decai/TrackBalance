@@ -1067,6 +1067,81 @@ static void test_hybrid_control(void)
     puts("PASS: hybrid heading integral + probe-gap tolerance + honest lost line");
 }
 
+/* 直道/弯道分区（2026-11-25 用户决定）：**所有弯道纯预建图开环，
+ * 只有直道让光电闭环**。判据来自生成器离线标好的 kFullZone 表，
+ * 固件每拍只做一次数组索引。
+ *
+ * 下面两个点在 kFull 里的位置（坐标写死，因为测试不引入 track_path.h ——
+ * 那会把 kFull/kLeft/kRight/kFullOpen 一串静态表整套重复编一遍）：
+ *   WP=100 (970,1201) hd=0.0°   弯道，zone=1，且【不是】kFullOpen 拉直段，
+ *                               所以能证明是新的分区逻辑在起作用；
+ *   WP=20  (647,1951) hd=-138.3° 直道，zone=0。
+ *
+ * 断言：同一个光电输入（线偏右 50），弯道里光电一点都不参与、
+ * 直道里正常参与，并且弯道速度乘上 M_CSPD。 */
+static void test_map_zone_splits_mode(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+    uint32_t t;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;
+    g_params.map_oscale = 1.0f;
+    g_params.map_speed = 6.0f;
+    g_params.map_ld_mm = 180.0f;
+    g_params.map_kpos = 0.05f;
+    g_params.map_kpos_d = 0.0f;
+    g_params.map_khd = 0.0f;
+    g_params.map_kyaw = 0.0f;
+    g_params.map_cspd = 0.5f;
+
+    /* ---------- ① 弯道：光电必须彻底退出 ---------- */
+    Map_Init();
+    Map_SetTrack(0U);
+    Map_SetPose(970, 1201, 0.0f);
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+
+    photo.lost = 0U;
+    photo.pos = 50;                      /* 线明显偏右，光电想出力 */
+    t = 0U;
+    for (uint32_t i = 0U; i < 80U; ++i) {
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    m = Map_Get();
+    assert(m->zone == 1U);               /* 分区表判为弯道 */
+    nearf(m->steer_pos, 0.0f);           /* 光电一项都没进去 */
+    nearf(m->pos_meas, 0.0f);            /* 连测量值都没记录 */
+    nearf(m->lost_mm, 0.0f);             /* 弯道不累计丢线，不会被 1m 上限停车 */
+    assert(m->speed <= 3.1f);            /* 6.0 × M_CSPD(0.5) */
+    assert(m->blocked == 0U);
+    assert(Map_IsRunning() != 0U);
+
+    /* ---------- ② 直道：同一个 pos 立刻恢复闭环 ---------- */
+    Map_RunStop();
+    Map_Init();
+    Map_SetTrack(0U);
+    Map_SetPose(647, 1951, -138.3f);
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+
+    photo.pos = 50;
+    t = 0U;
+    for (uint32_t i = 0U; i < 80U; ++i) {
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    m = Map_Get();
+    assert(m->zone == 0U);               /* 分区表判为直道 */
+    nearf(m->steer_pos, g_params.map_kpos * 50.0f);
+    nearf(m->pos_meas, 50.0f);
+    assert(m->speed > 5.5f);             /* 直道不乘 M_CSPD */
+    puts("PASS: corner zones force open loop, straights keep the photo loop");
+}
+
 /* 混合模式丢线：前 250ms 不减速，之后降到 55%，推算里程超过 1m 才停。 */
 static void test_hybrid_lost_line(void)
 {
@@ -1257,11 +1332,88 @@ static void test_map_rearm_after_finish(void)
 /* 地标对齐：光电看到 Y 口/十字的那一刻，车其实正踩在那个坐标上。
  * 地图要是以为车还在前面 200mm，那 200mm 就是里程算错的量 —— 直接拉过去。
  * 测试路径穿过真实的 J1(1414,2134) 与 J2(2566,1510)。 */
+/* 地标识别的前置资格（2026-11-25 用户要求）：
+ * 只有"上一段直道确实在正中的线上跑稳过"才允许用地标拽位姿。
+ * 这里模拟一段 00100 居中行驶，把资格攒够。 */
+static void arm_landmarks(PhotoState *photo, EncoderState *enc, uint32_t *t)
+{
+    photo->lost = 0U;
+    photo->pos = 0;
+    photo->mask = 0x04U;                 /* 00100：线正中对准 */
+    for (uint32_t i = 0U; i < 40U; ++i) {  /* 400ms > MAP_LM_ARM_MS(300ms) */
+        *t += 10U;
+        Map_Step(photo, enc, 0.0f, *t);
+    }
+}
+
+/* 角点特征分类：同一种"五路压到几路"对应不同地标类型。
+ * 这是 2026-11-25 新增的 120° 折返 / 直角 识别，只测分类，
+ * 真要去拽位姿还需要位姿确实落在对应地标 250mm 内（见固件）。 */
+static void test_landmark_classification(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+    uint32_t t = 0U;
+
+    Param_Init();
+    Map_Init();
+    Map_ClearPath();
+    assert(Map_AddPoint(0, 0) == 1U);
+    assert(Map_AddPoint(2000, 0) == 1U);
+    Map_SetPose(200, 0, 0.0f);
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+
+    photo.lost = 0U;
+    photo.pos = 0;
+
+    photo.mask = 0x0FU;                  /* 01111：4 路 = 十字 */
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
+    assert(Map_Get()->lm_kind == 1U);
+
+    photo.mask = 0x05U;                  /* 00101：两段线中间有洞 = Y 口 */
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
+    assert(Map_Get()->lm_kind == 2U);
+
+    photo.mask = 0x07U;                  /* 11100：外侧 3 路 = 直角 */
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
+    assert(Map_Get()->lm_kind == 4U);
+
+    photo.mask = 0x18U;                  /* 00011：另一侧的直角 */
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
+    assert(Map_Get()->lm_kind == 4U);
+
+    photo.mask = 0x06U;                  /* 01100：中间两路 = 120° 折返 */
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
+    assert(Map_Get()->lm_kind == 3U);
+
+    photo.mask = 0x04U;                  /* 00100：正常正中循迹，不是地标 */
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
+    assert(Map_Get()->lm_kind == 0U);
+
+    /* 单路偏出（01000）刻意不收：正常循迹时最常见的读数之一，
+     * 收进来会让 21 个角点成天误触发。 */
+    photo.mask = 0x02U;
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
+    m = Map_Get();
+    assert(m->lm_kind == 0U);
+    puts("PASS: landmark masks split cross / Y / 120deg / right angle");
+}
+
 static void test_map_landmark_fix(void)
 {
     PhotoState photo = {0};
     EncoderState enc = {0};
     const MapStatus *m;
+    uint32_t t = 0U;
 
     Param_Init();
     g_params.map_cpm = 1.0f;
@@ -1283,14 +1435,18 @@ static void test_map_landmark_fix(void)
     Map_SetPose(1614, 2134, 0.0f);
     Map_SetMode(MAP_HYBRID);
     assert(Map_RunStart() == 0U);
-    photo.lost = 0U;
+    /* 先沿正中线跑稳 400ms，攒够"跑正了"的资格 */
+    arm_landmarks(&photo, &enc, &t);
+    assert(Map_Get()->lm_armed == 1U);
     photo.mask = 0x0FU;              /* 11110：4 路全压 = 十字 */
     /* 单帧不算数：第一拍只累计去抖计数 */
-    Map_Step(&photo, &enc, 0.0f, 100U);
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
     m = Map_Get();
     nearf(m->x_mm, 1614.0f);
     /* 第二拍才允许对齐 */
-    Map_Step(&photo, &enc, 0.0f, 110U);
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
     m = Map_Get();
     assert(m->lm_fix > 150.0f && m->lm_fix < 250.0f);
     assert(m->x_mm > 1380.0f && m->x_mm < 1450.0f);
@@ -1300,8 +1456,10 @@ static void test_map_landmark_fix(void)
     {
         float x_before = m->x_mm;
 
-        Map_Step(&photo, &enc, 0.0f, 120U);
-        Map_Step(&photo, &enc, 0.0f, 130U);
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
         m = Map_Get();
         nearf(m->x_mm, x_before);
     }
@@ -1317,10 +1475,12 @@ static void test_map_landmark_fix(void)
     Map_SetPose(2366, 1510, 180.0f);
     Map_SetMode(MAP_HYBRID);
     assert(Map_RunStart() == 0U);
-    photo.lost = 0U;
+    arm_landmarks(&photo, &enc, &t);
     photo.mask = 0x05U;              /* 01100 反过来：两段线、中间有洞 = Y 口 */
-    Map_Step(&photo, &enc, 0.0f, 200U);
-    Map_Step(&photo, &enc, 0.0f, 210U);
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
     m = Map_Get();
     assert(m->lm_fix > 150.0f && m->lm_fix < 250.0f);
     assert(m->x_mm > 2530.0f && m->x_mm < 2600.0f);
@@ -1337,23 +1497,50 @@ static void test_map_landmark_fix(void)
     Map_SetPose(1414, 1650, 270.0f);          /* 左侧边靠下：离 J1 约 484mm */
     Map_SetMode(MAP_HYBRID);
     assert(Map_RunStart() == 0U);
-    photo.lost = 0U;
+    arm_landmarks(&photo, &enc, &t);
     photo.mask = 0x0FU;
     for (uint32_t k = 1U; k <= 6U; ++k) {
-        Map_Step(&photo, &enc, 0.0f, 400U + (k * 10U));
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
     }
     m = Map_Get();
     nearf(m->x_mm, 1414.0f);
     nearf(m->y_mm, 1650.0f);
     nearf(m->lm_fix, 0.0f);
 
+    /* ④' 没跑正就不许认：同样的十字位图，但车一直没在正中跑过，
+     * 位姿必须一动不动。这是 2026-11-25 用户要求的那个前提。 */
+    Map_Init();
+    Map_ClearPath();
+    assert(Map_AddPoint(1414, 2134) == 1U);
+    assert(Map_AddPoint(2566, 2134) == 1U);
+    assert(Map_AddPoint(2566, 1510) == 1U);
+    assert(Map_AddPoint(1414, 1510) == 1U);
+    assert(Map_AddPoint(1414, 2134) == 1U);
+    Map_SetPose(1614, 2134, 0.0f);
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+    photo.lost = 0U;
+    photo.pos = 60;                  /* 线一直偏着 = 没跑正 */
+    photo.mask = 0x0FU;
+    for (uint32_t k = 1U; k <= 30U; ++k) {
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    m = Map_Get();
+    assert(m->lm_armed == 0U);
+    nearf(m->x_mm, 1614.0f);
+    nearf(m->lm_fix, 0.0f);
+
     /* ⑤ 关闭地图模式时地标不许动位姿 */
+    photo.pos = 0;
     Map_SetMode(MAP_OFF);
     Map_SetPose(2366, 1510, 180.0f);
-    Map_Step(&photo, &enc, 0.0f, 300U);
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
     m = Map_Get();
     nearf(m->x_mm, 2366.0f);
-    puts("PASS: landmark (cross / Y) resyncs the map pose by the measured offset");
+    puts("PASS: landmark resync needs a straight-line run first (cross / Y / 4x)");
 }
 
 int main(void)
@@ -1376,8 +1563,10 @@ int main(void)
     test_map_curve_speed();
     test_map_lap_calibration();
     test_hybrid_control();
+    test_map_zone_splits_mode();
     test_hybrid_lost_line();
     test_hybrid_steer_cap();
+    test_landmark_classification();
     test_map_landmark_fix();
     test_map_rearm_after_finish();
     puts("All host checks passed; physical vehicle behavior remains unverified.");
