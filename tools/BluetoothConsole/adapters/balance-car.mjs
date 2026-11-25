@@ -81,7 +81,7 @@ const PARAM_KEYS = [
   "TURN", "T_KI", "T_KD", "T_IMAX", "T_MAX",
   "PZERO", "PSIGN", "PAXIS", "GB", "YB",
   "M_CPM", "M_TRACK", "M_LD", "M_KFF", "M_KYAW", "M_KPOS", "M_SPEED", "M_OSCALE",
-  "M_ALAT", "M_SPEEDMIN", "M_KHD",
+  "M_ALAT", "M_SPEEDMIN", "M_KHD", "M_DIF",
   "R_SPEED", "R_RADIUS", "R_COOL", "R_TMO", "R_STRAIGHT", "SRC", "VER",
 ];
 const LINE_KEYS = [
@@ -527,6 +527,9 @@ const mapParameters = [
   /* 混合模式专用。光电模式没有航向基准，只能把偏航角速度积分成"转角"，
    * 到 00100 时反转回正；混合模式有地图切向，航向误差是绝对量，用这一项。 */
   parameter("M_KHD", "航向保持（混合模式）", 0, 1, 0.01),
+  /* 急弯转不过来先动这个：目标速差 ≤ 速度 × M_DIF。
+   * 调大 = 内轮反转更多、弯更紧；代价是刮擦打滑更狠。 */
+  parameter("M_DIF", "差速限幅比（急弯转不过来就加大）", 0.5, 2.5, 0.05),
   parameter("M_SPEED", "地图基础速度", 0, 40, 0.5, "计数/10ms"),
   /* 按路径曲率限速：v = sqrt(M_ALAT / κ_path)。调大 = 弯里更快。 */
   /* v=sqrt(M_ALAT/κ)：调【小】弯道更慢，调大弯道更快（开方关系，不是线性） */

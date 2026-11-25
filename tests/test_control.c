@@ -551,29 +551,46 @@ static void test_map_track(void)
         phy.active = 3U;
         phy.mask = 0x0E;
 
+        /* 用一条直线段测：弯道里光电是被 MAP_PHOTO_KAPPA_GATE 关掉的，
+         * 拿弯道测会测不到东西。直线 y=0，左法向 = +Y。 */
         Map_Init();
         Map_ClearPath();
-        Map_SetTrack(1U);
-        Map_SetPose(302, 1324, 270.0f);   /* 小图左边缘，朝 -Y；该处左法向是 +X */
+        Map_AddPoint(0, 0);
+        Map_AddPoint(1000, 0);
+        Map_AddPoint(2000, 0);
+        Map_SetPose(500, 0, 0.0f);
         Map_SetMode(MAP_HYBRID);
         Map_RunStart();
         for (uint32_t k = 0U; k < 20U; ++k) {
             Map_Step(&phy, &enc, 0.0f, 2000U + (k * 10U));
         }
         m = Map_Get();
-        assert(m->x_mm > 320.0f);          /* 位姿应往左（+X）挪 */
+        assert(m->y_mm > 8.0f);            /* 位姿被拉向 +Y（车在线的左侧） */
+        assert(m->y_mm < 20.0f);
+        {
+            for (uint32_t k = 20U; k < 200U; ++k) {
+                Map_Step(&phy, &enc, 0.0f, 2000U + (k * 10U));
+            }
+            m = Map_Get();
+            /* 收敛到 pos×MAP_POS_MM = 50×0.25 = 12.5mm 就停住。
+             * 老写法（每拍无脑加 KPOSE×pos）在这里会一路涨到几千毫米 ——
+             * 2026-11-25 实车就是被它把位姿推下赛道的。 */
+            assert(m->y_mm > 11.0f && m->y_mm < 14.0f);
+        }
 
         Map_Init();
         Map_ClearPath();
-        Map_SetTrack(1U);
-        Map_SetPose(302, 1324, 270.0f);
+        Map_AddPoint(0, 0);
+        Map_AddPoint(1000, 0);
+        Map_AddPoint(2000, 0);
+        Map_SetPose(500, 0, 0.0f);
         Map_SetMode(MAP_OPEN);
         Map_RunStart();
         for (uint32_t k = 0U; k < 20U; ++k) {
             Map_Step(&phy, &enc, 0.0f, 3000U + (k * 10U));
         }
         m = Map_Get();
-        nearf(m->x_mm, 302.0f);            /* 纯开环不能被光电拖动 */
+        nearf(m->y_mm, 0.0f);              /* 纯开环不能被光电拖动 */
     }
 
     puts("PASS: map odometry integration, steer sign and yaw damping sign");

@@ -506,6 +506,14 @@ static void comm_set(const char *arg)
             return;
         }
         g_params.map_kpos = v;
+    } else if (strcmp(key, "M_DIF") == 0) {
+        /* 差速限幅比：目标速差 ≤ 平均速度 × 它。
+         * 调大 = 急弯更有力（内轮反转更多），代价是刮擦/打滑更狠。 */
+        if (v < 0.5f || v > 2.5f) {
+            Comm_SendText("ERR M_DIF 0.5..2.5\r\n");
+            return;
+        }
+        g_params.map_dif = v;
     } else if (strcmp(key, "M_KHD") == 0) {
         /* 混合模式航向保持增益（counts/10ms 每 1°）。
          * 0 = 关闭，退回"只看光电"。太大直道会左右摆。 */
@@ -645,9 +653,9 @@ static void comm_command(const char *text)
                        (double)g_params.map_kyaw, (double)g_params.map_kpos, (double)g_params.map_kpose,
                        (double)g_params.map_speed, (double)g_params.map_oscale);
         (void)snprintf(msg, sizeof(msg),
-                       "PARAM M_ALAT=%.0f M_SPEEDMIN=%.2f M_KHD=%.3f\r\n",
+                       "PARAM M_ALAT=%.0f M_SPEEDMIN=%.2f M_KHD=%.3f M_DIF=%.2f\r\n",
                        (double)g_params.map_alat, (double)g_params.map_speed_min,
-                       (double)g_params.map_khd);
+                       (double)g_params.map_khd, (double)g_params.map_dif);
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
                        "PARAM R_SPEED=%.1f R_RADIUS=%.0f R_COOL=%u "

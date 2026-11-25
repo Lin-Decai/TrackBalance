@@ -92,7 +92,7 @@ static float cos_deg(float d)
  * 转 90 度要跑 2 米，于是越转越偏、最后绕一圈。
  * 放到 1.3 -> 上限 7.4，削掉打滑后实际约 300mm，能过直角。
  * 代价：内轮会短暂反转，靠平衡环自己扛；S_MAX 已降到 8，风险可控。 */
-#define MAP_DIF_RATIO 1.3f
+/* 差速限幅比已改成运行时可调 M_DIF（急弯转不过来时用户要能现场调）。 */
 
 /* 曲率上限：半径不小于 250mm。
  * 实测 Ld=80 时，偏 100mm 就能算出 κ=0.031（半径 32mm），换算成速差要 ±22，
@@ -143,11 +143,20 @@ static float cos_deg(float d)
  * 航向偏差的修正量（κ = κ_path + 2e/Ld² + 2θ/Ld），再叠加光电就是同一个
  * 误差纠了两遍，增益算不清、弯道处互相打架。 */
 #define MAP_POS_DEAD      20.0f   /* pos 死区：只有线居中（00100 类）才置零 */
+/* pos 的量纲换算：pos 的单位是"传感器间距"，±100 = ±2 个间距。
+ * 五路 TCRT5000 的间距约 12mm，所以每个 pos 单位约 0.25mm（±100 ≈ ±25mm）。
+ * 这个值只影响位姿修正的【量程】：偏小只会让位姿的稳态横向偏移按比例缩，
+ * 不会发散（修正已经是闭环的）。真要准，把车摆成线压在最外侧探头上量一下。 */
+#define MAP_POS_MM         0.25f
 #define MAP_KPOS_D        0.06f   /* 光电偏差的 D 项，抑制左右摆 */
 /* 航向保持的启用门限：路径曲率小于这个才认为"地图切向可信"。
  * 地图轨迹在直角处被平滑成了圆弧（R≈80~150mm），弯道里的切向是个中间角，
  * 拿它当目标会把车往错的方向扳 —— 所以弯道里门控关掉，只靠光电。 */
 #define MAP_HD_KAPPA_GATE 0.0025f /* 1/mm，约 R > 400mm */
+/* 航向保持还要求"线基本居中"。原来卡死 e==0（只有 pos 恰好为 0 才算），
+ * 实测直道上 pos 大多数时间是 ±25/±50，结果这一项几乎一次都没生效 ——
+ * 用户反馈"看不到 00100 回正的现象"就是这个原因。放宽到 ±30（约半个探头）。 */
+#define MAP_HD_POS_MAX   30.0f
 /* 前馈权重随路径曲率衰减：直道 1.0，角点区 0.4。
  * 地图轨迹在直角处被平滑成 R≈80~150mm 的圆弧，实地是直角 ——
  * 弯里地图的曲率既偏大又偏早，全权重会和光电打架；直道地图完全可信。
@@ -266,6 +275,7 @@ static float    s_lm_fix;              /* 上一次地标修正量 mm（诊断�
 static uint8_t  s_photo_ctrl;          /* 1 = 本拍不在弯道里，光电可以参与控制 */
 static uint8_t  s_photo_ctrl_prev;
 static uint8_t  s_dskip;                /* 1 = 这一拍跳过光电 D 项 */
+static uint8_t  s_seg_open;             /* 1 = 当前在"拉直的开环段"上 */
 /* 每段的单位切向（×100 存 int8），按【行驶方向】算，与 map_pt 同序。
  * 只在选路径 / 改路径时构建一次，Map_Step 里只做乘加，开销可忽略。 */
 static int8_t   s_tx[MAP_TAN_MAX];
@@ -557,6 +567,21 @@ static void map_lap_calibrate(void)
 static float map_dir_dot(uint16_t k, float c, float sn)
 {
     return ((c * (float)s_tx[k]) + (sn * (float)s_ty[k])) * 0.01f;
+}
+
+/* 这一段是不是"拉直的开环段"（kFullOpen，由 round_corners.py 生成）。
+ *
+ * 2026-11-25：M03~M07 / M09~M14 / M20~M25 是连续 120° 折返，本车实际最小
+ * 转弯半径约 300mm，压不住线、一进就丢线。用户决定这几段把路径拉直、开环
+ * 冲过去。既然是直着穿过折返的黑带，中途会横穿好几道线 —— 这时候让光电
+ * 参与转向反而会把车拧出去，所以这几段（以及紧随其后的几段过渡）强制关掉
+ * 光电与地标检测，纯靠预建图。 */
+static uint8_t map_seg_open(uint16_t seg)
+{
+    if ((s_path != kFull) || (seg >= (uint16_t)sizeof(kFullOpen))) {
+        return 0U;
+    }
+    return (kFullOpen[seg] != 0U) ? 1U : 0U;
 }
 
 /* 找路径上离当前位姿最近的点。窗口优先（±MAP_SEARCH_WIN 段），
@@ -1086,17 +1111,25 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
      * 关键点：丢线**不是故障**，是混合模式必须能扛的常态 ——
      * 光电看不到线时，预建图就是唯一的先验，继续按地图走才对。 */
     {
-        uint8_t ok = ((s_st.mode == MAP_HYBRID) && (photo != 0) &&
-                      (photo->lost == 0U)) ? 1U : 0U;
+        uint8_t ok;
+        /* 用上一拍的段号判断"是不是在拉直的开环段"：一拍滞后（10ms、
+         * 车只走 1~2mm）对门控没有影响。 */
+        s_seg_open = map_seg_open(s_st.wp);
 
-        s_photo_ok = ok;
-        if (ok != 0U) {
+        /* 开环段上本来就不指望看到线（车是直着横穿折返黑带的），
+         * 这里的丢线计时不能累计 —— 否则跑两段就被 1m 上限判停车。 */
+        ok = ((s_st.mode == MAP_HYBRID) && (photo != 0) &&
+              (photo->lost == 0U)) ? 1U : 0U;
+
+        s_photo_ok = ((ok != 0U) && (s_seg_open == 0U)) ? 1U : 0U;
+        if (s_photo_ok != 0U) {
             if (s_lost_ms > 0U) {
                 s_rec_ms = MAP_RECOVER_MS;   /* 刚找回线：进入航向优先窗口 */
             }
             s_lost_ms = 0U;
             s_lost_mm = 0.0f;
-        } else if ((s_run != 0U) && (s_st.mode == MAP_HYBRID)) {
+        } else if ((s_run != 0U) && (s_st.mode == MAP_HYBRID) &&
+                   (s_seg_open == 0U)) {
             uint16_t step = (uint16_t)dt;
             if (s_lost_ms < (60000U - step)) {
                 s_lost_ms = (uint16_t)(s_lost_ms + step);
@@ -1118,7 +1151,8 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             float kap = (s_st.kappa_path < 0.0f)
                       ? -s_st.kappa_path : s_st.kappa_path;
 
-            s_photo_ctrl = (kap < MAP_PHOTO_KAPPA_GATE) ? 1U : 0U;
+            s_photo_ctrl = ((kap < MAP_PHOTO_KAPPA_GATE) && (s_seg_open == 0U))
+                         ? 1U : 0U;
             /* 刚从弯道切回直道：光电重新接入的第一拍不要打 D 项。
              * 弯道里 e 一直没更新，差分会在这一拍炸出一个假的大值。 */
             if ((s_photo_ctrl != 0U) && (s_photo_ctrl_prev == 0U)) {
@@ -1228,7 +1262,10 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
          * 本拍的曲率/前视点就按校准后的位置算。 */
         if ((s_lm_pending != 0U) && (s_run != 0U)) {
             s_lm_pending = 0U;
-            if (map_landmark_fix(s_lm_pending_kind, seg, cx, cy) != 0U) {
+            /* 拉直的开环段上会横穿好几道黑带，"4~5 路全压"是常态，
+             * 不能拿来当地标用。 */
+            if ((map_seg_open(seg) == 0U) &&
+                (map_landmark_fix(s_lm_pending_kind, seg, cx, cy) != 0U)) {
                 map_find_nearest(&seg, &seg_t, &cx, &cy);
             }
         }
@@ -1237,15 +1274,25 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             const int16_t *pa = map_pt(seg);
             const int16_t *pb = map_pt((uint16_t)(seg + 1U));
 
-            /* ---------- ① 位姿修正（只有混合模式）----------
-             * 光电测到的横向偏差 pos 不只是"该往哪打方向"，它同时说明
-             * 【地图的位姿错了多少】。这里沿路径法线把位姿拉回真实位置，
-             * 否则地图按错误的位姿算前馈，和光电的修正会互相抵消、谁也不认账。
+            /* ---------- ① 位姿修正（只有混合模式、且不在弯道里）----------
+             * 目的：让推算位姿的【横向偏移】跟真实车对齐，否则可视化里的点
+             * 和真实位置对不上，pure pursuit 的横向误差也是假的。
              *
-             * pos > 0 = 线在车的右侧 -> 说明车实际在线的【左侧】。
-             * 而地图以为车在线上 -> 位姿要往【左】挪回真实位置。
-             * 路径左法向 = 切向逆时针转 90 度 = (-ey, ex)。
-             * 于是 sigma = +KPOSE * pos，沿左法向平移。 */
+             * ⚠ 2026-11-25 修：老写法是
+             *       sigma = KPOSE × pos;  每拍都加
+             *   它等于给位姿接了一个【积分器】：只要光电还测到偏差，位姿就一直
+             *   往同一个方向挪，跟位姿自己现在在哪儿完全无关。pos=50 时每拍
+             *   5mm，10ms 一拍就是 500mm/s，几秒钟就把点推出赛道 ——
+             *   实测 2026-11-25 10:06：车在 M34→M35 直道（HD≈180°），
+             *   左法向正好是 -Y，位姿被一路往 -Y 推（可视化里"点莫名下移"），
+             *   随后最近点从 WP=296 跳到 337，进度彻底崩掉。
+             *
+             * 正确写法是闭环：把【位姿自己的横向偏移】拉向【光电测到的偏移】，
+             *   偏差 = 测量值 − 位姿当前值，乘增益，差收敛了就自动停。
+             * pos > 0 = 线在车的右侧 -> 车在线的左侧 -> 沿路径左法向的偏移为正。
+             * 左法向 = 切向逆时针转 90° = (-ey, ex)。
+             * 注意 MAP_POS_MM 是"每个 pos 单位对应多少毫米"，由光电板间距决定，
+             * 只有量程意义：值不准只会让位姿的稳态偏移按比例缩一点，不会发散。 */
             if ((s_st.mode == MAP_HYBRID) && (photo != 0) && (photo->lost == 0U) &&
                 (s_photo_ctrl != 0U) && (g_params.map_kpose > 0.0f)) {
                 float ex = (float)pb[0] - (float)pa[0];
@@ -1254,14 +1301,14 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 if (len > 0.5f) {
                     float nx = -ey / len;          /* 左法向 x */
                     float ny = ex / len;           /* 左法向 y */
-                    float sigma = g_params.map_kpose * (float)photo->pos;
-                    s_x += nx * sigma;
-                    s_y += ny * sigma;
-                    s_st.pose_corr = sigma;
-                    /* 位姿沿法线挪了，最近点理论上会变一点点。这里不重新搜：
-                     * 每拍的修正量只有 KPOSE·pos ≈ 5~10mm，下一拍的窗口搜索
-                     * 自然会收敛过去。原来这里"重算"了一遍，但用的还是同一组
-                     * seg/seg_t，等于什么都没做 —— 删掉免得误导。 */
+                    float d_pose = ((s_x - cx) * nx) + ((s_y - cy) * ny);
+                    float d_meas = (float)photo->pos * MAP_POS_MM;
+                    float corr = g_params.map_kpose * (d_meas - d_pose);
+                    s_x += nx * corr;
+                    s_y += ny * corr;
+                    s_st.pose_corr = corr;
+                    /* 位姿沿法线挪了，最近点理论上会变一点点。每拍修正量已经
+                     * 被 (d_meas-d_pose) 限住，下一拍的窗口搜索自然跟上。 */
                     s_st.x_mm = s_x;
                     s_st.y_mm = s_y;
                 }
@@ -1474,7 +1521,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                     {
                         float kap = (s_st.kappa_path < 0.0f)
                                   ? -s_st.kappa_path : s_st.kappa_path;
-                        if ((e == 0.0f) && (s_rec_ms == 0U) &&
+                        if (((e < MAP_HD_POS_MAX) && (e > -MAP_HD_POS_MAX)) && (s_rec_ms == 0U) &&
                             (kap < MAP_HD_KAPPA_GATE) && (seg < MAP_TAN_MAX)) {
                             float vx = (float)s_tx[seg] * 0.01f;
                             float vy = (float)s_ty[seg] * 0.01f;
@@ -1564,7 +1611,11 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             }
 
             /* ---------- 限幅：差速不能超过平均速度，否则内轮反转 ---------- */
-            steer = clampf(steer, -speed * MAP_DIF_RATIO, speed * MAP_DIF_RATIO);
+            {
+                float dif = (g_params.map_dif > 0.5f) ? g_params.map_dif : 0.5f;
+
+                steer = clampf(steer, -speed * dif, speed * dif);
+            }
 
             s_st.steer = steer;
             s_st.speed = speed;

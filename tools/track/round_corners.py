@@ -105,6 +105,63 @@ def build_loop(core, sigma, spacing, pins):
     return list(pts) + [pts[0]]
 
 
+def apply_straight_sections(nodes, order, sections):
+    """把 [起点, 终点] 之间的中间节点投影到弦上 —— 这段在路径里就变成直线。
+
+    用途（2026-11-25）：M03~M07 / M09~M14 / M20~M25 是连续 120° 折返，
+    本车（轮距 195mm、实际最小半径 ~300mm）在这些地方根本压不住线，
+    而且一进就丢线。用户决定这几段直接开环跑直线，不再尝试循迹。
+    只改"喂给固件的路径"，track.json 里的真实节点坐标一个都不动。
+    """
+    chords = []
+    for a, b in sections:
+        if a not in order or b not in order:
+            print("  警告：直线段端点 %s/%s 不在主环节点里，跳过" % (a, b))
+            continue
+        ia, ib = order.index(a), order.index(b)
+        if ia > ib:
+            ia, ib = ib, ia
+            a, b = b, a
+        ax, ay = nodes[a][0] * 1000.0, nodes[a][1] * 1000.0
+        bx, by = nodes[b][0] * 1000.0, nodes[b][1] * 1000.0
+        ex, ey = bx - ax, by - ay
+        den = ex * ex + ey * ey
+        if den < 1.0:
+            continue
+        for k in range(ia + 1, ib):
+            nm = order[k]
+            px, py = nodes[nm][0] * 1000.0, nodes[nm][1] * 1000.0
+            t = (((px - ax) * ex) + ((py - ay) * ey)) / den
+            t = min(1.0, max(0.0, t))
+            nodes[nm] = [(ax + (t * ex)) / 1000.0, (ay + (t * ey)) / 1000.0]
+        chords.append(((ax, ay), (bx, by)))
+        print("  拉直 %s -> %s：%d 个中间节点投影到弦上，弦长 %.0fmm"
+              % (a, b, ib - ia - 1, math.hypot(ex, ey)))
+    return chords
+
+
+def mark_open_points(points, chords, tol=30.0):
+    """标出落在"拉直段"上的采样点。这些点固件里要当【纯开环】处理：
+    光电不参与转向 —— 车是直着开过去的，会横穿好几道黑带，让光电乱纠反而更糟。"""
+    flags = []
+    for x, y in points:
+        hit = 0
+        for (ax, ay), (bx, by) in chords:
+            ex, ey = bx - ax, by - ay
+            den = ex * ex + ey * ey
+            if den < 1e-9:
+                continue
+            t = (((x - ax) * ex) + ((y - ay) * ey)) / den
+            if t < -0.03 or t > 1.03:
+                continue
+            t = min(1.0, max(0.0, t))
+            if math.hypot(x - (ax + (t * ex)), y - (ay + (t * ey))) < tol:
+                hit = 1
+                break
+        flags.append(hit)
+    return flags
+
+
 def emit_c_header(loops, prefix=""):
     out = ["/* 由 tools/track/round_corners.py 自动生成，不要手改。",
            " * 源数据 tools/track/track.json，单位 mm。尖角已平滑成圆弧，",
@@ -122,6 +179,13 @@ def emit_c_header(loops, prefix=""):
         for x, y in pts:
             out.append("    {%5d,%5d}," % (int(round(x)), int(round(y))))
         out.append("};")
+        if "open" in lp:
+            out.append("/* 1 = 拉直的开环段：光电不参与转向 */")
+            out.append("static const uint8_t %s%sOpen[%d] = {" % (prefix, lp["c_name"], len(pts)))
+            fl = lp["open"]
+            for i in range(0, len(fl), 40):
+                out.append("    " + ",".join(str(int(v)) for v in fl[i:i + 40]) + ",")
+            out.append("};")
         out.append("")
     out.append("#endif /* TRACK_PATH_" + (prefix or "MAIN") + "_H */")
     return "\n".join(out) + "\n"
@@ -171,6 +235,17 @@ def main():
     with io.open(args.track, encoding="utf-8") as f:
         data = json.load(f)
     nodes = data["nodes"]
+
+    # 拉直段（可选）：只改喂给固件的路径，不改 track.json 里的真实坐标。
+    # nodes_true 留给上位机画"真实黑带"背景，两个坐标系不能混。
+    nodes_true = {k: list(v) for k, v in nodes.items()}
+    chords = []
+    if "straight_sections" in data:
+        print("拉直段：")
+        chords = apply_straight_sections(nodes, data["loops"][0]["nodes"],
+                                         data["straight_sections"])
+    else:
+        print("拉直段：无")
 
     # J1/J2 交点坐标：平滑时钉住，避免环岛与主线脱开
     pins = [(nodes[n][0] * 1000.0, nodes[n][1] * 1000.0)
@@ -239,6 +314,9 @@ def main():
         full_pts.append(full_pts[0])
     full = {"id": "full", "label": "完整一圈", "c_name": "kFull",
             "points": full_pts}
+    if chords:
+        full["open"] = mark_open_points(full_pts, chords)
+        print("开环段占 %d / %d 个采样点" % (sum(full["open"]), len(full["open"])))
 
     loops_out = [full] + [lp for lp in loops if lp["id"] in ("left", "right")]
     # 上位机画两张图：大赛道（完整一圈）和小赛道。主环/环岛的单独曲线会和
@@ -256,7 +334,7 @@ def main():
     with io.open(JS_TRACK, "w", encoding="utf-8", newline="\n") as f:
         js = emit_js([{"id": "big", "label": "大赛道", "points": full["points"]}, small])
         # 原始折线（未平滑）+ 节点名：上位机当黑色背景画，节点名用来沟通"在哪个位置"
-        raw_core = [nodes[n] for n in data["loops"][0]["nodes"]]
+        raw_core = [nodes_true[n] for n in data["loops"][0]["nodes"]]
         raw_pts = [[round(x, 4), round(y, 4)] for x, y in raw_core]
         js += chr(10) + "/* 原始折线（未平滑，纯背景）：帮助对照平滑线改了多少 */" + chr(10)
         # 三条环线各自的原始折线（主环 + 左右环岛），上位机按当前图源显示
@@ -268,7 +346,7 @@ def main():
             return "[" + ", ".join("[%s, %s]" % (round(x, 4), round(y, 4)) for x, y in pts) + "]"
 
         def raw_loop(idx):
-            return fmt_ring([nodes[n] for n in data["loops"][idx]["nodes"]])
+            return fmt_ring([nodes_true[n] for n in data["loops"][idx]["nodes"]])
 
         js += "export const sharpBig = [" + ", ".join(
             raw_loop(i) for i in range(min(3, len(data["loops"])))) + "];" + chr(10)
@@ -281,7 +359,7 @@ def main():
         for li in range(min(3, len(data["loops"]))):
             for n in data["loops"][li]["nodes"]:
                 corners_big.append('{ name: "%s", x: %s, y: %s }'
-                                   % (n, round(nodes[n][0], 4), round(nodes[n][1], 4)))
+                                   % (n, round(nodes_true[n][0], 4), round(nodes_true[n][1], 4)))
         js += "export const cornersBig = [" + ", ".join(corners_big).replace('"', chr(34)) + "];" + chr(10)
         corners_small = ['{ name: "%s", x: %s, y: %s }'
                          % (n, round(small_data["nodes"][n][0], 4), round(small_data["nodes"][n][1], 4))

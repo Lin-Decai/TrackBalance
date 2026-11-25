@@ -267,9 +267,15 @@ void Balance_SpeedStep(float speed_l, float speed_r)
     float ave_raw = (speed_l + speed_r) * 0.5f;
     float dif_raw = speed_l - speed_r;
     if (!s_filt_init) { s_ave_f = ave_raw; s_dif_f = dif_raw; s_filt_init = 1U; }
-    /* 2026-11-24 排查：暂时关掉滤波（alpha=1 等于不滤波），确认它是不是"使能就冲"的原因 */
-    s_ave_f = ave_raw;
-    s_dif_f = dif_raw;
+    /* 2026-11-25 恢复滤波。11-24 排查"使能就冲"时把它关掉了（alpha=1），
+     * 之后忘了恢复 —— 后果是速度环直接吃 50ms 窗口的原始编码器速度。
+     * 实测（2026-11-25 10:16 日志）：轮速实测均值 4.8、标准差 4.7，
+     * 27% 的样本 ≤0（车轮真的在反转），目标倾角在 ±8° 之间反复顶限幅，
+     * 车就是"一抖一抖前后震荡着往前蠕动"。
+     * 关着滤波时速度环等于在一根 3Hz 的振子上闭环，相位滞后够把
+     * 负反馈变成正反馈，所以这一步是必须的。 */
+    s_ave_f = (0.7f * s_ave_f) + (0.3f * ave_raw);
+    s_dif_f = (0.7f * s_dif_f) + (0.3f * dif_raw);
     float ave_speed = s_ave_f;
     float dif_speed = s_dif_f;
 
