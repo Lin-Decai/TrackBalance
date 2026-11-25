@@ -310,13 +310,31 @@ def build_checkpoints(smoothed, raw_core, full_pts, max_dev=6.0, min_gap=150.0):
         if all(math.hypot(x - ox, y - oy) >= min_gap for ox, oy in out):
             out.append((x, y))
 
-    # 吸附到 kFull，固件按段号索引
+    # 吸附到 kFull，固件按段号索引；同时算出"往黑带那边打"的转向符号。
+    # 平滑线在顶点处是往弯心切的，所以黑带几乎总在平滑线的【外侧】。
+    # sgn = +1 表示要 steer > 0（右打）才朝黑带靠，-1 反之。
     snapped = []
     for x, y in out:
         best = min(range(len(full_pts)),
-                   key=lambda k: (full_pts[k][0] - x) ** 2 + (full_pts[k][1] - y) ** 2)
-        snapped.append((int(round(full_pts[best][0])),
-                        int(round(full_pts[best][1])), best))
+                   key=lambda j: (full_pts[j][0] - x) ** 2 + (full_pts[j][1] - y) ** 2)
+        bx, by = full_pts[best]
+        rbest = 1e18
+        rx = ry = 0.0
+        for i in range(len(pts) - 1):
+            ax_, ay_ = pts[i]
+            bx_, by_ = pts[i + 1]
+            ex, ey = bx_ - ax_, by_ - ay_
+            den = ex * ex + ey * ey
+            t = 0.0 if den < 1e-9 else max(0.0, min(1.0, (((bx - ax_) * ex) + ((by - ay_) * ey)) / den))
+            px_, py_ = ax_ + (t * ex), ay_ + (t * ey)
+            d = (bx - px_) ** 2 + (by - py_) ** 2
+            if d < rbest:
+                rbest, rx, ry = d, px_, py_
+        nxt = full_pts[(best + 1) % len(full_pts)]
+        tx_, ty_ = nxt[0] - bx, nxt[1] - by
+        left = (-ty_) * (rx - bx) + tx_ * (ry - by)
+        sgn = -1 if left > 0 else 1
+        snapped.append((int(round(bx)), int(round(by)), best, sgn))
     return snapped
 
 
@@ -426,10 +444,10 @@ def emit_c_header(loops, prefix=""):
         if "cp" in lp:
             out.append("/* 环岛相切点 {x, y, seg}：黑带（原始折线）与平滑线贴合的地方。")
             out.append(" * 车跑到这里时，循迹正常的话五路应该报 00100。 */")
-            out.append("static const int16_t %s%sCp[%d][3] = {"
+            out.append("static const int16_t %s%sCp[%d][4] = {"
                        % (prefix, lp["c_name"], len(lp["cp"])))
-            for x, y, sg in lp["cp"]:
-                out.append("    {%5d,%5d,%3d}," % (x, y, sg))
+            for x, y, sg, sn in lp["cp"]:
+                out.append("    {%5d,%5d,%3d,%3d}," % (x, y, sg, sn))
             out.append("};")
         out.append("")
     out.append("#endif /* TRACK_PATH_" + (prefix or "MAIN") + "_H */")

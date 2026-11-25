@@ -245,7 +245,12 @@ static float cos_deg(float d)
  *   全白 00000                    → 彻底跑偏。弯道里跑偏几乎总是跑外，
  *                                   往弯心补，力度随丢线时间增长
  * 只在这几个窗口里动作，其余路段完全不动 —— 不会变成"弯道里偷偷开环"。 */
-#define MAP_CP_WIN       3U     /* 相切点前后各几段（1 段约 50mm）算在窗口内 */
+/* 相切点前后各几段（1 段约 50mm）算在窗口内。
+ * 2026-11-25 从 3 改成 8：相切点落在每条边的中段（seg 314/319/325/0），
+ * 顶点 L01 在 seg 333 —— ±3 只覆盖到 328，329~341 整段是盲区，
+ * 正是车全白（B=00 连续 12 秒）切内道的地方。±8 之后相邻窗口首尾相接，
+ * 两个环岛被连续覆盖。 */
+#define MAP_CP_WIN       8U
 #define MAP_CP_DEAD      12     /* |pos| 小于这个算 00100，不干预 */
 
 /* 地标类型，和 kFullLm 的第三列对应，也用于 map_landmark_kind 的返回值 */
@@ -333,6 +338,11 @@ static uint8_t  s_lm_armed;            /* 1 = 上一段直道确实在正中的�
 static uint16_t s_lm_arm_ms;           /* 直道居中累计时间 ms */
 static uint8_t  s_seeing;              /* 1 = 本拍光电真的看到线（未经探头间隙保持） */
 static uint8_t  s_cp_win;              /* 1 = 位姿在某个环岛相切点的窗口内 */
+static uint8_t  s_cp_idx;              /* 命中的相切点下标 + 1（0 = 没命中） */
+/* 连续"真全白"的时长（ms），弯道里也照常累加。
+ * 不能用 s_lost_ms / s_lost_mm —— 那两个在弯道/拉直段里是冻结的
+ * （故意不累计，否则 1m 连续弯会被判停车），拿来做纠偏力度只会恒为 0。 */
+static uint16_t s_blind_ms;
 static float    s_cp_fix;              /* 相切点这一拍补了多少（诊断） */
 static uint8_t  s_photo_ctrl;          /* 1 = 本拍不在弯道里，光电可以参与控制 */
 static uint8_t  s_photo_ctrl_prev;
@@ -691,7 +701,7 @@ static uint8_t map_near_checkpoint(uint16_t seg)
             }
         }
         if ((ds >= -(int32_t)MAP_CP_WIN) && (ds <= (int32_t)MAP_CP_WIN)) {
-            return 1U;
+            return (uint8_t)(i + 1U);   /* 返回 1 基下标，0 = 不在任何窗口里 */
         }
     }
     return 0U;
@@ -1090,8 +1100,10 @@ void Map_RunStop(void)
     s_st.lm_kind = 0U;
     s_st.lm_armed = 0U;
     s_cp_win = 0U;
+    s_cp_idx = 0U;
     s_cp_fix = 0.0f;
     s_seeing = 0U;
+    s_blind_ms = 0U;
 }
 
 uint8_t Map_IsRunning(void)
@@ -1305,6 +1317,14 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
          * 继续跑 PD，连续 120ms 看不到才认真丢线"，这里照抄。 */
         seeing = ((photo != 0) && (photo->lost == 0U)) ? 1U : 0U;
         s_seeing = seeing;
+        /* 连续全白计时：弯道里也累计，给相切点纠偏定力度用 */
+        if (seeing != 0U) {
+            s_blind_ms = 0U;
+        } else if (s_blind_ms < (60000U - (uint16_t)dt)) {
+            s_blind_ms = (uint16_t)(s_blind_ms + (uint16_t)dt);
+        } else {
+            s_blind_ms = 60000U;
+        }
         if (seeing != 0U) {
             s_pos_hold = photo->pos;
             s_gap_ms = MAP_GAP_MS;
@@ -1844,7 +1864,8 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
              * 弯道里跑偏几乎总是跑外，所以往弯心补（和 steer_ff 同向），
              * 力度随丢线里程增长到满、但不更狠。 */
             s_cp_fix = 0.0f;
-            s_cp_win = map_near_checkpoint(seg);
+            s_cp_idx = map_near_checkpoint(seg);
+            s_cp_win = (s_cp_idx != 0U) ? 1U : 0U;
             if ((s_cp_win != 0U) && (g_params.map_cpk > 0.0f)) {
                 float e = 0.0f;
 
@@ -1857,13 +1878,23 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                     /* 探头间隙（黑带落在两个探头之间）：沿用最后一次有效读数 */
                     e = (float)s_pos_hold;
                 } else {
-                    /* 真全白：按"跑外"处理，往弯心补 */
-                    float mag = s_lost_mm / 500.0f;
+                    /* 真全白：一点传感信息都没有，只能靠"上下文"。
+                     * 上下文 = 环岛的几何：平滑线在顶点处往弯心切，黑带永远在
+                     * 它的【外侧】，而两个六边形环都是左转，所以外侧 = 车的右侧。
+                     * 这个方向由生成器逐点算好，存在 kFullCp 第 4 列（1 = 右打）。
+                     *
+                     * 之前写的是"跟 steer_ff 同向、往弯心补" —— 方向正好反了。
+                     * 实测 2026-11-25-14:14 L01/L02 段 B=00 连续 12 秒，车明明
+                     * 切在内侧，却一直往内补，越补越偏。 */
+                    /* 力度用"连续全白时长"：1.5 秒才到满。普通探头间隙
+                     * 只有 120ms，不会误触发；真偏出去了才会一路加满。 */
+                    float mag = (float)s_blind_ms / 1500.0f;
 
                     if (mag > 1.0f) {
                         mag = 1.0f;
                     }
-                    e = (s_st.steer_ff < 0.0f) ? (-100.0f * mag) : (100.0f * mag);
+                    e = (kFullCp[s_cp_idx - 1U][3] > 0) ? (100.0f * mag)
+                                                        : (-100.0f * mag);
                 }
                 s_cp_fix = g_params.map_cpk * e;
                 steer += s_cp_fix;
