@@ -180,6 +180,10 @@ static float cos_deg(float d)
 #define MAP_FALSE_MAX_MS      1500U
 /* 纠偏动作锁存的最长时间：超过就交回地图，防止"回不正"时一直咬着不放。 */
 #define MAP_CP_LATCH_MS       2000U
+/* 拉直段里全白的规则纠偏量（counts/10ms）。用户 2026-11-25："力度给大点，
+ * 不然一直没现象"。拉直段里地图只要走直线（前馈≈0），所以这里直接接管，
+ * 6.0 约是差速限幅（6.0×2.5=15）的 40%，肉眼和日志都很清楚。 */
+#define MAP_OPEN_FIX_AMP      6.0f
 /* ---- 车头朝向积分（参数直接抄 line_track.c，两边行为要一致）---- */
 #define MAP_HEAD_MAX        180.0f
 /* 回正种子封顶（°，2026-11-25 用户指定 40）。
@@ -825,6 +829,17 @@ static uint8_t map_seg_corner(uint16_t seg)
 static uint8_t map_seg_assist(uint16_t seg)
 {
     return ((map_seg_bits(seg) & MAP_ZB_ASSIST) != 0U) ? 1U : 0U;
+}
+
+/* 拉直段【全白】时的纠偏方向：-1 左 / 0 不纠 / +1 右（kFullOpenFix，生成器产出）。
+ * 方向 = 真实折线（黑带）相对拉直弦的那一侧 —— 折线在左就左打。
+ * 见 tools/track/round_corners.py 的 build_open_fix。 */
+static int8_t map_seg_open_fix(uint16_t seg)
+{
+    if ((s_path != kFull) || (seg >= (uint16_t)sizeof(kFullOpenFix))) {
+        return 0;
+    }
+    return kFullOpenFix[seg];
 }
 
 /* 位姿是不是落在某个环岛相切点的窗口里（前后各 MAP_CP_WIN 段）。 */
@@ -2242,6 +2257,31 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                      * "偏了也不要触发保护不跑"。lock 住，防止每拍重开。 */
                     s_search_dir = 0;
                     s_search_lock = 1U;
+                }
+            }
+
+            /* ---------- 5''''. 拉直段里全白的规则纠偏（2026-11-25 用户要求）----------
+             * 拉直段是拿一条弦把 120° 折返抹平，真实黑带是歪的、整条折线都在
+             * 弦的同一侧。所以这段的判定完全按地图规则来：
+             *   · 位图有任何一路有黑（"有 1"）→ 很可能是横穿的折线碎片，
+             *     这里判断不了真假 → 【不干预】，纯开环；
+             *   · 彻底全白 → 车底下什么都没有，说明车在弦的另一侧 →
+             *     朝折线那一侧纠。方向来自 kFullOpenFix（生成器按真实折线
+             *     相对弦的横向偏移离线算好），逆时针行驶时折线在左就左打。
+             * 用户原话："拉直段的找线纠偏完全可以根据地图和跑动方向 rule-based
+             * 制定方向"。 */
+            if ((s_st.mode == MAP_HYBRID) && (s_seg_open != 0U) &&
+                (s_seeing == 0U) && (s_search_dir == 0)) {
+                int8_t ofx = map_seg_open_fix(seg);
+
+                if (ofx != 0) {
+                    float amp = MAP_OPEN_FIX_AMP;
+
+                    if (s_rev != 0U) {
+                        amp = -amp;      /* 反着跑（SRV=1）时左右对调 */
+                    }
+                    steer = (ofx > 0) ? amp : -amp;
+                    s_cp_fix = steer;
                 }
             }
 

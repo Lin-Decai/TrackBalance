@@ -140,6 +140,64 @@ def apply_straight_sections(nodes, order, sections):
     return chords
 
 
+def build_open_fix(nodes_now, nodes_true, order, sections, full_pts, tol=30.0):
+    """拉直段里【全白 00000】时的纠偏方向：朝折线（真实黑带）那一侧。
+
+    物理依据（用户 2026-11-25）：
+      拉直段是拿一条弦把 120° 折返抹平，真实黑带是歪的、整条折线都在弦的
+      同一侧。车跑准了才会依次经过那几个 90° 节点（M05/M11/M21/M23）；
+      只有偏向折线那一侧才看得到线，看不到线就说明车在弦的另一侧 ——
+      所以要朝折线侧纠。折线相对弦的横向偏移符号就能直接给出这个方向。
+
+      逆时针行驶时：折线在左 → 左打（steer < 0）。
+    返回与 full_pts 同长的 int 列表：0 不纠 / -1 左 / +1 右。"""
+    fix = [0] * len(full_pts)
+    for a, b in sections:
+        if (a not in order) or (b not in order):
+            continue
+        if (a not in nodes_true) or (b not in nodes_true):
+            continue
+        ia, ib = order.index(a), order.index(b)
+        if ia > ib:
+            ia, ib, a, b = ib, ia, b, a
+        # 弦的端点必须用【当前的】节点（M09/M20 被角点替换过），
+        # 中间节点则用【真实】坐标 —— 那才是折线（黑带）真正的位置。
+        ax, ay = nodes_now[a][0] * 1000.0, nodes_now[a][1] * 1000.0
+        bx, by = nodes_now[b][0] * 1000.0, nodes_now[b][1] * 1000.0
+        ex, ey = bx - ax, by - ay
+        L = math.hypot(ex, ey)
+        if L < 1.0:
+            continue
+        lx, ly = -ey / L, ex / L            # 行驶方向的左法向
+        s = 0.0
+        cnt = 0
+        for k in range(ia + 1, ib):
+            nm = order[k]
+            if nm not in nodes_true:
+                continue
+            px, py = nodes_true[nm][0] * 1000.0, nodes_true[nm][1] * 1000.0
+            s += ((px - ax) * lx) + ((py - ay) * ly)
+            cnt += 1
+        if cnt == 0:
+            continue
+        s /= float(cnt)
+        if abs(s) < 5.0:
+            print("  拉直段 %s->%s：折线偏移只有 %.1fmm，方向不明确，不纠"
+                  % (a, b, s))
+            continue
+        d = -1 if s > 0 else 1              # 折线在左 → 左打
+        for i, (x, y) in enumerate(full_pts):
+            t = (((x - ax) * ex) + ((y - ay) * ey)) / (L * L)
+            if (t < -0.03) or (t > 1.03):
+                continue
+            t = min(1.0, max(0.0, t))
+            if math.hypot(x - (ax + (t * ex)), y - (ay + (t * ey))) < tol:
+                fix[i] = d
+        print("  拉直段 %s->%s：折线平均偏移 %+.1fmm → 全白时%s纠"
+              % (a, b, s, "向左" if d < 0 else "向右"))
+    return fix
+
+
 def mark_open_points(points, chords, tol=30.0):
     """标出落在"拉直段"上的采样点。这些点固件里要当【纯开环】处理：
     光电不参与转向 —— 车是直着开过去的，会横穿好几道黑带，让光电乱纠反而更糟。"""
@@ -545,6 +603,16 @@ def emit_c_header(loops, prefix=""):
             for i in range(0, n, 40):
                 out.append("    " + ",".join(str(v) for v in bits[i:i + 40]) + ",")
             out.append("};")
+        if "openfix" in lp:
+            # 拉直段全白时的纠偏方向：-1 左 / 0 不纠 / +1 右（逆时针行驶）
+            out.append("/* 拉直段全白纠偏方向：-1 左 / 0 不纠 / +1 右。")
+            out.append(" * 方向 = 真实折线（黑带）相对拉直弦的那一侧。 */")
+            out.append("static const int8_t %s%sOpenFix[%d] = {"
+                       % (prefix, lp["c_name"], n))
+            ox = lp["openfix"]
+            for i in range(0, n, 40):
+                out.append("    " + ",".join(str(int(v)) for v in ox[i:i + 40]) + ",")
+            out.append("};")
         if "lm" in lp:
             out.append("/* 地标表 {x, y, kind}，坐标已吸附到本路径的采样点上。")
             out.append(" *   kind 1 = 十字（4~5 路全压）  2 = Y 口（两段线中间有洞）")
@@ -718,6 +786,10 @@ def main():
     if chords:
         full["open"] = mark_open_points(full_pts, chords)
         print("开环段占 %d / %d 个采样点" % (sum(full["open"]), len(full["open"])))
+        # 拉直段里全白时的纠偏方向（朝折线侧），见 build_open_fix 的注释
+        full["openfix"] = build_open_fix(nodes, nodes_true,
+                                         data["loops"][0]["nodes"],
+                                         data["straight_sections"], full_pts)
 
     # 直道/弯道分类（2026-11-25）：弯道一律纯预建图开环，只有直道让光电闭环。
     # 光电板装在小车正下方，等它看到弯道时车头已经过头了 —— 弯道里任何
