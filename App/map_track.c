@@ -159,6 +159,9 @@ static float cos_deg(float d)
 #define MAP_GAP_MS        120U
 /* ---- 车头朝向积分（参数直接抄 line_track.c，两边行为要一致）---- */
 #define MAP_HEAD_MAX        180.0f
+/* 回正种子封顶（°，2026-11-25 用户指定 40）。
+ * 40° × M_KHD(0.15) ≈ 6 counts，约差速限幅的一半；再大就不是"回正"是"甩头"。 */
+#define MAP_REBOUND_MAX_DEG  40.0f
 #define MAP_HEAD_LEAK       0.995f   /* 居中时泄漏，τ≈2s */
 #define MAP_HEAD_CURVE_DECAY 0.95f   /* 过弯 400ms 后衰减，τ≈200ms */
 #define MAP_HEAD_CURVE_POS  75.0f
@@ -642,6 +645,46 @@ static void map_build_tangents(void)
             s_ty[i] = (int8_t)((dy / len) * 100.0f);
         }
     }
+}
+
+/* 回正种子：车头相对【路径切向】的朝向误差（度，逆时针为正）。
+ *
+ * cross = tx·sin(hd) − ty·cos(hd) ≈ sin(车头 − 路径方向)
+ * 小角度下乘 57.29578 就是度。符号与 s_head 的约定天然一致：
+ *   车头偏左(cross>0) → 种子>0 → M_KHD×种子 > 0 → 右打，正好回正。
+ *
+ * 为什么混合模式要算这个：光电模式的 s_head 是"追线期间攒下的转角"积分，
+ * 而混合模式真丢线时 s_head 被清零（丢线期间车是按地图走的）。
+ * 结果就是用户看到的"回到 00100 却没有回转"：
+ *   位置项在 |pos|<死区时恒为 0、D 项被 s_rec_ms 关掉 900ms、
+ *   航向项又被清零 —— 那一刻能用的出力是 0。
+ * 混合模式有光电模式没有的东西：路径。这个误差可以直接量出来，不积分、不漂。 */
+static float map_rebound_seed(void)
+{
+    float tx;
+    float ty;
+    float cross;
+    float seed;
+    uint16_t seg = s_st.wp;
+
+    if ((s_path == 0) || (seg >= s_path_n) || (seg >= MAP_TAN_MAX)) {
+        return 0.0f;                     /* 没有路径：退回原来的"清零"行为 */
+    }
+    tx = (float)s_tx[seg] * 0.01f;
+    ty = (float)s_ty[seg] * 0.01f;
+    if ((tx == 0.0f) && (ty == 0.0f)) {
+        return 0.0f;                     /* 用户路径没建切向表：不猜 */
+    }
+    cross = (tx * sin_deg(s_hd)) - (ty * cos_deg(s_hd));
+    seed = cross * 57.29578f;
+    /* 封顶 40°（用户 2026-11-25 指定）：位姿漂了也不至于甩一下。
+     * 40° × M_KHD(0.15) ≈ 6 counts，约差速限幅的一半。 */
+    if (seed > MAP_REBOUND_MAX_DEG) {
+        seed = MAP_REBOUND_MAX_DEG;
+    } else if (seed < -MAP_REBOUND_MAX_DEG) {
+        seed = -MAP_REBOUND_MAX_DEG;
+    }
+    return seed;
 }
 
 /* 跑完一圈时用「地图路径长 / 本圈推算里程」反推真实打滑比例，直接修正 M_OSCALE。
@@ -1424,9 +1467,16 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
         if (s_photo_ok != 0U) {
             if (s_lost_ms > 0U) {
                 s_rec_ms = MAP_RECOVER_MS;   /* 刚找回线：进入航向优先窗口 */
-                /* 真丢线之后重新看到线：朝向积分归零。
-                 * 丢线期间车是按地图走的，那段转角不是"追线攒下的"，还回去就错了。 */
-                s_head = 0.0f;
+                /* 真丢线之后重新看到线：给 s_head 播一个【回正种子】。
+                 *
+                 * 原来这里写死 s_head = 0，理由是"丢线期间车是按地图走的，
+                 * 那段转角不是追线攒下的"。但丢线【之前】为追线转过的角度是真的，
+                 * 清零之后 00100 那一刻就没有任何回正出力了 ——
+                 *   位置项 |pos|<死区 → e=0；D 项被 s_rec_ms 关掉 900ms；
+                 *   航向项又被清零。用户看到的就是"到 00100 没有马上回转"。
+                 * 种子取【车头与路径切向的夹角】（见 map_rebound_seed），
+                 * 之后由 M_KHD 放大、由居中泄漏(τ≈2s)/过弯衰减自然释放。 */
+                s_head = map_rebound_seed();
                 s_off_ms = 0U;
             }
             s_lost_ms = 0U;

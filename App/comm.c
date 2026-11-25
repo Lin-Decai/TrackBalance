@@ -547,10 +547,14 @@ static void comm_set(const char *arg)
         }
         g_params.map_dif = v;
     } else if (strcmp(key, "M_KHD") == 0) {
-        /* 混合模式航向保持增益（counts/10ms 每 1°）。
-         * 0 = 关闭，退回"只看光电"。太大直道会左右摆。 */
-        if (v < 0.0f || v > 1.0f) {
-            Comm_SendText("ERR M_KHD 0..1\r\n");
+        /* 混合模式航向项增益（counts/10ms 每 1°）。
+         * 0 = 关闭，退回"只看光电"。太大直道会左右摆。
+         * 2026-11-25 上限 1 → 3：丢掉线再找回线时 s_head 会被播一个
+         * 车头-路径夹角的种子（封顶 40°），M_KHD×40 才是最狠的回正量，
+         * 现场要能从 0.15 调到 0.3 试，原来的 1.0 上限本身够，
+         * 但为了给 40° 种子留调节余量一并放宽到 3。 */
+        if (v < 0.0f || v > 3.0f) {
+            Comm_SendText("ERR M_KHD 0..3\r\n");
             return;
         }
         g_params.map_khd = v;

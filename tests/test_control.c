@@ -1305,6 +1305,85 @@ static void test_lost_line_search(void)
     puts("PASS: lost line hands over to a line_track-style search, then back to the map");
 }
 
+/* 混合模式「00100 回正种子」（2026-11-25 用户要求）。
+ *
+ * 原来真丢线后重新看到线会把 s_head 清零，于是一回到 00100：
+ *   位置项 |pos|<死区 → 0；D 项被 s_rec_ms 关掉 900ms；航向项也被清零
+ * —— 那一刻能用的出力是 0，车就带着歪掉的车头一直跑。
+ * 现在改成用【车头与路径切向的夹角】播种，由 M_KHD 放大。
+ *
+ * WP 276 在闭合直道上，切向沿 -x（路径方向 180°）。
+ *   车头 240° = 比路径左偏 60° → 种子被 40° 封顶 → 必须右打（steer_pos > 0）
+ *   车头 120° = 比路径右偏 60° → 种子 -40°      → 必须左打（steer_pos < 0） */
+static float rebound_case(float hd_deg, float *steer_out, float *head_out)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;
+    g_params.map_oscale = 1.0f;
+    g_params.map_speed = 6.0f;
+    g_params.map_ld_mm = 180.0f;
+    g_params.map_kpos = 0.05f;
+    g_params.map_kpos_d = 0.0f;
+    g_params.map_khd = 0.15f;
+    g_params.map_kyaw = 0.0f;
+    g_params.map_kff = 1.0f;
+    g_params.map_dif = 1.8f;
+    g_params.map_cpk = 0.05f;
+
+    Map_Init();
+    Map_SetTrack(0U);
+    Map_SetPose(2706, 2413, hd_deg);
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+
+    /* 先把发车斜坡走完，线在正中 */
+    photo.lost = 0U;
+    photo.pos = 0;
+    for (uint32_t i = 1U; i <= 80U; ++i) {
+        Map_Step(&photo, &enc, 0.0f, i * 10U);
+    }
+
+    /* 丢线 400ms（够 s_lost_ms > 0，不够 8s 超时） */
+    photo.lost = 1U;
+    for (uint32_t i = 1U; i <= 40U; ++i) {
+        Map_Step(&photo, &enc, 0.0f, 800U + (i * 10U));
+    }
+
+    /* 重新看到线、而且正好在 00100 → 这一拍必须播种子 */
+    photo.lost = 0U;
+    photo.pos = 0;
+    Map_Step(&photo, &enc, 0.0f, 1300U);
+
+    m = Map_Get();
+    *steer_out = m->steer_pos;
+    *head_out = m->head_int;
+    return m->head_int;
+}
+
+static void test_rebound_seed(void)
+{
+    float steer = 0.0f;
+    float head = 0.0f;
+
+    /* 左偏 60° → 封顶 40°，右打 */
+    (void)rebound_case(240.0f, &steer, &head);
+    assert(head > 39.0f);                /* 封顶 40° */
+    assert(head < 41.0f);
+    assert(steer > 5.0f);                /* 0.15 × 40 ≈ 6 counts，右打 */
+
+    /* 右偏 60° → -40°，左打 */
+    (void)rebound_case(120.0f, &steer, &head);
+    assert(head < -39.0f);
+    assert(head > -41.0f);
+    assert(steer < -5.0f);
+
+    puts("PASS: re-acquiring at 00100 seeds a +/-40deg heading-error rebound");
+}
+
 /* 纠偏的两道上限（2026-11-25 第3版）。
  * 实测 15:11 日志：M_CPK=0.05 时 POS=±100 就给 CPF=±5.0，差速限幅只有 ±10.8，
  * 而且和地图转向反向时直接把弯抵掉一半（WP=5 STF=-4.9 → ST=-1.9）。
@@ -1720,6 +1799,7 @@ int main(void)
     test_hybrid_lost_line();
     test_lost_line_search();
     test_cp_fix_caps();
+    test_rebound_seed();
     test_hybrid_steer_cap();
     test_landmark_classification();
     test_map_landmark_fix();
