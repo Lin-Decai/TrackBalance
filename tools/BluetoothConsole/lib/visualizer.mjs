@@ -9,7 +9,18 @@ import { imageView, xyView } from "./graphics.mjs";
 const dashboard = `
   <header class="topbar">
     <div class="devicebar">
-      <h1 class="brand"><span class="brand-mark">kimy</span> <span>Device Console</span></h1>
+      <h1 class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" focusable="false">
+            <path d="M5 10.5h14a2 2 0 0 1 2 2V15H3v-2.5a2 2 0 0 1 2-2Z" fill="currentColor"/>
+            <circle cx="7.5" cy="18" r="2.3" fill="currentColor"/>
+            <circle cx="16.5" cy="18" r="2.3" fill="currentColor"/>
+            <path d="M11 3.2h2v7.3h-2z" fill="currentColor"/>
+            <path d="M9.4 2.6h5.2v1.7H9.4z" fill="currentColor"/>
+          </svg>
+        </span>
+        <span>BalanceCar 控制台</span>
+      </h1>
       <div class="view-switch" role="group" aria-label="页面">
         <button type="button" data-view="tune" aria-pressed="true">调参</button>
         <button type="button" data-view="serial" aria-pressed="false">串口</button>

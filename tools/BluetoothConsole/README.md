@@ -1,4 +1,4 @@
-# kimy Device Console
+# BalanceCar 控制台
 
 ### 让 AI 一键适配设备，在浏览器里直接调试
 

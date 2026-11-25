@@ -456,7 +456,11 @@
   padding: 6px 18px; background: var(--surface); border-bottom: 1px solid var(--line);
 }
 .pid-visualizer .brand { display: flex; align-items: center; gap: 8px; flex: none; font-size: 16px; }
-.pid-visualizer .brand-mark { letter-spacing: .08em; }
+.pid-visualizer .brand-mark {
+  width: 28px; height: 28px; min-height: 28px; padding: 0;
+  letter-spacing: normal;
+}
+.pid-visualizer .brand-mark svg { width: 19px; height: 19px; display: block; }
 .pid-visualizer .view-switch { display: flex; gap: 2px; padding: 2px; background: var(--surface-sunken); border: 1px solid var(--line); }
 .pid-visualizer .view-switch button { min-height: 28px; padding: 2px 14px; border: 0; background: transparent; color: var(--muted); font-size: 12px; }
 .pid-visualizer .view-switch button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / 12%); }
