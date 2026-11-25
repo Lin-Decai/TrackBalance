@@ -1238,7 +1238,9 @@ static void test_lost_line_search(void)
     g_params.map_kpos_d = 0.0f;
     g_params.map_khd = 0.0f;
     g_params.map_kyaw = 0.0f;
-    g_params.map_kff = 1.0f;
+    /* 关掉地图前馈：让 steer 只可能来自搜索。否则车转 80° 之后位姿偏差
+     * 也会产生转向，就分不清"搜索接管"还是"地图自己在转弯"了。 */
+    g_params.map_kff = 0.0f;
     g_params.map_dif = 1.8f;
     g_params.map_cpk = 0.05f;
 

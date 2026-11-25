@@ -279,6 +279,11 @@ static float cos_deg(float d)
 #define MAP_SEARCH_FLIP_GENTLE 80.0f /* 普通弯：转过 80° 翻向 */
 #define MAP_SEARCH_FLIP_SHARP  135.0f/* 尖角/直角：转过 135° 翻向 */
 #define MAP_SEARCH_TIMEOUT_MS 8000U  /* 找这么久还看不到线 → 交回地图 */
+/* |地图转向| 超过这个就认为"这一段本来就在转弯"，搜索不许反着来。
+ * 实测 2026-11-25-17:53：WP=107 路径要 +6.5，搜索把它换成 +4.0，
+ * 紧接着转头 80° 翻向成 -4.0 —— 用户看到的是
+ * "M15 转一半莫名不转、还稍微反了一下，过一会才继续转"。 */
+#define MAP_SEARCH_MAP_MIN   3.0f
 
 /* 地标类型，和 kFullLm 的第三列对应，也用于 map_landmark_kind 的返回值 */
 #define MAP_LM_CROSS       1U   /* 十字：4~5 路全压 */
@@ -2057,8 +2062,23 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
 
             if (s_search_dir != 0) {
                 /* 接管：整个换掉地图的转向（含 yaw 阻尼和光电项）。
-                 * 搜索期间唯一的任务是把这个方向的线扫回视野。 */
-                steer = (s_search_dir > 0) ? MAP_SEARCH_AMP : -MAP_SEARCH_AMP;
+                 * 但接管有三条约束，避免"搜索把地图的弯搜没了"：
+                 *   · 同向   → 取两者较大的，地图的弯不许被削弱；
+                 *   · 反向且地图正在大转弯 → 用地图的方向（这段本来就要转）；
+                 *   · 反向且地图近似直行   → 用搜索方向（这才是真的在找线）。 */
+                float amp = (s_search_dir > 0) ? MAP_SEARCH_AMP : -MAP_SEARCH_AMP;
+                float sm = (steer < 0.0f) ? -steer : steer;
+
+                if ((steer > 0.0f) == (amp > 0.0f)) {
+                    float am = (amp < 0.0f) ? -amp : amp;
+
+                    if (sm > am) {
+                        amp = steer;
+                    }
+                } else if (sm > MAP_SEARCH_MAP_MIN) {
+                    amp = (steer > 0.0f) ? MAP_SEARCH_AMP : -MAP_SEARCH_AMP;
+                }
+                steer = amp;
                 s_cp_fix = steer;
             }
 

@@ -342,11 +342,17 @@ def build_checkpoints(smoothed, raw_core, full_pts, max_dev=6.0, min_gap=150.0):
 #   这些区段里允许光电参与（按偏差成比例修正 + 全白时按上下文找线），
 #   其余路段一律保持纯预建图开环。
 #   第三种取值：start/end = 靠 A/B 那半段，mid = 中间一段，at = 以该节点为中心 ±N。
+# 每一段用 A->B 两个节点 + 取法描述。取法（2026-11-25 用户逐段指定）：
+#   start    A → A/B 中点
+#   end      A/B 中点 → B
+#   mid      两侧各让 20%，取中间 60%
+#   q1end    A/B 四分之一点 → B
+#   start2_3 A → A/B 三分之二点
 ASSIST_REGIONS = [
-    ("M02", "M03", "end"),     # M02->M03 靠近 M03 的半段
-    ("M07", "M08", "start"),   # M07->M08 靠近 M07 的半段
-    ("M08", "M09", "mid"),     # M08->M09 中间段
-    ("M13", "M14", "start"),   # M13->M14 靠近 M13 的半段
+    ("M02", "M03", "end"),      # M02->M03：中点到 M03
+    ("M07", "M08", "start"),    # M07->M08：M07 到中点
+    ("M08", "M09", "q1end"),    # M08->M09：靠近 M08 的四分之一点到 M09
+    ("M13", "M14", "start2_3"), # M13->M14：M13 到靠近 M14 的三分之一点
     ("M14", "M15", "mid"),
     ("M15", "M16", "mid"),
     ("M16", "M17", "mid"),
@@ -360,9 +366,9 @@ ASSIST_REGIONS = [
     ("M30", "J2", "end"),      # M30->J2 靠近 J2
     ("J2", "M32", "start"),    # J2->M32 靠近 J2
     ("M33", None, "at"),       # M32->M33 / M33->M34 的切点
-    # 2026-11-25 追加（用户第二轮要求）
-    ("M35", "J1", "mid"),      # M35->J1 中间段
-    ("J1", "L05", "mid"),      # J1->L05 中间段（环岛入口）
+    # 2026-11-25 第二轮：环岛进出口四段（用户指定中点到节点）
+    ("M35", "J1", "end"),      # M35->J1：中点到 J1
+    ("J1", "L05", "start"),    # J1->L05：J1 到中点
     ("L01", "J1", "mid"),      # L01->J1 中间段（环岛出口）
     ("J1", "M01", "mid"),      # J1->M01 中间段
 ]
@@ -423,11 +429,15 @@ def build_assist(nodes, full_pts):
                 continue
             ia, ib = leg
             span = ib - ia
-            if how == "start":
+            if how == "start":                   # A → 中点
                 lo, hi = ia, ia + span // 2
-            elif how == "end":
+            elif how == "end":                   # 中点 → B
                 lo, hi = ia + span // 2, ib
-            else:
+            elif how == "q1end":                 # 四分之一点 → B
+                lo, hi = ia + span // 4, ib
+            elif how == "start2_3":              # A → 三分之二点
+                lo, hi = ia, ia + int(span * 2.0 / 3.0)
+            else:                                # mid：两侧各让 20%
                 lo = ia + int(span * ASSIST_MID_FRAC)
                 hi = ib - int(span * ASSIST_MID_FRAC)
         for k in range(lo, hi + 1):
