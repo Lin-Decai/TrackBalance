@@ -81,6 +81,11 @@ typedef struct {
      * 加上之后地图会"跟着光电走"，两者始终一致。 */
     float map_kpose;
     float map_speed;             /* 地图模式基础速度 counts/10ms */
+    /* 混合模式的航向保持增益（counts/10ms 每 1° 航向误差）。
+     * 光电模式没有航向基准，只能把偏航角速度积分成 s_head 来实现
+     * "到 00100 反转回正"；混合模式里地图直接给出路径切向，航向误差
+     * 是绝对量，用这一项把车头扳回切线。0 = 关闭（退回纯光电）。 */
+    float map_khd;
 } AppParams;
 
 extern AppParams g_params;

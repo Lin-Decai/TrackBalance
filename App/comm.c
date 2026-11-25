@@ -264,17 +264,88 @@ static uint8_t comm_line_set(const char *key, float v)
 }
 
 
+/* 极简浮点解析：[-+]digits[.digits]。
+ * 不用 strtod / atof —— 它们会把 _strtod_l + __gethex 拉进来（约 4KB），
+ * 而这个工程 Flash 常年卡在 99%。这里只有几十字节，够解析调参量。
+ * 返回解析结束的位置；一个字符都没解析就返回原指针。 */
+static const char *parse_float(const char *s, float *out)
+{
+    const char *p = s;
+    float sign = 1.0f;
+    float v = 0.0f;
+    float frac = 0.1f;
+    uint8_t any = 0U;
+
+    while ((*p == ' ') || (*p == '\t')) {
+        ++p;
+    }
+    if (*p == '-') {
+        sign = -1.0f;
+        ++p;
+    } else if (*p == '+') {
+        ++p;
+    }
+    while ((*p >= '0') && (*p <= '9')) {
+        v = (v * 10.0f) + (float)(*p - '0');
+        ++p;
+        any = 1U;
+    }
+    if (*p == '.') {
+        ++p;
+        while ((*p >= '0') && (*p <= '9')) {
+            v += frac * (float)(*p - '0');
+            frac *= 0.1f;
+            ++p;
+            any = 1U;
+        }
+    }
+    /* 指数：JS 的 String(1e-7) 就是 "1e-7"，控制台直接下发，
+     * 不支持的话这类小增益会被判成"格式错误"。 */
+    if ((any != 0U) && ((*p == 'e') || (*p == 'E'))) {
+        const char *q = p + 1U;
+        uint8_t eneg = 0U;
+        uint8_t edig = 0U;
+        uint8_t e = 0U;
+
+        if (*q == '-') {
+            eneg = 1U;
+            ++q;
+        } else if (*q == '+') {
+            ++q;
+        }
+        while ((*q >= '0') && (*q <= '9') && (e < 30U)) {
+            e = (uint8_t)((e * 10U) + (uint8_t)(*q - '0'));
+            ++q;
+            edig = 1U;
+        }
+        if (edig != 0U) {
+            while (e > 0U) {
+                v = (eneg != 0U) ? (v * 0.1f) : (v * 10.0f);
+                --e;
+            }
+            p = q;
+        }
+    }
+
+    if (any == 0U) {
+        return s;
+    }
+    *out = v * sign;
+    return p;
+}
+
 static void comm_set(const char *arg)
 {
     char key[20] = {0};
     const char *p = arg;
+    const char *end;
     uint32_t n = 0U;
+    float v;
 
     while (*p == ' ') {
         ++p;
     }
 
-    /* newlib-nano 不支持浮点 sscanf，这里用 strtod 手动解析。 */
     while (*p != '\0' && *p != ' ' && n < sizeof(key) - 1U) {
         key[n++] = *p++;
     }
@@ -283,11 +354,13 @@ static void comm_set(const char *arg)
         ++p;
     }
 
-    char *end = 0;
-    float v = strtod(p, &end);
-    /* isfinite：拒绝 nan / inf。nan 能通过所有 < > 比较，
-     * 直接塞进 PID 参数会让整个控制环变成 nan 而车还在跑。 */
-    if (p == end || *end != '\0' || !isfinite(v)) {
+    /* 自己解析浮点，不用 strtod —— newlib 的 strtod 会连带拉进
+     * _strtod_l + __gethex 约 4KB，Flash 只剩几十字节时付不起。
+     * 必须整串都解析掉：`SET M_KPOS 0.2xyz` 要拒绝；
+     * nan / inf 也进不来，解析器只认 + - 数字 小数点。 */
+    v = 0.0f;
+    end = parse_float(p, &v);
+    if ((end == p) || (*end != '\0')) {
         Comm_SendText("ERR SET KEY VALUE\r\n");
         return;
     }
@@ -433,6 +506,14 @@ static void comm_set(const char *arg)
             return;
         }
         g_params.map_kpos = v;
+    } else if (strcmp(key, "M_KHD") == 0) {
+        /* 混合模式航向保持增益（counts/10ms 每 1°）。
+         * 0 = 关闭，退回"只看光电"。太大直道会左右摆。 */
+        if (v < 0.0f || v > 1.0f) {
+            Comm_SendText("ERR M_KHD 0..1\r\n");
+            return;
+        }
+        g_params.map_khd = v;
     } else if (strcmp(key, "M_SPEED") == 0) {
         if (v < 0.0f || v > 40.0f) {
             Comm_SendText("ERR M_SPEED 0..40\r\n");
@@ -459,7 +540,7 @@ static void comm_set(const char *arg)
          * 但必须做范围检查 —— 原来是裸赋值，nan/inf 之外多大的数都能
          * 经 SAVE 写进 Flash，PARAM 回读时看着正常、实际早就没有意义。 */
         if (v < -60.0f || v > 60.0f) {
-            Comm_SendText("ERR TSPEED -60..60 (unused, target speed comes from tracking)\r\n");
+            Comm_SendText("ERR TSPEED -60..60 (unused)\r\n");
             return;
         }
         g_params.target_speed = v;
@@ -564,8 +645,9 @@ static void comm_command(const char *text)
                        (double)g_params.map_kyaw, (double)g_params.map_kpos, (double)g_params.map_kpose,
                        (double)g_params.map_speed, (double)g_params.map_oscale);
         (void)snprintf(msg, sizeof(msg),
-                       "PARAM M_ALAT=%.0f M_SPEEDMIN=%.2f\r\n",
-                       (double)g_params.map_alat, (double)g_params.map_speed_min);
+                       "PARAM M_ALAT=%.0f M_SPEEDMIN=%.2f M_KHD=%.3f\r\n",
+                       (double)g_params.map_alat, (double)g_params.map_speed_min,
+                       (double)g_params.map_khd);
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
                        "PARAM R_SPEED=%.1f R_RADIUS=%.0f R_COOL=%u "
@@ -639,7 +721,7 @@ static void comm_command(const char *text)
         if (Balance_IsEnabled() != 0U || Line_IsRunning() != 0U) {
             Comm_SendText("ERR busy, DISABLE and STOP first\r\n");
         } else if (Settings_LoadDefaults() != 0U) {
-            Comm_SendText("OK DEFAULTS firmware defaults loaded and saved\r\n");
+            Comm_SendText("OK DEFAULTS: firmware defaults loaded and saved\r\n");
         } else {
             Comm_SendText("ERR DEFAULTS flash write failed\r\n");
         }
@@ -708,11 +790,14 @@ static void comm_command(const char *text)
     } else if (strncmp(text, "MPOS ", 5U) == 0) {
         /* MPOS x y h：位置 mm，h 单位 0.1°。环绕方向由车头朝向自动判定。 */
         char *end = 0;
+        const char *hend;
         long x = strtol(text + 5, &end, 10);
         long y = (end != 0) ? strtol(end, &end, 10) : 0;
-        float h = (end != 0) ? (float)strtod(end, &end) : 0.0f;
-        if (end == 0 || *end != '\0' || x < -30000 || x > 30000 ||
-            y < -30000 || y > 30000 || !isfinite(h)) {
+        float h = 0.0f;
+        hend = (end != 0) ? parse_float(end, &h) : end;
+        if ((end == 0) || (hend == end) || (*hend != '\0') ||
+            x < -30000 || x > 30000 || y < -30000 || y > 30000 ||
+            h < -100000.0f || h > 100000.0f) {
             Comm_SendText("ERR MPOS x y h(0.1deg)\r\n");
         } else {
             Map_SetPose((int16_t)x, (int16_t)y, h * 0.1f);
@@ -720,11 +805,12 @@ static void comm_command(const char *text)
         }
     } else if (strcmp(text, "MAP") == 0) {
         const MapStatus *m = Map_Get();
-        char msg[210];
+        char msg[240];
         (void)snprintf(msg, sizeof(msg),
                        "MAP TRK=%u MODE=%u RUN=%u SRV=%u BLK=%u RDY=%u N=%u WP=%u FIN=%u X=%.0f Y=%.0f "
                        "HD=%.1f H0=%.1f ODO=%.0f DS=%.0f K=%.5f KR=%.5f KP=%.5f ST=%.1f "
-                       "STF=%.1f STP=%.1f PC=%.1f SP=%.1f YB=%.2f\r\n",
+                       "STF=%.1f STP=%.1f PC=%.1f SP=%.1f YB=%.2f "
+                       "OSC=%.3f CAL=%.3f LS=%.0f LM=%.0f\r\n",
                        (unsigned)Map_GetTrack(), (unsigned)m->mode, (unsigned)m->running,
                        (unsigned)m->rev, (unsigned)m->blocked,
                        (unsigned)m->ready, (unsigned)m->total,
@@ -734,7 +820,9 @@ static void comm_command(const char *text)
                        (double)m->kappa_raw, (double)m->kappa_path, (double)m->steer,
                        (double)m->steer_ff, (double)m->steer_pos, (double)m->pose_corr,
                        (double)m->speed,
-                       (double)g_params.yaw_bias_dps);
+                       (double)g_params.yaw_bias_dps,
+                       (double)m->oscale, (double)m->calib, (double)m->lost_mm,
+                       (double)m->lm_fix);
         Comm_SendText(msg);
     } else if (strncmp(text, "MOTOR=", 6U) == 0) {
         const char *p = text + 6;
@@ -789,8 +877,7 @@ static void comm_command(const char *text)
              * 所以门槛必须收到 6°。20° 形同虚设。 */
             char msg[140];
             (void)snprintf(msg, sizeof(msg),
-                           "ERR not steady: P=%.1f GZ=%.1f. If it LOOKS level, "
-                           "the pitch zero is stale: DISABLE then ZERO\r\n",
+                           "ERR not steady P=%.1f GZ=%.1f; level? DISABLE then ZERO\r\n",
                            (double)Attitude_Get()->pitch_deg,
                            (double)Imu_GyrToDps(Imu_Get()->gz));
             Comm_SendText(msg);
@@ -811,7 +898,7 @@ static void comm_command(const char *text)
                         Comm_SendText("ERR map finished: click a new start point (MPOS)\r\n");
                     } else {
                         (void)snprintf(msg, sizeof(msg),
-                                       "ERR map heading %.0f vs %.0f deg: car turned after MPOS, resend it\r\n",
+                                       "ERR map heading %.0f vs %.0f deg, resend MPOS\r\n",
                                        (double)m->hd_deg, (double)m->hd0_deg);
                         Comm_SendText(msg);
                     }
@@ -839,7 +926,7 @@ static void comm_command(const char *text)
             Comm_SendText("OK STOP map, balance keeps running\r\n");
         } else if (Line_IsRunning() != 0U) {
             Line_Stop(HAL_GetTick());
-            Comm_SendText("OK STOP ramping, balance keeps running\r\n");
+            Comm_SendText("OK STOP: ramping down, balance keeps running\r\n");
         } else {
             Balance_SetLineMode(0U);
             Line_Disable();
@@ -887,10 +974,9 @@ static void comm_command(const char *text)
                        (double)l->steer, (double)l->speed);
         Comm_SendText(ack);
     } else {
-        Comm_SendText("HELP: GET|STATUS|PID|SAVE|MOTOR=|E(nable)|D(isable)|START|STOP|ESTOP|ZERO|CALGYRO|"
-                      "RECOVER|SET KEY VAL|LINE ON|OFF|RESET|P|"
-                      "MODE 0|1|2|MAPC|MAPP x y|MPOS x y h|MAP|MILEC|MILE|"
-                      "MOTOR=L|R|B:duty[-100..100]\r\n");
+        Comm_SendText("HELP: GET STATUS PID SAVE E D START STOP ESTOP ZERO CALGYRO "
+                      "RECOVER SET KEY VAL LINE ON|OFF MODE 0|1|2 "
+                      "MAPC MAPP x y MPOS x y h MAP MILE MOTOR=L|R|B:duty\r\n");
     }
 }
 

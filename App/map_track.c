@@ -128,6 +128,79 @@ static float cos_deg(float d)
 #define MAP_SPEED_SLEW_UP   0.12f
 #define MAP_SPEED_SLEW_DN   0.25f
 
+/* ---- 路径切向表 ----
+ * 只用来做一件事：全局重扫时排除"车头根本不可能朝向"的段。
+ * 位姿沿路径漂几百毫米后，纯按距离最近的段可能落在相邻另一条腿上
+ * （平行赛道间距只有 300~500mm），一吸错腿车头与切向夹角 >75°，方向保护
+ * 直接停死 —— 2026-11-24 21:37 那次就是 WP 从 129 一步跳到 149、BLK=1。 */
+#define MAP_TAN_MAX      400U    /* 切向表容量：内置大图 343 点，留余量 */
+
+/* ---- 混合模式（MODE 2）控制结构 ----
+ * 分工：
+ *   地图 → 前馈（路径几何曲率 κ_path）+ 航向基准（路径切向）+ 沿路径进度
+ *   光电 → 横向误差（唯一可信的绝对位置来源）
+ * 前馈**不能**用纯光跟踪那个 κ = 2·left/Ld²：它里面已经含了横向偏差和
+ * 航向偏差的修正量（κ = κ_path + 2e/Ld² + 2θ/Ld），再叠加光电就是同一个
+ * 误差纠了两遍，增益算不清、弯道处互相打架。 */
+#define MAP_POS_DEAD      20.0f   /* pos 死区：只有线居中（00100 类）才置零 */
+#define MAP_KPOS_D        0.06f   /* 光电偏差的 D 项，抑制左右摆 */
+/* 航向保持的启用门限：路径曲率小于这个才认为"地图切向可信"。
+ * 地图轨迹在直角处被平滑成了圆弧（R≈80~150mm），弯道里的切向是个中间角，
+ * 拿它当目标会把车往错的方向扳 —— 所以弯道里门控关掉，只靠光电。 */
+#define MAP_HD_KAPPA_GATE 0.0025f /* 1/mm，约 R > 400mm */
+/* 前馈权重随路径曲率衰减：直道 1.0，角点区 0.4。
+ * 地图轨迹在直角处被平滑成 R≈80~150mm 的圆弧，实地是直角 ——
+ * 弯里地图的曲率既偏大又偏早，全权重会和光电打架；直道地图完全可信。
+ * 这也是调研里各队的通行做法：角点区把主导权交给光电，前馈退成辅助。 */
+#define MAP_FF_K1        0.0010f  /* R=1000mm 以上：前馈全权重 */
+#define MAP_FF_K2        0.0040f  /* R=250mm 以下：前馈降到 MAP_FF_CORNER */
+#define MAP_FF_CORNER    0.40f
+
+/* ---- 弯道里光电不参与控制（本车光电板在正下方，看到弯就已经晚了）----
+ * 这台车的光电板装在小车正下方，不像别的车用横杆伸到车头前 ——
+ * 等五路压到弯，车头其实已经开过转折点了，靠它决定"什么时候转"必然转晚。
+ * 所以：路径曲率超过这个门限就认定"在弯道里 / 环岛里 / 90°/120° 处"，
+ * 转向和位姿修正全部交给预建图开环，光电只保留【地标检测】这一个用途
+ * （检测到 Y 口/十字时反过来校准地图，见 map_landmark_fix）。
+ * 门限与航向保持用的是同一个：R 约 400mm 以内算弯。 */
+#define MAP_PHOTO_KAPPA_GATE 0.0025f
+
+/* ---- 地标（交叉点）----
+ * 坐标直接取自 tools/track/track.json 的 junction_nodes，单位 mm。
+ * 这些点在 kFull 里会出现 1~2 次（环岛进出共用同一个交点）：
+ *   J1 十字：idx 0/342(s=0) 与 idx 306(s=15253)
+ *   J2 Y 口：idx 218(s=10864) 与 idx 255(s=12701)
+ * 检测到特征时，选"离当前段号最近"的那一次来对齐，不会吸到另一条腿上。 */
+#define MAP_LM_COUNT     2U
+#define MAP_LM_MIN_MM   40.0f   /* 小于这个当噪声，不动 */
+/* 【必须确实在 J1/J2 附近才认】位姿离地标超过这个距离，就把这次特征当成误检，
+ * 一律不动。原因：4~5 路全压（宽线、斜穿、反光）和"两段线有洞"在其他地方
+ * 也会零星出现，一旦在离 J1/J2 很远的地方拉位姿，等于把地图拽飞。
+ * 这个值同时也是允许的最大修正量：能修 400mm 以内的里程偏差，
+ * 更大的偏差交给圈末自动校准，而不是在路口硬拽。 */
+#define MAP_LM_GATE_MM  400.0f
+#define MAP_LM_WIN_SEG   22U    /* 地标出现点离当前段号超过这么多段就不认 */
+/* 连续几拍都看到同一种特征才算数：单帧反光/毛刺不算 */
+#define MAP_LM_DEBOUNCE    2U
+
+typedef struct {
+    int16_t x_mm;
+    int16_t y_mm;
+    uint8_t kind;   /* 1 = 十字（4~5 路全压），2 = Y 口（两段线中间有洞） */
+} MapLandmark;
+
+static const MapLandmark kLandmarks[MAP_LM_COUNT] = {
+    { 1414, 2134, 1U },   /* J1：十字 + 左环岛口 */
+    { 2566, 1510, 2U },   /* J2：右环岛 Y 口 */
+};
+/* 丢线：不放弃，由地图接管；先降速，超过 1m 推算里程才停。
+ * 用户要求："即使跑偏了、偏了很长距离（除非确实大于 1m）也不要触发保护不跑"。 */
+#define MAP_LOST_SLOW_MS  250U
+#define MAP_LOST_FADE_MS  400U
+#define MAP_LOST_FLOOR    0.55f
+#define MAP_LOST_GIVEUP_MM 1000.0f
+#define MAP_RECOVER_MS    900U    /* 找回线后的"航向优先"窗口，同光电模式 */
+
 #include "track_path.h"        /* 正式赛道：完整一圈 + 两个环岛 */
 #include "track_path_small.h"   /* 80x120 小矩形调试图，TRACK 1 切换 */
 
@@ -172,6 +245,31 @@ static uint32_t s_last_ms;
 static float    s_kappa_f;
 static float    s_speed_out;
 static uint32_t s_run_ms;              /* 发车时刻，用于速度斜坡 */
+
+static float    s_path_len;            /* 当前路径总长（mm），圈末校准用 */
+static float    s_lap_odo;             /* 本次发车以来的推算里程（校准用） */
+
+/* ---- 混合模式运行状态 ---- */
+static float    s_ds_mm;               /* 本拍推算位移，丢线计时要用 */
+static uint8_t  s_photo_ok;            /* 1 = 这一拍光电给了可信的线位置 */
+static uint16_t s_lost_ms;             /* 连续丢线时间 */
+static float    s_lost_mm;             /* 丢线以来推算走过多少毫米 */
+static uint16_t s_rec_ms;              /* 找回线后的"航向优先"剩余时间 */
+static float    s_pos_prev;            /* 上一拍的光电偏差（D 项用） */
+
+/* ---- 地标对齐 ---- */
+static uint8_t  s_lm_kind;             /* 上一拍检测到的地标类型（判上升沿用） */
+static uint8_t  s_lm_cnt;              /* 同一特征连续出现的拍数（去抖） */
+static uint8_t  s_lm_pending;          /* 1 = 本拍有一个地标待对齐 */
+static uint8_t  s_lm_pending_kind;     /* 待对齐的地标类型 */
+static float    s_lm_fix;              /* 上一次地标修正量 mm（诊断） */
+static uint8_t  s_photo_ctrl;          /* 1 = 本拍不在弯道里，光电可以参与控制 */
+static uint8_t  s_photo_ctrl_prev;
+static uint8_t  s_dskip;                /* 1 = 这一拍跳过光电 D 项 */
+/* 每段的单位切向（×100 存 int8），按【行驶方向】算，与 map_pt 同序。
+ * 只在选路径 / 改路径时构建一次，Map_Step 里只做乘加，开销可忽略。 */
+static int8_t   s_tx[MAP_TAN_MAX];
+static int8_t   s_ty[MAP_TAN_MAX];
 #define MAP_START_RAMP_MS 600U        /* 发车后 600ms 内把目标速度从 0 拉到设定值 */
 
 /* 位姿（单位 mm / 度），航向逆时针为正 */
@@ -352,15 +450,21 @@ static float map_path_kappa(uint16_t seg, float seg_t)
     if ((la < 1.0f) || (lb < 1.0f) || (lc < 1.0f)) {
         return 0.0f;
     }
-    /* 共线（直道）时叉积≈0，直接返回 0，免得除出一个巨大的 κ */
+    /* 共线（直道）时叉积≈0，直接返回 0，免得除出一个巨大的 κ。
+     * 叉积的符号就是转向方向：map_walk_fwd 是沿行驶方向走的，
+     * 叉积 > 0 = 左转（逆时针，ω > 0），与位姿的航向约定一致。
+     * 混合模式的前馈要拿它当有符号曲率用（限速那边取绝对值）。 */
     area2 = ((ax - oax) * (by - oay)) - ((ay - oay) * (bx - oax));
     if (area2 < 0.0f) {
-        area2 = -area2;
+        if (area2 > -1.0f) {
+            return 0.0f;
+        }
+        /* 外接圆半径 R = a·b·c / (2·面积) = a·b·c / area2，于是 κ = area2/(a·b·c) */
+        return area2 / (la * lb * lc);
     }
     if (area2 < 1.0f) {
         return 0.0f;
     }
-    /* 外接圆半径 R = a·b·c / (2·面积) = a·b·c / area2，于是 κ = area2/(a·b·c) */
     return area2 / (la * lb * lc);
 }
 
@@ -376,6 +480,272 @@ static uint16_t map_seg_dist(uint16_t a, uint16_t b)
         }
     }
     return d;
+}
+
+/* 建"每段单位切向"表。必须在 s_path / s_path_n / s_rev 都定好之后调用。
+ * 单位向量 ×100 存进 int8（分辨率 1%，够用来比较方向）。 */
+static void map_build_tangents(void)
+{
+    uint16_t n = (s_path_n >= 2U) ? (uint16_t)(s_path_n - 1U) : 0U;
+
+    if (n > MAP_TAN_MAX) {
+        n = MAP_TAN_MAX;
+    }
+    s_path_len = 0.0f;
+    for (uint16_t i = 0U; i < n; ++i) {
+        const int16_t *a = map_pt(i);
+        const int16_t *b = map_pt((uint16_t)(i + 1U));
+        float dx = (float)b[0] - (float)a[0];
+        float dy = (float)b[1] - (float)a[1];
+        float len = sqrt_f((dx * dx) + (dy * dy));
+
+        s_path_len += len;
+        if (len < 0.5f) {
+            /* 重合点：沿用上一段方向，免得留下一个 (0,0) 的"无方向"段 */
+            if (i > 0U) {
+                s_tx[i] = s_tx[i - 1U];
+                s_ty[i] = s_ty[i - 1U];
+            } else {
+                s_tx[i] = 100;
+                s_ty[i] = 0;
+            }
+        } else {
+            s_tx[i] = (int8_t)((dx / len) * 100.0f);
+            s_ty[i] = (int8_t)((dy / len) * 100.0f);
+        }
+    }
+}
+
+/* 跑完一圈时用「地图路径长 / 本圈推算里程」反推真实打滑比例，直接修正 M_OSCALE。
+ *
+ * 为什么只能在这里做：车上没有任何传感器能直接测地面走了多远。
+ * 编码器数的是轮子转了多少，而轮子转多少 / 车走多远 = 打滑比，随地面、胎况、
+ * 速度变化（实测同一套参数下 1.02~1.42）。唯一能观测到它的事件就是
+ * 「回到起点」—— 那一刻真实里程恒等于路径长度。
+ *
+ * 注意：位姿误差是绕发车点按比例的相似变换，所以回到起点这个事件本身是准的
+ * （起点缩放后还是起点），用它对里程做比例校准在数学上是成立的。
+ * 跑完一圈后 M_OSCALE 立刻生效，下一次发车就按新值走；落盘交给
+ * Settings_Poll（退出平衡时写 Flash，避免在平衡中擦写 30~50ms 影响控制）。 */
+static void map_lap_calibrate(void)
+{
+    float ratio;
+    float next;
+
+    if ((s_closed == 0U) || (s_path_len < 200.0f) || (s_lap_odo < 200.0f)) {
+        return;
+    }
+    ratio = s_path_len / s_lap_odo;
+    /* 只接受 ±30% 以内的修正。超出就不是"打滑变了"，而是位姿/里程已经乱了，
+     * 这时候硬改只会把下一次跑得更糟，宁可不动。 */
+    if ((ratio < 0.70f) || (ratio > 1.30f)) {
+        return;
+    }
+    next = g_params.map_oscale * ratio;
+    if (next < 0.10f) {
+        next = 0.10f;
+    }
+    if (next > 1.50f) {
+        next = 1.50f;
+    }
+    g_params.map_oscale = next;
+    s_st.calib = ratio;
+}
+
+/* 车头方向与第 k 段切向的夹角余弦：1 = 完全平行，-1 = 反向。
+ * s_tx/s_ty 里存的是 ×100 的整数，这里乘回 0.01。 */
+static float map_dir_dot(uint16_t k, float c, float sn)
+{
+    return ((c * (float)s_tx[k]) + (sn * (float)s_ty[k])) * 0.01f;
+}
+
+/* 找路径上离当前位姿最近的点。窗口优先（±MAP_SEARCH_WIN 段），
+ * 窗口内结果不可信时才全局兜底。输出段号、段内插值参数、插值坐标。 */
+static void map_find_nearest(uint16_t *seg_out, float *t_out,
+                             float *cx_out, float *cy_out)
+{
+    uint16_t seg = 0U;
+    float seg_t = 0.0f;
+    float best = 1e18f;
+    uint16_t lastseg = (uint16_t)(s_path_n - 2U);
+    uint16_t ring = (uint16_t)(lastseg + 1U);
+
+    if ((s_wp_ok != 0U) && (s_st.wp <= lastseg)) {
+        int16_t base = (int16_t)s_st.wp;
+
+        for (int16_t d = -(int16_t)MAP_SEARCH_WIN;
+             d <= (int16_t)MAP_SEARCH_WIN; ++d) {
+            int16_t kk = (int16_t)(base + d);
+            if (s_closed == 0U) {
+                if ((kk < 0) || (kk > (int16_t)lastseg)) {
+                    continue;
+                }
+                map_scan_seg((uint16_t)kk, &best, &seg, &seg_t);
+            } else {
+                int32_t k2 = (((int32_t)kk % (int32_t)ring) + (int32_t)ring)
+                             % (int32_t)ring;
+                map_scan_seg((uint16_t)k2, &best, &seg, &seg_t);
+            }
+        }
+    }
+
+    if (best > (MAP_SEARCH_FAR * MAP_SEARCH_FAR)) {
+        /* 全局兜底。只认"车头大致朝向"的段（±60°）：
+         * 位姿沿路径漂几百毫米之后，纯按距离最近的段可能落在相邻另一条
+         * 腿上（平行赛道间距只有 300~500mm）。一旦吸到错腿，车头与切向
+         * 夹角 >75°，方向保护直接把车停死 —— 2026-11-24 21:37 那次
+         * 就是 WP 从 129 一步跳到 149、BLK=1 停住。 */
+        float c = cos_deg(s_hd);
+        float sn = sin_deg(s_hd);
+        uint8_t found = 0U;
+
+        best = 1e18f;
+        seg = 0U;
+        seg_t = 0.0f;
+        for (uint16_t k = 0U; k <= lastseg; ++k) {
+            float dot = map_dir_dot(k, c, sn);
+            if (dot < 0.5f) {
+                continue;
+            }
+            map_scan_seg(k, &best, &seg, &seg_t);
+            found = 1U;
+        }
+        if (found == 0U) {
+            /* 车头与整条路径都不平行（刚摆好位、朝向还没对上）：退回纯距离 */
+            best = 1e18f;
+            for (uint16_t k = 0U; k <= lastseg; ++k) {
+                map_scan_seg(k, &best, &seg, &seg_t);
+            }
+        }
+    }
+
+    s_st.wp = seg;
+    s_wp_ok = 1U;
+
+    {
+        const int16_t *pa = map_pt(seg);
+        const int16_t *pb = map_pt((uint16_t)(seg + 1U));
+
+        *cx_out = (float)pa[0] + (seg_t * ((float)pb[0] - (float)pa[0]));
+        *cy_out = (float)pa[1] + (seg_t * ((float)pb[1] - (float)pa[1]));
+    }
+    *seg_out = seg;
+    *t_out = seg_t;
+}
+
+/* 位图 → 地标类型。0 = 没有，1 = 十字/宽线，2 = Y 口。
+ * 判据与 line_track 里那套（已实车验证过能正确进环）一致：
+ *   十字：4~5 路同时压线（11110 / 11111 / 01111）
+ *   Y 口：恰好 2 路压线且中间有洞 = 两段线；两个最外侧同时亮（0x11）不算。 */
+static uint8_t map_landmark_kind(const PhotoState *photo)
+{
+    uint8_t m;
+    uint8_t lo = 0xFFU;
+    uint8_t hi = 0U;
+    uint8_t cnt = 0U;
+
+    if ((photo == 0) || (photo->lost != 0U)) {
+        return 0U;
+    }
+    m = (uint8_t)(photo->mask & 0x1FU);
+    for (uint8_t i = 0U; i < 5U; ++i) {
+        if ((m & (uint8_t)(1U << i)) != 0U) {
+            if (lo == 0xFFU) {
+                lo = i;
+            }
+            hi = i;
+            ++cnt;
+        }
+    }
+    if (cnt >= 4U) {
+        return 1U;
+    }
+    if ((cnt == 2U) && ((uint8_t)(hi - lo + 1U) > cnt) && (m != 0x11U)) {
+        return 2U;
+    }
+    return 0U;
+}
+
+/* 用地标反过来校准地图位姿。
+ *
+ * 为什么这条能修"里程比例误差"：Y 口和十字是**离散的、位置已知的事件**。
+ * 光电在哪一拍看到它，就等于在说"车此刻正好在这个坐标上"。
+ * 如果地图以为车还在 J2 前面 300mm，那 300mm 就是里程算错的部分 ——
+ * 直接把位姿平移到地标点（保持横向偏移），误差不跨路段累积。
+ *
+ * 这是整套系统里除了"回到起点"之外，第二个能观测到沿路径进度的机会。
+ * 返回 1 = 位姿动过，调用方需要重新投影一次。 */
+static uint8_t map_landmark_fix(uint8_t kind, uint16_t seg, float cx, float cy)
+{
+    uint16_t lastseg;
+    int32_t ring;
+    float best_d2 = 1e18f;
+    uint16_t best_i = 0U;
+    uint8_t found = 0U;
+
+    if ((s_path == 0) || (s_path_n < 3U) || (kind == 0U)) {
+        return 0U;
+    }
+    lastseg = (uint16_t)(s_path_n - 2U);
+    ring = (int32_t)lastseg + 1;
+
+    /* 先算"离当前路径点有多近"，超过门限直接不认 —— 这是防误触的第一道闸。 */
+    for (uint8_t li = 0U; li < MAP_LM_COUNT; ++li) {
+        const MapLandmark *lm = &kLandmarks[li];
+
+        if (lm->kind != kind) {
+            continue;
+        }
+        /* 只在当前段号 ±MAP_LM_WIN_SEG 段内找：同一个交点在环岛进出各出现一次，
+         * 不加这个窗口，可能吸到另一个口上。 */
+        for (int16_t o = -(int16_t)MAP_LM_WIN_SEG;
+             o <= (int16_t)MAP_LM_WIN_SEG; ++o) {
+            int32_t k = (int32_t)seg + (int32_t)o;
+            const int16_t *p;
+            float dx;
+            float dy;
+            float d2;
+
+            if (s_closed != 0U) {
+                k = ((k % ring) + ring) % ring;
+            } else if ((k < 0) || (k > (int32_t)lastseg)) {
+                continue;
+            }
+            p = map_pt((uint16_t)k);
+            dx = (float)p[0] - (float)lm->x_mm;
+            dy = (float)p[1] - (float)lm->y_mm;
+            d2 = (dx * dx) + (dy * dy);
+            /* 地标坐标必须真的落在路径上（20mm 以内），否则是配置写错了 */
+            if ((d2 < 400.0f) && (d2 < best_d2)) {
+                best_d2 = d2;
+                best_i = (uint16_t)k;
+                found = 1U;
+            }
+        }
+    }
+    if (found == 0U) {
+        return 0U;
+    }
+
+    {
+        const int16_t *p = map_pt(best_i);
+        float dx = (float)p[0] - cx;
+        float dy = (float)p[1] - cy;
+        float d2 = (dx * dx) + (dy * dy);
+
+        if ((d2 < (MAP_LM_MIN_MM * MAP_LM_MIN_MM)) ||
+            (d2 > (MAP_LM_GATE_MM * MAP_LM_GATE_MM))) {
+            return 0U;   /* 太小是噪声；太大 = 不是在 J1/J2 附近，当误检不动 */
+        }
+        /* 平移到地标：横向偏移保持不变，只有沿路径进度被校准 */
+        s_x += dx;
+        s_y += dy;
+        s_st.x_mm = s_x;
+        s_st.y_mm = s_y;
+        s_lm_fix = sqrt_f(d2);
+        s_st.lm_fix = s_lm_fix;   /* 本拍就要能看到，别等到下一拍 */
+        return 1U;
+    }
 }
 
 /* 按给定位置挑出最近的环线与线段下标（内置赛道用）。 */
@@ -452,6 +822,7 @@ static void map_select_loop(float x, float y)
     }
     s_wp_ok = 1U;      /* 这是全局扫描的结果，可以直接当搜索窗口中心 */
     map_update_closed();
+    map_build_tangents();
 }
 
 void Map_Init(void)
@@ -500,6 +871,17 @@ uint8_t Map_RunStart(void)
     /* 闭环"跑完一圈"的基准：发车时所在的段。起点在哪都行，跑回这里就停。 */
     s_start_seg = s_st.wp;
     s_armed = 0U;
+    s_lap_odo = 0.0f;        /* 本圈里程从发车算起，圈末校准要用 */
+    /* 混合模式的丢线状态清零：上一轮残留会让车一发车就降速 */
+    s_lost_ms = 0U;
+    s_lost_mm = 0.0f;
+    s_rec_ms = 0U;
+    s_pos_prev = 0.0f;
+    s_lm_kind = 0U;
+    s_lm_cnt = 0U;
+    s_lm_pending = 0U;
+    s_lm_fix = 0.0f;
+    s_st.lm_fix = 0.0f;
     return 0U;
 }
 
@@ -513,6 +895,17 @@ void Map_RunStop(void)
     s_st.steer_pos = 0.0f;
     s_st.pose_corr = 0.0f;
     s_st.kappa_raw = 0.0f;
+    s_lost_ms = 0U;
+    s_lost_mm = 0.0f;
+    s_rec_ms = 0U;
+    s_st.lost_mm = 0.0f;
+    s_st.kappa_path = 0.0f;
+    s_lm_kind = 0U;
+    s_lm_cnt = 0U;
+    s_lm_pending = 0U;
+    s_photo_ctrl = 0U;
+    s_photo_ctrl_prev = 0U;
+    s_dskip = 0U;
 }
 
 uint8_t Map_IsRunning(void)
@@ -571,8 +964,9 @@ void Map_SetMode(MapMode m)
         s_st.wp = 0U;
         s_wp_ok = 0U;    /* 手工路径从第 0 段开始，不能沿用上一条路径的段号 */
         map_update_closed();
+        map_build_tangents();
     } else {
-        map_select_loop(s_x, s_y);
+        map_select_loop(s_x, s_y);   /* 内部会建切向表 */
     }
     s_st.total = s_path_n;
     s_st.ready = (s_path_n >= 2U) ? 1U : 0U;
@@ -607,6 +1001,7 @@ uint8_t Map_AddPoint(int16_t x_mm, int16_t y_mm)
     s_path = s_pts;              /* 一旦手工下发，就用手工路径 */
     s_path_n = s_n;
     map_update_closed();
+    map_build_tangents();
     s_st.total = s_n;
     s_st.ready = (s_n >= 2U) ? 1U : 0U;
     return 1U;
@@ -631,9 +1026,10 @@ void Map_SetPose(int16_t x_mm, int16_t y_mm, float hd_deg)
         s_path_n = s_n;
         s_rev = 0U;
         map_update_closed();
+        map_build_tangents();
     } else {
         /* 否则按位置从内置的三条环线里选最近的一段 */
-        map_select_loop(s_x, s_y);
+        map_select_loop(s_x, s_y);   /* 内部会建切向表 */
     }
     s_st.total = s_path_n;
     s_st.ready = (s_path_n >= 2U) ? 1U : 0U;
@@ -677,10 +1073,85 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
         float ds_mm = (ds_counts / cpm) * g_params.map_oscale;
 
         s_odo += ds_mm;
+        s_lap_odo += ds_mm;
         s_cnt += ds_counts;
+        s_ds_mm = ds_mm;
         s_hd += yaw_dps * ((float)dt * 0.001f);
         s_x += ds_mm * cos_deg(s_hd);
         s_y += ds_mm * sin_deg(s_hd);
+    }
+
+    /* ---------- 1.5 光电可信度与丢线计时（只有混合模式用） ----------
+     * 这里只统计"线还在不在"，怎么用它留给后面的控制段。
+     * 关键点：丢线**不是故障**，是混合模式必须能扛的常态 ——
+     * 光电看不到线时，预建图就是唯一的先验，继续按地图走才对。 */
+    {
+        uint8_t ok = ((s_st.mode == MAP_HYBRID) && (photo != 0) &&
+                      (photo->lost == 0U)) ? 1U : 0U;
+
+        s_photo_ok = ok;
+        if (ok != 0U) {
+            if (s_lost_ms > 0U) {
+                s_rec_ms = MAP_RECOVER_MS;   /* 刚找回线：进入航向优先窗口 */
+            }
+            s_lost_ms = 0U;
+            s_lost_mm = 0.0f;
+        } else if ((s_run != 0U) && (s_st.mode == MAP_HYBRID)) {
+            uint16_t step = (uint16_t)dt;
+            if (s_lost_ms < (60000U - step)) {
+                s_lost_ms = (uint16_t)(s_lost_ms + step);
+            } else {
+                s_lost_ms = 60000U;
+            }
+            s_lost_mm += s_ds_mm;
+        }
+        if (s_rec_ms > 0U) {
+            s_rec_ms = (dt >= (uint32_t)s_rec_ms) ? 0U
+                                                  : (uint16_t)(s_rec_ms - (uint16_t)dt);
+        }
+        s_st.lost_mm = s_lost_mm;
+
+        /* 弯道门控：用上一拍的路径曲率（每拍 10ms，晚一拍没有影响）。
+         * 曲率大于门限 = 在 90°/120°/环岛里 = 光电只做地标检测，
+         * 不参与转向、也不参与位姿修正。 */
+        {
+            float kap = (s_st.kappa_path < 0.0f)
+                      ? -s_st.kappa_path : s_st.kappa_path;
+
+            s_photo_ctrl = (kap < MAP_PHOTO_KAPPA_GATE) ? 1U : 0U;
+            /* 刚从弯道切回直道：光电重新接入的第一拍不要打 D 项。
+             * 弯道里 e 一直没更新，差分会在这一拍炸出一个假的大值。 */
+            if ((s_photo_ctrl != 0U) && (s_photo_ctrl_prev == 0U)) {
+                s_dskip = 1U;
+            }
+            s_photo_ctrl_prev = s_photo_ctrl;
+        }
+    }
+
+    /* ---------- 1.6 地标检测（Y 口 / 十字）----------
+     * 光电在弯道里不参与转向，但【检测地标】这个用途一直保留 ——
+     * 它是离散的位置事件，能反过来校准地图位姿。只在上升沿记录一次，
+     * 真正对齐要等最近点搜索做完（需要当前路径点坐标）。 */
+    {
+        uint8_t kind = map_landmark_kind(photo);
+
+        if (kind != 0U) {
+            if (s_lm_kind == kind) {
+                if (s_lm_cnt < 250U) {
+                    ++s_lm_cnt;
+                }
+            } else {
+                s_lm_cnt = 1U;
+            }
+            /* 连续 MAP_LM_DEBOUNCE 拍才置待办，且每次特征只触发一次 */
+            if ((s_lm_cnt == MAP_LM_DEBOUNCE) && (s_lm_pending == 0U)) {
+                s_lm_pending = 1U;
+                s_lm_pending_kind = kind;
+            }
+        } else {
+            s_lm_cnt = 0U;
+        }
+        s_lm_kind = kind;
     }
 
     s_st.x_mm = s_x;
@@ -688,6 +1159,9 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
     s_st.hd_deg = s_hd;
     s_st.rev = s_rev;
     s_st.odo_mm = s_odo;
+    s_st.path_len = s_path_len;
+    s_st.oscale = g_params.map_oscale;
+    s_st.lm_fix = s_lm_fix;
     s_st.steer = 0.0f;
     s_st.speed = 0.0f;
     s_st.kappa = 0.0f;
@@ -737,65 +1211,31 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
         }
         uint16_t seg = 0U;
         float seg_t = 0.0f;
-        float best = 1e18f;
         float cx;
         float cy;
         float dx;
         float dy;
         float dist2;
 
-        /* ① 找最近点。
-         * 全局扫描 = (s_path_n-1) 段，kFull 有 343 个点即 342 段，每段十几次
-         * 软浮点库调用，72MHz 无 FPU 下约 4ms —— 占掉 10ms 控制周期的四成。
-         * 原注释写的"37 段，开销可忽略"是主环只有 37 个点时的结论，早已过期。
-         *
-         * 车每拍只前进 1~2mm，所以以上一次的段号为中心开 ±MAP_SEARCH_WIN 段
-         * 的窗口；只有窗口内的最近点仍然偏得离谱（MPOS 刚把位姿挪走、刚换路径）
-         * 才退回全局扫描。结果与全局扫描一致，平时开销降到约 1/14。
-         *
-         * 闭合路径（见 s_closed）的段号是一个环，窗口要允许跨过 0 / 末尾边界，
-         * 否则车一过发车线，窗口就卡在末尾，最近点再也回不到 0 号段。 */
-        {
-            uint16_t lastseg = (uint16_t)(s_path_n - 2U);   /* 最大段号 */
-            uint16_t ring = (uint16_t)(lastseg + 1U);       /* 闭合时的段数 */
-            uint8_t windowed = 0U;
+        /* ① 找最近点：窗口优先，窗口里不可信才全局兜底（细节见 map_find_nearest）。
+         * 全局扫描 = (s_path_n-1) 段，kFull 有 342 段，每段十几次软浮点调用，
+         * 72MHz 无 FPU 下约 4ms —— 占掉 10ms 控制周期的四成。车每拍只前进
+         * 1~2mm，所以平时以上一次的段号为中心开 ±MAP_SEARCH_WIN 段的窗口。 */
+        map_find_nearest(&seg, &seg_t, &cx, &cy);
 
-            if ((s_wp_ok != 0U) && (s_st.wp <= lastseg)) {
-                int16_t base = (int16_t)s_st.wp;
-                windowed = 1U;
-                for (int16_t d = -(int16_t)MAP_SEARCH_WIN;
-                     d <= (int16_t)MAP_SEARCH_WIN; ++d) {
-                    int16_t kk = (int16_t)(base + d);
-                    if (s_closed == 0U) {
-                        if ((kk < 0) || (kk > (int16_t)lastseg)) {
-                            continue;
-                        }
-                        map_scan_seg((uint16_t)kk, &best, &seg, &seg_t);
-                    } else {
-                        int32_t k2 = (((int32_t)kk % (int32_t)ring) + (int32_t)ring)
-                                     % (int32_t)ring;
-                        map_scan_seg((uint16_t)k2, &best, &seg, &seg_t);
-                    }
-                }
-            }
-            /* 窗口内没有可信结果：全局扫一遍 */
-            if ((windowed == 0U) || (best > (MAP_SEARCH_FAR * MAP_SEARCH_FAR))) {
-                best = 1e18f;
-                seg = 0U;
-                seg_t = 0.0f;
-                for (uint16_t k = 0U; k <= lastseg; ++k) {
-                    map_scan_seg(k, &best, &seg, &seg_t);
-                }
+        /* ---------- ① 地标对齐（Y 口 / 十字）----------
+         * 只在上升沿触发一次，且必须已经发车。对齐完重新投影一遍，
+         * 本拍的曲率/前视点就按校准后的位置算。 */
+        if ((s_lm_pending != 0U) && (s_run != 0U)) {
+            s_lm_pending = 0U;
+            if (map_landmark_fix(s_lm_pending_kind, seg, cx, cy) != 0U) {
+                map_find_nearest(&seg, &seg_t, &cx, &cy);
             }
         }
-        s_st.wp = seg;
-        s_wp_ok = 1U;
 
         {
             const int16_t *pa = map_pt(seg);
             const int16_t *pb = map_pt((uint16_t)(seg + 1U));
-            cx = (float)pa[0] + (seg_t * ((float)pb[0] - (float)pa[0]));
-            cy = (float)pa[1] + (seg_t * ((float)pb[1] - (float)pa[1]));
 
             /* ---------- ① 位姿修正（只有混合模式）----------
              * 光电测到的横向偏差 pos 不只是"该往哪打方向"，它同时说明
@@ -807,7 +1247,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
              * 路径左法向 = 切向逆时针转 90 度 = (-ey, ex)。
              * 于是 sigma = +KPOSE * pos，沿左法向平移。 */
             if ((s_st.mode == MAP_HYBRID) && (photo != 0) && (photo->lost == 0U) &&
-                (g_params.map_kpose > 0.0f)) {
+                (s_photo_ctrl != 0U) && (g_params.map_kpose > 0.0f)) {
                 float ex = (float)pb[0] - (float)pa[0];
                 float ey = (float)pb[1] - (float)pa[1];
                 float len = sqrt_f((ex * ex) + (ey * ey));
@@ -826,6 +1266,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                     s_st.y_mm = s_y;
                 }
             }
+
         }
 
         /* ①' 方向一致性保护：车头与所在段方向夹角超过 75 度就不驱动。
@@ -838,7 +1279,11 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             float ey = (float)qb[1] - (float)qa[1];
             float len = sqrt_f((ex * ex) + (ey * ey));
             float dot = (ex * cos_deg(s_hd)) + (ey * sin_deg(s_hd));
-            if ((len > 0.5f) && ((dot / len) < 0.26f)) {   /* cos75° */
+            /* 混合模式不停：那里有光电这一路绝对位置在纠，而且丢线恢复逻辑
+             * 本来就是"偏了也继续找"。硬停一道，等于把用户要的"别动不动就停"
+             * 又堵回去。纯开环没有外部观测，才需要这道保护。 */
+            if ((s_st.mode != MAP_HYBRID) && (len > 0.5f) &&
+                ((dot / len) < 0.26f)) {   /* cos75° */
                 s_st.blocked = 1U;
                 return;
             }
@@ -864,6 +1309,9 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             if (d > arm) {
                 s_armed = 1U;
             } else if ((s_armed != 0U) && (d <= 1U)) {
+                /* 回到起点 = 真实里程必然等于路径长：趁这一刻把 M_OSCALE
+                 * 按本圈实测打滑修正一次（见 map_lap_calibrate）。 */
+                map_lap_calibrate();
                 s_st.finished = 1U;
                 Map_RunStop();
                 return;
@@ -964,31 +1412,102 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 s_st.kappa_path = kp;
             }
 
-            /* ---------- 4/5. 角速度 → 左右轮速差 → 目标速差 ---------- */
-            v_mm_s = speed * 100.0f / map_cpm();
-            omega = v_mm_s * kappa;                        /* rad/s，逆时针为正 */
-            /* 符号（2026-11-23 用小图实车日志重新核对，推翻 11-22 的结论）：
+            /* ---------- 4/5. 角速度 → 左右轮速差 → 目标速差 ----------
+             * 符号（2026-11-23 用小图实车日志重新核对，推翻 11-22 的结论）：
              * steer 是左右轮目标速差，steer > 0 = 左轮更快 = 车头右转（顺时针）。
              * 日志同一帧：TUR=+43.5、PL=-76/PR=-32（左轮更快）时 GZ=-175 度/秒（顺时针）；
              * STEER=-4 时 HD 在增加（逆时针）。可见 GZ>0 逆时针、steer>0 右转，
              * 与 line_track 的 pos>0（线在右）、steer>0、右转一致。
              * ω>0 是左转，所以 steer 取负。11-22 的「steer>0 是左转」会让前馈和
              * 偏航阻尼同时变成正反馈。 */
-            steer = -omega * g_params.map_track_mm * map_cpm() * 0.01f;
-            steer *= g_params.map_kff;
-            s_st.steer_ff = steer;              /* 纯跟踪前馈 */
+            v_mm_s = speed * 100.0f / map_cpm();
             s_st.steer_pos = 0.0f;
 
-            /* ---------- 5'. 偏航阻尼 ----------
-             * 纯跟踪本身没有阻尼项：横向偏差一变就满舵，车必然左右振荡。
-             * 光电模式靠 PY = Kd_yaw*GZ 抑制，地图这一路原来缺这一项。 */
-            steer += g_params.map_kyaw * yaw_dps;   /* GZ>0 逆时针，出右转指令抵抗 */
+            if ((s_st.mode == MAP_HYBRID) && (s_photo_ok != 0U) && (s_photo_ctrl != 0U)) {
+                /* ---- 混合模式（看得到线）：曲率前馈 + 光电横向 + 航向保持 ----
+                 * 前馈只用路径几何曲率（有符号），不含横向/航向修正，
+                 * 这样和光电那一项职责不重叠。 */
+                {
+                    float kap = (s_st.kappa_path < 0.0f)
+                              ? -s_st.kappa_path : s_st.kappa_path;
+                    float t = (kap - MAP_FF_K1) / (MAP_FF_K2 - MAP_FF_K1);
+                    float w;
 
-            /* ---------- 6. 可选的五路光电横向修正 ---------- */
-            if ((s_st.mode == MAP_HYBRID) && (photo != 0) && (photo->lost == 0U)) {
-                s_st.steer_pos = g_params.map_kpos * (float)photo->pos;
-                steer += s_st.steer_pos;
+                    if (t > 1.0f) {
+                        t = 1.0f;
+                    } else if (t < 0.0f) {
+                        t = 0.0f;
+                    }
+                    w = 1.0f - ((1.0f - MAP_FF_CORNER) * t);
+
+                    steer = -s_st.kappa_path * v_mm_s * g_params.map_track_mm
+                            * map_cpm() * 0.01f;
+                    steer *= g_params.map_kff * w;
+                }
+                s_st.steer_ff = steer;
+
+                if (s_photo_ok != 0U) {
+                    float e = (float)photo->pos;
+
+                    /* 死区：只有线居中（00100 这类）才置零，抑制直道抖动 */
+                    if ((e > -MAP_POS_DEAD) && (e < MAP_POS_DEAD)) {
+                        e = 0.0f;
+                    }
+                    /* P：把车拉回线上。找回线的 900ms 内不打 D ——
+                     * 那段时间 pos 会在 -100/+100 之间甩，D 项会打反方向。 */
+                    s_st.steer_pos = g_params.map_kpos * e;
+                    if ((s_rec_ms == 0U) && (s_dskip == 0U)) {
+                        s_st.steer_pos += MAP_KPOS_D * (e - s_pos_prev);
+                    }
+                    s_dskip = 0U;
+                    s_pos_prev = e;
+
+                    /* 航向保持 —— 光电模式"到 00100 反转回正"的混合版。
+                     * 光电模式没有航向基准，只能把偏航角速度积分成 s_head，
+                     * 还得靠泄漏防止在弯道上记住旧角度；这里地图直接给出
+                     * 路径切向，航向误差是【绝对量】：不积分、不泄漏、不饱和。
+                     * 启用条件（三个都满足才算"该回正了"）：
+                     *   ① 线居中（|pos| 在死区内）= 光电模式的 00100 判据
+                     *   ② 路径接近直线：地图在直角处被平滑成圆弧，弯里的
+                     *      切向是中间角，拿它当目标会把车往错的方向扳
+                     *   ③ 不在"刚找回线"的扫掠过程里（那段时间朝向还在变） */
+                    {
+                        float kap = (s_st.kappa_path < 0.0f)
+                                  ? -s_st.kappa_path : s_st.kappa_path;
+                        if ((e == 0.0f) && (s_rec_ms == 0U) &&
+                            (kap < MAP_HD_KAPPA_GATE) && (seg < MAP_TAN_MAX)) {
+                            float vx = (float)s_tx[seg] * 0.01f;
+                            float vy = (float)s_ty[seg] * 0.01f;
+                            /* cross(u车头, v切向) = sin(切向 − 车头) */
+                            float crs = (c * vy) - (sn * vx);
+                            float err_deg = crs * 57.29578f;
+
+                            if (err_deg > 90.0f) {
+                                err_deg = 90.0f;
+                            } else if (err_deg < -90.0f) {
+                                err_deg = -90.0f;
+                            }
+                            /* 车头比切线偏顺时针（err>0）→ 要逆时针转 → steer<0 */
+                            s_st.steer_pos -= g_params.map_khd * err_deg;
+                        }
+                    }
+                    steer += s_st.steer_pos;
+                }
+            } else {
+                /* ---- 纯开环，或混合模式【丢线】：pure pursuit 跟踪推算位姿 ----
+                 * 丢线时这是唯一的信息源。推算位姿会漂，但它是连续的、方向对的，
+                 * 跟着地图走比瞎转更容易自己回到线上 —— 这就是"用预建图找线"。
+                 * 等光电重新看到线，下一拍就自动切回"光电为主"的那一支。 */
+                omega = v_mm_s * kappa;                    /* rad/s，逆时针为正 */
+                steer = -omega * g_params.map_track_mm * map_cpm() * 0.01f;
+                steer *= g_params.map_kff;
+                s_st.steer_ff = steer;
             }
+
+            /* ---------- 5'. 偏航阻尼（两种模式都保留）----------
+             * 纯跟踪本身没有阻尼项：横向偏差一变就满舵，车必然左右振荡。
+             * 光电模式靠 PY = Kd_yaw*GZ 抑制。混合模式里它主要压光电的过冲。 */
+            steer += g_params.map_kyaw * yaw_dps;   /* GZ>0 逆时针，出右转指令抵抗 */
 
             /* ---------- 发车速度斜坡 ----------
              * 没有斜坡时，START 一按目标速度就从 0 跳到 8（计数/10ms），
@@ -1000,6 +1519,31 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 }
                 ramp = (float)(now_ms - s_run_ms) / (float)MAP_START_RAMP_MS;
                 speed *= clampf(ramp, 0.0f, 1.0f);
+            }
+
+            /* ---------- 丢线：地图接管 + 降速，超 1m 才停 ----------
+             * 设计原则（用户明确要求）：光电看不到线不算故障，不能因为
+             * 偏了几十厘米就触发保护不跑。预建图就是这时候唯一的先验，
+             * 按地图走反而最可能自己回到线上。
+             *   <250ms ：正常速度，什么都不做（过十字/断线是常态）
+             *   >250ms ：速度在 400ms 内降到 55%，给光电留出重新捕获的时间
+             *   >1m   ：推算里程都走了一米还找不到，才停（速度 0，保持平衡）
+             * 放在斜率限制【之前】：降速和恢复都要经过斜率，恢复那一拍
+             * 不会从 3.3 直接跳回 6，避免速度环一脚踩下去把车前后摔一下。 */
+            if (s_st.mode == MAP_HYBRID) {
+                if (s_lost_mm >= MAP_LOST_GIVEUP_MM) {
+                    speed = 0.0f;
+                    steer = 0.0f;
+                } else if (s_lost_ms > MAP_LOST_SLOW_MS) {
+                    float fall = (float)(s_lost_ms - MAP_LOST_SLOW_MS)
+                               / (float)MAP_LOST_FADE_MS;
+                    float f = 1.0f - fall;
+
+                    if (f < MAP_LOST_FLOOR) {
+                        f = MAP_LOST_FLOOR;
+                    }
+                    speed *= f;
+                }
             }
 
             /* ---------- 目标速度斜率限制 ----------

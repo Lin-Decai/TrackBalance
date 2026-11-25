@@ -16,6 +16,10 @@ uint32_t HAL_GetTick(void) { return now_ms; }
 
 static void nearf(float actual, float expected)
 {
+    if (fabsf(actual - expected) >= 0.001f) {
+        fprintf(stderr, "nearf FAIL: actual=%.4f expected=%.4f", (double)actual, (double)expected);
+        putc(10, stderr);
+    }
     assert(fabsf(actual - expected) < 0.001f);
 }
 
@@ -790,8 +794,410 @@ static void test_map_curve_speed(void)
     puts("PASS: speed planned from path curvature (straight fast / corner slow)");
 }
 
+/* 圆角矩形：给定弧长 s，返回位置（mm）与航向（度）。测试用真值模型。 */
+#define RR_W   800.0f
+#define RR_H   500.0f
+#define RR_CR   80.0f
+#define RR_LS  (RR_W - 2.0f * RR_CR)
+#define RR_HS  (RR_H - 2.0f * RR_CR)
+#define RR_LA  (1.57079633f * RR_CR)
+
+static void rr_at(float s, float *x, float *y, float *hd)
+{
+    float t = s;
+
+    while (t < 0.0f) {
+        t += (4.0f * RR_LA) + (2.0f * RR_LS) + (2.0f * RR_HS);
+    }
+    while (t >= ((4.0f * RR_LA) + (2.0f * RR_LS) + (2.0f * RR_HS))) {
+        t -= (4.0f * RR_LA) + (2.0f * RR_LS) + (2.0f * RR_HS);
+    }
+    /* ① 下边直线：y=0，x 从 CR 到 W-CR，方向 0° */
+    if (t < RR_LS) {
+        *x = RR_CR + t;
+        *y = 0.0f;
+        *hd = 0.0f;
+        return;
+    }
+    t -= RR_LS;
+    /* ② 右下角圆弧：从 -90° 转到 0° */
+    if (t < RR_LA) {
+        float a = -1.57079633f + (t / RR_CR);
+        *x = (RR_W - RR_CR) + (RR_CR * cosf(a));
+        *y = RR_CR + (RR_CR * sinf(a));
+        *hd = (a * 57.29578f) + 90.0f;
+        return;
+    }
+    t -= RR_LA;
+    /* ③ 右边直线：x=W，方向 90° */
+    if (t < RR_HS) {
+        *x = RR_W;
+        *y = RR_CR + t;
+        *hd = 90.0f;
+        return;
+    }
+    t -= RR_HS;
+    /* ④ 右上角圆弧 */
+    if (t < RR_LA) {
+        float a = (t / RR_CR);
+        *x = (RR_W - RR_CR) + (RR_CR * cosf(a));
+        *y = (RR_H - RR_CR) + (RR_CR * sinf(a));
+        *hd = (a * 57.29578f) + 90.0f;
+        return;
+    }
+    t -= RR_LA;
+    /* ⑤ 上边直线：方向 180° */
+    if (t < RR_LS) {
+        *x = (RR_W - RR_CR) - t;
+        *y = RR_H;
+        *hd = 180.0f;
+        return;
+    }
+    t -= RR_LS;
+    /* ⑥ 左上角圆弧 */
+    if (t < RR_LA) {
+        float a = 1.57079633f + (t / RR_CR);
+        *x = RR_CR + (RR_CR * cosf(a));
+        *y = (RR_H - RR_CR) + (RR_CR * sinf(a));
+        *hd = (a * 57.29578f) + 90.0f;
+        return;
+    }
+    t -= RR_LA;
+    /* ⑦ 左边直线：方向 270° */
+    if (t < RR_HS) {
+        *x = 0.0f;
+        *y = (RR_H - RR_CR) - t;
+        *hd = 270.0f;
+        return;
+    }
+    t -= RR_HS;
+    /* ⑧ 左下角圆弧：270° -> 360° */
+    {
+        float a = 3.14159265f + (t / RR_CR);
+        *x = RR_CR + (RR_CR * cosf(a));
+        *y = RR_CR + (RR_CR * sinf(a));
+        *hd = (a * 57.29578f) + 90.0f;
+    }
+}
+
+/* 圈末自校准：编码器里程比真实地面距离多算 40%（M_OSCALE 故意调成 1.40），
+ * 跑完一圈回到起点时，必须能反推出"路径长 / 推算里程 ≈ 1/1.4"，
+ * 并把 M_OSCALE 自动修正回接近 1.0。
+ *
+ * 为什么只能靠"回到起点"这一件事：车上看不到地面走了多远，编码器只知道
+ * 轮子转了多少，两者之比就是打滑比。位姿误差是绕发车点按比例的相似变换，
+ * 所以"回到起点"这个事件本身是准的，用它对里程做比例校准在数学上成立。 */
+static void test_map_lap_calibration(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+    const float ds_true = 5.0f;                 /* 每拍真走 5mm */
+    const float total = (4.0f * RR_LA) + (2.0f * RR_LS) + (2.0f * RR_HS);
+    float s_true = 0.0f;
+    uint16_t finished_at = 0U;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;                    /* 1 计数 = 1mm */
+    g_params.map_oscale = 1.40f;                /* 故意偏大 40% */
+    g_params.map_speed = 6.0f;
+    g_params.map_ld_mm = 180.0f;
+    g_params.map_alat = 80.0f;
+    g_params.map_speed_min = 0.5f;
+    g_params.map_kpos = 0.0f;
+    g_params.map_kpose = 0.0f;
+
+    Map_Init();
+    Map_ClearPath();
+    for (float s = 0.0f; s < total; s += 40.0f) {
+        float px;
+        float py;
+        float ph;
+
+        rr_at(s, &px, &py, &ph);
+        assert(Map_AddPoint((int16_t)px, (int16_t)py) == 1U);
+    }
+    assert(Map_AddPoint((int16_t)RR_CR, 0) == 1U);   /* 回到起点 -> 闭环 */
+
+    Map_SetPose((int16_t)RR_CR, 0, 0.0f);
+    Map_SetMode(MAP_OPEN);
+    assert(Map_RunStart() == 0U);
+
+    enc.speed_l = (int16_t)ds_true;             /* 编码器报的就是真实轮转 */
+    enc.speed_r = (int16_t)ds_true;
+
+    for (uint32_t i = 1U; (i <= 900U) && (finished_at == 0U); ++i) {
+        float h1;
+        float h2;
+        float dh;
+        float qx;
+        float qy;
+        float tx;
+        float ty;
+
+        s_true += ds_true;
+        rr_at(s_true, &tx, &ty, &h1);
+        rr_at(s_true + ds_true, &qx, &qy, &h2);
+        dh = h2 - h1;
+        while (dh > 180.0f) {
+            dh -= 360.0f;
+        }
+        while (dh < -180.0f) {
+            dh += 360.0f;
+        }
+
+        Map_Step(&photo, &enc, dh * 100.0f, i * 10U);
+        m = Map_Get();
+        assert(m->blocked == 0U);
+        if (m->finished != 0U) {
+            finished_at = i;
+        }
+    }
+
+    assert(finished_at != 0U);                  /* 一圈之内必须判到终点 */
+    assert(m->calib > 0.68f && m->calib < 0.75f);          /* ≈ 1/1.40 */
+    assert(g_params.map_oscale > 0.94f && g_params.map_oscale < 1.06f);
+    assert(m->path_len > 2400.0f && m->path_len < 2520.0f);
+    puts("PASS: lap closure auto-calibrates M_OSCALE (1.40 -> ~1.00)");
+}
+
+/* 混合模式的三个新增行为：
+ *   ① 航向保持：车头比路径切向偏逆时针 20°，线居中时必须往顺时针扳
+ *   ② 丢线：没有光电、没有航向项、直线前馈也为 0 -> 输出必须是 0（不停车）
+ *   ③ 丢线超过 1m 推算里程才停车
+ */
+static void test_hybrid_control(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;
+    g_params.map_oscale = 1.0f;
+    g_params.map_speed = 6.0f;
+    g_params.map_ld_mm = 180.0f;
+    g_params.map_kpos = 0.15f;
+    g_params.map_khd = 0.15f;
+    g_params.map_kyaw = 0.0f;
+    g_params.map_kff = 1.0f;
+
+    Map_Init();
+    Map_ClearPath();
+    for (int16_t i = 0; i <= 30; ++i) {
+        assert(Map_AddPoint((int16_t)(i * 100), 0) == 1U);
+    }
+    Map_SetPose(500, 0, 20.0f);
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+
+    photo.lost = 0U;
+    photo.pos = 0;
+    /* 目标速度要过两道：600ms 发车斜坡 + 0.12/拍 的加速斜率，
+     * 大约 60 拍才到 6。先把这两道走完（车不动，编码器给 0）。 */
+    for (uint32_t i = 1U; i <= 80U; ++i) {
+        Map_Step(&photo, &enc, 0.0f, i * 10U);
+    }
+    assert(Map_Get()->speed > 5.5f);
+
+    /* ① 线居中 + 车头逆时针偏 20° -> 往顺时针（steer > 0）扳回来 */
+    Map_Step(&photo, &enc, 0.0f, 810U);
+    m = Map_Get();
+    assert(m->blocked == 0U);
+    assert(m->steer > 1.5f && m->steer < 5.0f);
+
+    /* ② 丢线：光电项必须归零（这一拍改成由地图的纯跟踪接管），
+     * 而且不许判故障、不许退出运行。 */
+    photo.lost = 1U;
+    enc.speed_l = 10;                    /* 让车真的走一点，丢线里程才会累计 */
+    enc.speed_r = 10;
+    Map_Step(&photo, &enc, 0.0f, 820U);
+    m = Map_Get();
+    nearf(m->steer_pos, 0.0f);           /* 光电项已退出 */
+    assert(m->steer > 0.1f);             /* 纯跟踪接着把 20° 的歪头扳回来 */
+    assert(m->lost_mm > 5.0f);           /* 丢线里程在累计 */
+    assert(m->blocked == 0U);
+    assert(Map_IsRunning() != 0U);       /* 丢线不退出运行 */
+
+    /* ③ 线偏右 50（车在左）-> 往右修正 */
+    photo.lost = 0U;
+    photo.pos = 50;
+    enc.speed_l = 0;
+    enc.speed_r = 0;
+    Map_Step(&photo, &enc, 0.0f, 830U);
+    m = Map_Get();
+    assert(m->steer > 5.0f);
+    puts("PASS: hybrid heading-hold, lost-line keeps running, lateral pulls back");
+}
+
+/* 混合模式丢线：前 250ms 不减速，之后降到 55%，推算里程超过 1m 才停。 */
+static void test_hybrid_lost_line(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+    float speed_at_200ms = 0.0f;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;             /* 1 计数 = 1mm */
+    g_params.map_oscale = 1.0f;
+    g_params.map_speed = 6.0f;
+    g_params.map_speed_min = 0.5f;
+    g_params.map_ld_mm = 180.0f;
+    g_params.map_kpos = 0.15f;
+    g_params.map_khd = 0.15f;
+    g_params.map_kyaw = 0.0f;
+
+    Map_Init();
+    Map_ClearPath();
+    for (int16_t i = 0; i <= 60; ++i) {
+        assert(Map_AddPoint((int16_t)(i * 100), 0) == 1U);
+    }
+    Map_SetPose(0, 0, 0.0f);
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+
+    /* 先原地把发车斜坡走完（600ms）：这期间看得到线、编码器为 0，
+     * 位置和丢线计时都不受影响。 */
+    photo.lost = 0U;
+    photo.pos = 0;
+    for (uint32_t i = 1U; i <= 80U; ++i) {
+        Map_Step(&photo, &enc, 0.0f, i * 10U);
+    }
+    assert(Map_Get()->lost_mm == 0.0f);
+
+    enc.speed_l = 10;                    /* 10mm/拍 */
+    enc.speed_r = 10;
+    photo.lost = 1U;                     /* 从这一刻开始看不到线 */
+
+    for (uint32_t i = 1U; i <= 120U; ++i) {
+        Map_Step(&photo, &enc, 0.0f, 800U + (i * 10U));
+        m = Map_Get();
+        assert(m->blocked == 0U);
+        if (i == 20U) {
+            speed_at_200ms = m->speed;   /* 还没到 250ms，不许减速 */
+        }
+        if (i == 80U) {
+            /* 800mm 之前：已经降到底 55% */
+            assert(m->speed > 2.9f && m->speed < 3.8f);
+        }
+    }
+    nearf(speed_at_200ms, 6.0f);
+    /* 120 拍 = 1200mm > 1m，必须已经停车 */
+    m = Map_Get();
+    nearf(m->speed, 0.0f);
+    assert(m->lost_mm > 1000.0f);
+    assert(Map_IsRunning() != 0U);       /* 是"停住"，不是退出运行 */
+    puts("PASS: hybrid lost-line derates then stops after 1m of odometry");
+}
+
+/* 地标对齐：光电看到 Y 口/十字的那一刻，车其实正踩在那个坐标上。
+ * 地图要是以为车还在前面 200mm，那 200mm 就是里程算错的量 —— 直接拉过去。
+ * 测试路径穿过真实的 J1(1414,2134) 与 J2(2566,1510)。 */
+static void test_map_landmark_fix(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;
+    g_params.map_oscale = 1.0f;
+    g_params.map_speed = 6.0f;
+    g_params.map_kpos = 0.0f;        /* 只测地标，光电不参与转向 */
+    g_params.map_kpose = 0.0f;
+    g_params.map_khd = 0.0f;
+
+    Map_Init();
+    Map_ClearPath();
+    assert(Map_AddPoint(1414, 2134) == 1U);   /* J1：十字 */
+    assert(Map_AddPoint(2566, 2134) == 1U);
+    assert(Map_AddPoint(2566, 1510) == 1U);   /* J2：Y 口 */
+    assert(Map_AddPoint(1414, 1510) == 1U);
+    assert(Map_AddPoint(1414, 2134) == 1U);   /* 闭环 */
+
+    /* ① 十字：车在 J1 后面 200mm，位姿必须被拉回 J1 */
+    Map_SetPose(1614, 2134, 0.0f);
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+    photo.lost = 0U;
+    photo.mask = 0x0FU;              /* 11110：4 路全压 = 十字 */
+    /* 单帧不算数：第一拍只累计去抖计数 */
+    Map_Step(&photo, &enc, 0.0f, 100U);
+    m = Map_Get();
+    nearf(m->x_mm, 1614.0f);
+    /* 第二拍才允许对齐 */
+    Map_Step(&photo, &enc, 0.0f, 110U);
+    m = Map_Get();
+    assert(m->lm_fix > 150.0f && m->lm_fix < 250.0f);
+    assert(m->x_mm > 1380.0f && m->x_mm < 1450.0f);
+    assert(m->y_mm > 2100.0f && m->y_mm < 2170.0f);
+
+    /* ② 位图一直不变：一次特征只校正一次，不许反复拽 */
+    {
+        float x_before = m->x_mm;
+
+        Map_Step(&photo, &enc, 0.0f, 120U);
+        Map_Step(&photo, &enc, 0.0f, 130U);
+        m = Map_Get();
+        nearf(m->x_mm, x_before);
+    }
+
+    /* ③ Y 口：车在 J2 后面 200mm（沿 -X 行驶），必须拉回 J2 */
+    Map_Init();
+    Map_ClearPath();
+    assert(Map_AddPoint(1414, 2134) == 1U);
+    assert(Map_AddPoint(2566, 2134) == 1U);
+    assert(Map_AddPoint(2566, 1510) == 1U);
+    assert(Map_AddPoint(1414, 1510) == 1U);
+    assert(Map_AddPoint(1414, 2134) == 1U);
+    Map_SetPose(2366, 1510, 180.0f);
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+    photo.lost = 0U;
+    photo.mask = 0x05U;              /* 01100 反过来：两段线、中间有洞 = Y 口 */
+    Map_Step(&photo, &enc, 0.0f, 200U);
+    Map_Step(&photo, &enc, 0.0f, 210U);
+    m = Map_Get();
+    assert(m->lm_fix > 150.0f && m->lm_fix < 250.0f);
+    assert(m->x_mm > 2530.0f && m->x_mm < 2600.0f);
+
+    /* ④ 离 J1/J2 太远时必须当误检：车放在 J1 下面 900mm 的边上，
+     * 哪怕位图一模一样也不许拽位姿。 */
+    Map_Init();
+    Map_ClearPath();
+    assert(Map_AddPoint(1414, 2134) == 1U);   /* J1 */
+    assert(Map_AddPoint(2566, 2134) == 1U);
+    assert(Map_AddPoint(2566, 1510) == 1U);
+    assert(Map_AddPoint(1414, 1510) == 1U);
+    assert(Map_AddPoint(1414, 2134) == 1U);
+    Map_SetPose(1414, 1650, 270.0f);          /* 左侧边靠下：离 J1 约 484mm */
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+    photo.lost = 0U;
+    photo.mask = 0x0FU;
+    for (uint32_t k = 1U; k <= 6U; ++k) {
+        Map_Step(&photo, &enc, 0.0f, 400U + (k * 10U));
+    }
+    m = Map_Get();
+    nearf(m->x_mm, 1414.0f);
+    nearf(m->y_mm, 1650.0f);
+    nearf(m->lm_fix, 0.0f);
+
+    /* ⑤ 关闭地图模式时地标不许动位姿 */
+    Map_SetMode(MAP_OFF);
+    Map_SetPose(2366, 1510, 180.0f);
+    Map_Step(&photo, &enc, 0.0f, 300U);
+    m = Map_Get();
+    nearf(m->x_mm, 2366.0f);
+    puts("PASS: landmark (cross / Y) resyncs the map pose by the measured offset");
+}
+
 int main(void)
 {
+    /* 断言失败会直接 abort，行缓冲的话前面 PASS 的进度全丢，
+     * 看不到到底死在哪一条。改成无缓冲。 */
+    setvbuf(stdout, NULL, _IONBF, 0);
     test_compensation();
     test_drive_signs();
     test_photo_and_route();
@@ -805,6 +1211,10 @@ int main(void)
     test_map_nearest_search();
     test_map_closed_loop();
     test_map_curve_speed();
+    test_map_lap_calibration();
+    test_hybrid_control();
+    test_hybrid_lost_line();
+    test_map_landmark_fix();
     puts("All host checks passed; physical vehicle behavior remains unverified.");
     return 0;
 }

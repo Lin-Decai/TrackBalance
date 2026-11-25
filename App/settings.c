@@ -15,10 +15,11 @@
  * 5：2026-11-24 T_MAX 50 → 12（快弯里转向环顶限幅把车甩开）。
  * 6：2026-11-24 M_SPEED 10 → 6（直道 10 实测失控，冲出赛道）。
  * 7：2026-11-24 A_OFFSET 43 → 45、A_SOFT 0 → 20（实车跑通全程的配置）。
+ * 8：2026-11-25 混合模式重做：新增 M_KHD（航向保持增益），AppParams 变长。
  * 必须作废旧记录：Settings_Poll 在每次退出平衡时会自动落盘，
  * 所以 Flash 里一定存着上一版的参数。只改 param.c 的默认值不会生效
  * —— 被 Flash 记录盖掉，这一点已经踩过两次。 */
-#define SETTINGS_VERSION   7U
+#define SETTINGS_VERSION   8U
 
 typedef struct {
     uint32_t  magic;

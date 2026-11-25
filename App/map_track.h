@@ -55,6 +55,15 @@ typedef struct {
     float    steer_pos;   /* 本拍叠加的光电转向项 M_KPOS*pos */
     float    pose_corr;   /* 本拍位姿修正量（mm，带符号） */
     float    kappa_raw;   /* 低通前的原始曲率 */
+    float    lm_fix;      /* 上一次地标（J1 十字 / J2 Y 口）对齐把位姿挪了多少 mm。
+                           * 0 = 没对齐过或没触发。连续偏大说明里程比例不对，
+                           * 是调 M_OSCALE 的直接证据。 */
+    float    lost_mm;     /* 混合模式：本次丢线以来推算走过多少 mm。
+                           * 0 = 这一拍看到线；>1000 时固件会停车（不再硬撑）。 */
+    float    path_len;    /* 当前路径总长 mm（闭环一圈的弧长） */
+    float    oscale;      /* 当前生效的 M_OSCALE（每跑完一圈会自动微调） */
+    float    calib;       /* 上一圈实测的 路径长/推算里程，1.000 = 完全准。
+                           * 跑完一圈后 M_OSCALE 会被乘上它并写回参数。 */
 } MapStatus;
 
 void     Map_Init(void);

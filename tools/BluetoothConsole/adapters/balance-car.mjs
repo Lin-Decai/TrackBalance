@@ -81,7 +81,7 @@ const PARAM_KEYS = [
   "TURN", "T_KI", "T_KD", "T_IMAX", "T_MAX",
   "PZERO", "PSIGN", "PAXIS", "GB", "YB",
   "M_CPM", "M_TRACK", "M_LD", "M_KFF", "M_KYAW", "M_KPOS", "M_SPEED", "M_OSCALE",
-  "M_ALAT", "M_SPEEDMIN",
+  "M_ALAT", "M_SPEEDMIN", "M_KHD",
   "R_SPEED", "R_RADIUS", "R_COOL", "R_TMO", "R_STRAIGHT", "SRC", "VER",
 ];
 const LINE_KEYS = [
@@ -148,6 +148,30 @@ async function readStatus(api) {
       segText: (map.RDY === "1")
         ? "第 " + map.WP + " / " + map.N + " 段" + (map.FIN === "1" ? "（已走完）" : "")
         : "未选起点",
+      /* 圈末自校准：OSC 是当前生效值，CAL 是上一圈实测的「路径长/推算里程」。
+       * CAL 缺失（旧固件）时显示 —，不要显示 0 误导人。 */
+      mapOscaleText: map.OSC === undefined ? "—（固件不支持）" : Number(map.OSC).toFixed(3),
+      /* 混合模式：丢线不是故障。LS = 这次丢线以来推算走了多少 mm。
+       * 250ms 后开始降速，超过 1000mm 固件才停车。 */
+      /* 地标对齐：光电看到 Y 口/十字时，把地图位姿拉回真实坐标。
+       * 挪得越多说明里程比例越不对 —— 这是调 M_OSCALE 的直接依据。 */
+      mapLmText: map.LM === undefined
+        ? "—（固件不支持）"
+        : (Number(map.LM) <= 0
+          ? "没触发过"
+          : "拉了 " + Math.round(Number(map.LM)) + " mm"
+            + (Number(map.LM) >= 200 ? "（里程偏差明显，可据此调 M_OSCALE）" : "")),
+      mapLostText: map.LS === undefined
+        ? "—（固件不支持）"
+        : (Number(map.LS) <= 0
+          ? "看得到线"
+          : "丢线 " + Math.round(Number(map.LS)) + " mm"
+            + (Number(map.LS) >= 1000 ? "（超 1m，已停车）" : "（按地图继续找）")),
+      mapCalibText: (map.CAL === undefined || Number(map.CAL) <= 0)
+        ? "还没跑完过一圈"
+        : Number(map.CAL).toFixed(3) + (Math.abs(Number(map.CAL) - 1) < 0.01
+          ? "（里程已准）"
+          : "（这一圈偏 " + Math.round((Number(map.CAL) - 1) * 100) + "%，已自动修正）"),
       balanceOn: enabled,
       runOn: run !== 0,
       runState: run,
@@ -500,6 +524,9 @@ const mapParameters = [
   parameter("M_KFF", "前馈权重", 0, 2, 0.05),
   parameter("M_KYAW", "偏航阻尼", 0, 0.5, 0.005),
   parameter("M_KPOS", "光电横向修正", 0, 1, 0.01),
+  /* 混合模式专用。光电模式没有航向基准，只能把偏航角速度积分成"转角"，
+   * 到 00100 时反转回正；混合模式有地图切向，航向误差是绝对量，用这一项。 */
+  parameter("M_KHD", "航向保持（混合模式）", 0, 1, 0.01),
   parameter("M_SPEED", "地图基础速度", 0, 40, 0.5, "计数/10ms"),
   /* 按路径曲率限速：v = sqrt(M_ALAT / κ_path)。调大 = 弯里更快。 */
   /* v=sqrt(M_ALAT/κ)：调【小】弯道更慢，调大弯道更快（开方关系，不是线性） */
@@ -860,6 +887,23 @@ export const balance = {
               type: "table", label: "参数来源", rows: [
                 { label: "来自", source: "paramSourceText" },
                 { label: "记录版本", source: "paramVersionText" },
+              ],
+            },
+            /* 每跑完一圈固件会用「路径长 / 本圈推算里程」自动修正 M_OSCALE。
+             * 这里显示当前值和上一圈实测比例：1.000 = 里程已经准了，
+             * 明显偏离 1 说明这一圈是靠自动校准救回来的。 */
+            odom: {
+              type: "table", label: "里程校准（每圈自动）", rows: [
+                { label: "M_OSCALE 当前值", source: "mapOscaleText" },
+                { label: "上一圈实测 路径长/推算里程", source: "mapCalibText" },
+              ],
+            },
+            /* 混合模式"看得到线 / 丢线多少"一眼可见：丢线不是故障，
+             * 超过 1000mm 才停，别再让人以为"卡住了"。 */
+            hybrid: {
+              type: "table", label: "混合模式光电", rows: [
+                { label: "线的状态", source: "mapLostText" },
+                { label: "地标对齐（J1 十字 / J2 Y口）", source: "mapLmText" },
               ],
             },
             diagnostics: { type: "diagnostics", label: "通信诊断" },
