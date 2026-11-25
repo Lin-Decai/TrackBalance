@@ -1225,6 +1225,8 @@ static void test_hybrid_lost_line_corrects(void)
     float at_400ms = 0.0f;
     float at_1s = 0.0f;
     float at_3s = 0.0f;
+    float prev_cp = 0.0f;
+    uint8_t flips = 0U;
 
     Param_Init();
     g_params.map_cpm = 1.0f;
@@ -1260,33 +1262,99 @@ static void test_hybrid_lost_line_corrects(void)
 
     photo.lost = 1U;                     /* 从这里开始全白 */
     for (uint32_t i = 1U; i <= 400U; ++i) {
+        float cp;
+
         Map_Step(&photo, &enc, 0.0f, 800U + (i * 10U));
         m = Map_Get();
+        cp = m->cp_fix;
         if (i == 14U) {
-            /* 丢线 140ms：刚过探头间隙。上一版 120~400ms 之间这里是 0，
-             * 现在是满额附近（0.05×60 ≈ 3.0）。 */
-            at_120ms = m->cp_fix;
+            /* 丢线 140ms：刚过探头间隙。上一版 120~400ms 之间这里是 0。 */
+            at_120ms = cp;
         }
         if (i == 40U) {
-            /* 400ms：已过淡出起点，力度略降但仍是可见的大值 */
-            at_400ms = m->cp_fix;
+            /* 400ms：衰减中，但仍被绝对值上限兜住 */
+            at_400ms = cp;
         }
         if (i == 100U) {                 /* 1s：保底力度 */
-            at_1s = m->cp_fix;
+            at_1s = cp;
         }
-        if (i == 300U) {                 /* 3s：保底必须保持，不许归零 */
-            at_3s = m->cp_fix;
+        if (i == 300U) {                 /* 3s：已经在左右扫线 */
+            at_3s = cp;
+        }
+        /* 1.5s 之后是左右扫线：方向必须真的在换，不能一直一个方向 */
+        if (i >= 160U) {
+            if ((prev_cp != 0.0f) && (cp != 0.0f) &&
+                ((cp > 0.0f) != (prev_cp > 0.0f))) {
+                ++flips;
+            }
+            prev_cp = cp;
         }
     }
     m = Map_Get();
     assert(m->blind_ms > 3000U);
-    /* 方向 = 最后读数的方向（线在右 → 往右打），四处都必须为正且可见 */
-    assert(at_120ms > 2.9f);
-    assert(at_400ms > 2.2f);
-    assert(at_1s > 1.2f);
-    assert(at_3s > 1.2f);
-    assert(at_3s < at_120ms);            /* 淡出了，但不是淡到 0 */
-    puts("PASS: lost line in a closed-loop section always keeps a visible cp_fix");
+    /* 140ms/400ms 都顶到绝对值上限；1s 衰减到保底；三处都必须是正（线在右） */
+    assert(at_120ms > 1.9f);
+    assert(at_400ms > 1.9f);
+    assert(at_1s > 1.4f);
+    assert(at_1s < at_120ms);            /* 淡出了，但不是淡到 0 */
+    /* 1.5s 之后换成左右扫线：3 秒里有正有负 */
+    assert(at_3s != 0.0f);
+    assert(flips >= 2U);
+    puts("PASS: lost line keeps a visible cp_fix, then sweeps left/right to hunt");
+}
+
+/* 纠偏的两道上限（2026-11-25 第3版）。
+ * 实测 15:11 日志：M_CPK=0.05 时 POS=±100 就给 CPF=±5.0，差速限幅只有 ±10.8，
+ * 而且和地图转向反向时直接把弯抵掉一半（WP=5 STF=-4.9 → ST=-1.9）。
+ * 这里让光电永远报 pos=+100 走完整圈，核对 cp_fix 始终不超过 ±2.0。 */
+static void test_cp_fix_caps(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+    float peak = 0.0f;
+    uint16_t last_wp = 0xFFFFU;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;
+    g_params.map_oscale = 1.0f;
+    g_params.map_speed = 6.0f;
+    g_params.map_speed_min = 3.0f;
+    g_params.map_ld_mm = 180.0f;
+    g_params.map_kpos = 0.05f;
+    g_params.map_kpos_d = 0.0f;
+    g_params.map_khd = 0.0f;
+    g_params.map_kyaw = 0.0f;
+    g_params.map_kff = 1.0f;
+    g_params.map_dif = 1.8f;
+    g_params.map_cpk = 0.05f;
+
+    Map_Init();
+    Map_SetTrack(0U);
+    Map_SetPose(970, 1201, 0.0f);
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+
+    enc.speed_l = 5;
+    enc.speed_r = 5;
+    photo.lost = 0U;
+    photo.pos = 100;                     /* 永远满偏：最坏情况 */
+
+    for (uint32_t i = 1U; i <= 4000U; ++i) {
+        Map_Step(&photo, &enc, 0.0f, i * 10U);
+        m = Map_Get();
+        assert(fabsf(m->cp_fix) <= 2.001f);
+        if (m->cp_fix > peak) {
+            peak = m->cp_fix;
+        }
+        if (Map_IsRunning() == 0U) {
+            break;
+        }
+        last_wp = m->wp;
+    }
+    assert(last_wp > 100U);              /* 确实跑过大半圈，不是原地没动 */
+    assert(peak > 1.9f);                 /* 真出过力，但被上限压住了 */
+    puts("PASS: cp_fix never exceeds +/-2.0 counts even with pos saturated");
 }
 
 /* 丢线降速不该把转向能力一起砍掉。
@@ -1649,6 +1717,7 @@ int main(void)
     test_map_zone_splits_mode();
     test_hybrid_lost_line();
     test_hybrid_lost_line_corrects();
+    test_cp_fix_caps();
     test_hybrid_steer_cap();
     test_landmark_classification();
     test_map_landmark_fix();

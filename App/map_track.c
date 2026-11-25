@@ -270,6 +270,24 @@ static float cos_deg(float d)
  * 全白又刚好在正中丢线时，sign(steer)（= 回路径方向）是唯一有依据的方向。 */
 #define MAP_CP_DIR_MIN     1.0f
 
+/* ---------- 纠偏的两道上限（2026-11-25 第3版）----------
+ * 实测 15:11 日志：M_CPK=0.05 时一个离散的 POS=±100 就给 ±5.0，
+ * 而差速限幅只有 ±10.8；它和地图转向方向相反时直接把弯抵掉一半：
+ *   WP=5  STF=-4.9 → ST=-1.9（抵掉 62%）
+ *   WP=7  STF=-6.5 → ST=-3.2（抵掉 51%）
+ *   WP=98 STF=+6.5 → ST=+3.7（抵掉 43%）
+ * 五路光电只有 5 个离散读数，不该有权掐掉一个弯的转向。 */
+#define MAP_CP_MAX         2.0f   /* 绝对上限 counts/10ms */
+#define MAP_CP_OPPOSE_FRAC 0.4f   /* 与地图转向相反时，最多抵掉 |steer| 的这么多 */
+#define MAP_CP_OPPOSE_MIN  1.0f   /* 但至少留这个反向权限（直道上 steer≈0 时仍能纠） */
+
+/* ---------- 长丢线左右扫线 ----------
+ * 实测丢了 16~23 秒还在按地图跑，用户完全看不到"找回线"的动作。
+ * 超过 MAP_CP_SWEEP_MS_ON 之后，"最后读数"已经过期，改成主动左右扫。 */
+#define MAP_CP_SWEEP_MS_ON 1500U  /* 丢线这么久之后开始扫 */
+#define MAP_CP_SWEEP_MS    1000U  /* 每个方向持续多久 */
+#define MAP_CP_SWEEP_AMP   2.0f   /* 扫线幅度 counts/10ms（≈ 满速 3.3 的 60%） */
+
 /* 地标类型，和 kFullLm 的第三列对应，也用于 map_landmark_kind 的返回值 */
 #define MAP_LM_CROSS       1U   /* 十字：4~5 路全压 */
 #define MAP_LM_Y           2U   /* Y 口：两段线、中间有洞 */
@@ -1914,6 +1932,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             }
             if (g_params.map_cpk > 0.0f) {
                 float e = 0.0f;
+                uint8_t sweep = 0U;   /* 1 = 本拍走的是"左右扫线"，不吃反向上限 */
 
                 if (s_seeing != 0U) {
                     /* 看得到线：只在【光电辅助区 / 相切点窗口】里按偏差成比例修正。
@@ -1965,7 +1984,30 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                                                    - MAP_CP_BLIND_MS)));
                     }
 
-                    if (ap > (float)MAP_CP_DEAD) {
+                    if (s_blind_ms >= MAP_CP_SWEEP_MS_ON) {
+                        /* ---------- 长丢线：左右扫线（2026-11-25 第3版）----------
+                         * "最后读数"是有保鲜期的。实测 WP=114~118：
+                         * 路径从 -6.5（左转）翻到 +6.5（右转）只用 200mm，
+                         * 而 POS 还是 4 秒前那个 -100，CPF=-2.5 在往反方向拽。
+                         * 超过 1.5s 之后这份读数已经不能代表车现在的位置。
+                         *
+                         * 用户要看的是"丢线找回的动作"，那就真的去扫：
+                         * 每 MAP_CP_SWEEP_MS 换一次方向，先朝最后看到线的那边扫。 */
+                        uint32_t ph = (uint32_t)(s_blind_ms - MAP_CP_SWEEP_MS_ON)
+                                      / MAP_CP_SWEEP_MS;
+                        float dir = (((ph & 1U) == 0U) ? 1.0f : -1.0f);
+
+                        if (s_pos_hold < -(int16_t)MAP_CP_DEAD) {
+                            dir = -dir;      /* 先往最后看到线的那一边 */
+                        }
+                        s_cp_fix = dir * MAP_CP_SWEEP_AMP;
+                        sweep = 1U;
+                        e = 0.0f;
+                    }
+
+                    if (sweep != 0U) {
+                        /* 扫线自带方向和幅度，不再走下面那套 */
+                    } else if (ap > (float)MAP_CP_DEAD) {
                         /* 偏得小（±25）也按 ±40 出力，否则看不见 */
                         e = ((ap < MAP_CP_BLIND_POS) ? MAP_CP_BLIND_POS : ap) * mag;
                     } else if (ap < -(float)MAP_CP_DEAD) {
@@ -1976,7 +2018,40 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                         e = -MAP_CP_BLIND_POS * 0.6f * mag;
                     }
                 }
-                s_cp_fix = g_params.map_cpk * e;
+                if (sweep == 0U) {
+                    s_cp_fix = g_params.map_cpk * e;
+                }
+                /* ---------- 上限①：绝对值 ----------
+                 * 五路光电是 5 个离散值（-100/-50/0/+50/+100），
+                 * M_CPK=0.05 时满偏 CPF = ±5.0，而差速限幅只有 ±10.8 ——
+                 * 一个离散读数就能拿走 46% 的转向权。压到 ±2.0。 */
+                if (s_cp_fix > MAP_CP_MAX) {
+                    s_cp_fix = MAP_CP_MAX;
+                } else if (s_cp_fix < -MAP_CP_MAX) {
+                    s_cp_fix = -MAP_CP_MAX;
+                }
+                /* ---------- 上限②：不许把地图的转向抵掉 ----------
+                 * 实测 WP=5：STF=-4.9（要左转）而 CPF=+5.0，净转向只剩 -1.9；
+                 * WP=7：STF=-6.5 被抵到 -3.2。用户看到的就是
+                 * "M01~M02 该左转却没转"、"M15~M16 该转不转、到 M16 才转"。
+                 * 光电只有 5 个开关量的横向信息，不该有权把一个弯的转向掐掉一半。
+                 * 允许同向加力，反向最多抵掉 40%。 */
+                if (sweep == 0U) {
+                    float sm = (steer < 0.0f) ? -steer : steer;
+                    float lim = MAP_CP_OPPOSE_FRAC * sm;
+
+                    if (lim < MAP_CP_OPPOSE_MIN) {
+                        lim = MAP_CP_OPPOSE_MIN;
+                    }
+                    if (((s_cp_fix > 0.0f) && (steer < 0.0f)) ||
+                        ((s_cp_fix < 0.0f) && (steer > 0.0f))) {
+                        if (s_cp_fix > lim) {
+                            s_cp_fix = lim;
+                        } else if (s_cp_fix < -lim) {
+                            s_cp_fix = -lim;
+                        }
+                    }
+                }
                 steer += s_cp_fix;
             }
 
