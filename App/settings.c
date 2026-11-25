@@ -28,7 +28,12 @@
  * 必须作废旧记录：Settings_Poll 在每次退出平衡时会自动落盘，
  * 所以 Flash 里一定存着上一版的参数。只改 param.c 的默认值不会生效
  * —— 被 Flash 记录盖掉，这一点已经踩过两次。 */
-#define SETTINGS_VERSION  12U
+/* 13：2026-11-25 用户现场定死的一组：M_CSPD 0.55 → 0.65（弯里 3.3 → 3.9，
+ *     治低速摇摆导致的后退）、M_KHD 0.15 → 0.25（00100 回正力度）、
+ *     M_DIF 1.8 → 2.5（差速上限 10.8 → 15，让搜索的 ±8 能全额用上）。
+ *     必须升版本才会覆盖 Flash 里的旧记录；代价是 M_OSCALE 的自动校准值
+ *     会被重置成 0.47，跑完一圈会自动再校准回来。 */
+#define SETTINGS_VERSION  13U
 
 typedef struct {
     uint32_t  magic;

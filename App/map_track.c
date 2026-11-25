@@ -161,6 +161,15 @@ static float cos_deg(float d)
  * line_track.c 的做法是：间隙期间保持上一次位置、继续跑 PD，
  * 真正判丢线要连续 lost_ms(120ms) 看不到线。这里照抄同一套。 */
 #define MAP_GAP_MS        120U
+/* ---- 伪丢线（2026-11-25 用户要求）----
+ * 带子在两个探头之间时五路全白。只要上一帧【不是】最外侧那一路（±100），
+ * 车就不可能在带子外面 —— 所以这种 00000 一律不判丢线，光电环继续跑。
+ * 位置用最近帧的趋势外推，外推量夹在 ±MAP_FALSE_SPAN：带子跨过一个探头
+ * 就一定会被看到，所以真值一定在 pos_hold 两侧各一个探头间距以内。
+ * 外推窗口 400ms（用户指定），之后保持、不再往前推。 */
+#define MAP_FALSE_LOST_WIN_MS 400U
+#define MAP_FALSE_SPAN        25.0f
+#define MAP_POS_RATE_LP       0.5f
 /* ---- 车头朝向积分（参数直接抄 line_track.c，两边行为要一致）---- */
 #define MAP_HEAD_MAX        180.0f
 /* 回正种子封顶（°，2026-11-25 用户指定 40）。
@@ -404,6 +413,12 @@ static uint8_t  s_seg_open;             /* 1 = 当前在"拉直的开环段"上 
 static uint8_t  s_seg_corner;           /* 1 = 当前在弯道分区里（纯预建图开环） */
 static int16_t  s_pos_hold;             /* 最近一次有效质心（间隙期间保持） */
 static uint16_t s_gap_ms;               /* 还剩多少毫秒按"探头间隙"处理 */
+/* ---- 伪丢线（见 MAP_FALSE_LOST_WIN_MS 的注释）---- */
+static uint8_t  s_pos_valid;            /* 1 = 上电后已经真正看到过线 */
+static float    s_pos_rate;             /* pos 每拍变化量（低通），全白时外推用 */
+static uint16_t s_false_ms;             /* 本次伪丢线持续了多少 ms */
+static uint8_t  s_false_lost;           /* 1 = 本拍是"带子在两个探头之间" */
+static int16_t  s_pos_ctrl;             /* 本拍控制用的 pos（伪丢线时是外推值） */
 static float    s_head;                 /* 车头朝向积分（照搬 line_track.c） */
 static float    s_yaw_f;                /* 偏航角速度低通（只给航向积分用） */
 static uint16_t s_off_ms;               /* |pos| >= 75 的持续时间，判"真在弯里" */
@@ -1209,6 +1224,11 @@ void Map_RunStop(void)
     s_cp_fix = 0.0f;
     s_seeing = 0U;
     s_blind_ms = 0U;
+    s_pos_valid = 0U;
+    s_pos_rate = 0.0f;
+    s_false_ms = 0U;
+    s_false_lost = 0U;
+    s_pos_ctrl = 0;
     s_search_dir = 0;
     s_search_flip = 0U;
     s_search_lock = 0U;
@@ -1437,14 +1457,67 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             s_blind_ms = 60000U;
         }
         if (seeing != 0U) {
+            /* 趋势斜率：pos 每拍变化多少（低通），全白时用来外推。
+             * 五路是离散读数（0/±25/±50/…/±100），一跳就是一个 25 的台阶，
+             * 所以斜率必须是"每拍的 pos 增量"，不能拿位图本身去算。 */
+            if (s_pos_valid != 0U) {
+                float d = (float)photo->pos - (float)s_pos_hold;
+
+                s_pos_rate += MAP_POS_RATE_LP * (d - s_pos_rate);
+            } else {
+                s_pos_rate = 0.0f;
+            }
             s_pos_hold = photo->pos;
+            s_pos_valid = 1U;
+            s_pos_ctrl = photo->pos;
+            s_false_ms = 0U;
+            s_false_lost = 0U;
             s_gap_ms = MAP_GAP_MS;
         } else if (s_gap_ms > (uint16_t)dt) {
             s_gap_ms = (uint16_t)(s_gap_ms - (uint16_t)dt);
         } else {
             s_gap_ms = 0U;
         }
-        ok = ((seeing != 0U) || (s_gap_ms > 0U)) ? 1U : 0U;
+        /* ---- 伪丢线判定（2026-11-25 用户要求）----
+         * 物理前提：黑带比探头间距窄，带子正好落在两个探头之间时五路全白。
+         * 要真正跑到带子外面去，**必须先压过最外侧那一路**（pos=±100）。
+         * 所以：
+         *   上一帧是 ±100 → 车可能真的出去了 → 真丢线（120ms 后进搜索）
+         *   上一帧是内侧   → 带子还在探头列里，**车不会瞬移** → 伪丢线，
+         *                    光电环继续跑，永不判丢线
+         * 伪丢线的位置用【最近帧的趋势】外推：带子只可能在 pos_hold 两侧
+         * 各 ±25 的区间内（跨过一个探头就一定会被看到），所以外推量夹在
+         * ±MAP_FALSE_SPAN，超过 MAP_FALSE_LOST_WIN_MS 之后保持不再外推。 */
+        s_false_lost = 0U;
+        if ((seeing == 0U) && (s_gap_ms == 0U) && (s_pos_valid != 0U) &&
+            (s_pos_hold < 100) && (s_pos_hold > -100)) {
+            float est;
+
+            s_false_lost = 1U;
+            if (s_false_ms < (uint16_t)(60000U - (uint16_t)dt)) {
+                s_false_ms = (uint16_t)(s_false_ms + (uint16_t)dt);
+            } else {
+                s_false_ms = 60000U;
+            }
+            if (s_false_ms > MAP_FALSE_LOST_WIN_MS) {
+                est = s_pos_ctrl;        /* 外推窗口用完：保持，不再往前推 */
+            } else {
+                est = (float)s_pos_hold
+                    + (s_pos_rate * ((float)s_false_ms * 0.1f));
+            }
+            if (est > ((float)s_pos_hold + MAP_FALSE_SPAN)) {
+                est = (float)s_pos_hold + MAP_FALSE_SPAN;
+            } else if (est < ((float)s_pos_hold - MAP_FALSE_SPAN)) {
+                est = (float)s_pos_hold - MAP_FALSE_SPAN;
+            }
+            if (est > 100.0f) {
+                est = 100.0f;
+            } else if (est < -100.0f) {
+                est = -100.0f;
+            }
+            s_pos_ctrl = (int16_t)est;
+        }
+        ok = ((seeing != 0U) || (s_gap_ms > 0U) || (s_false_lost != 0U)) ? 1U : 0U;
 
         /* ---- 地标识别的前置资格（2026-11-25 用户要求）----
          * 只有"上一段直道确实在正中的线上跑稳过"，才允许用地标去拽位姿。
@@ -1888,7 +1961,10 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 omega = v_mm_s * s_st.kappa_path;   /* 路径要求的角速度 rad/s */
 
                 if (s_photo_ok != 0U) {
-                    float e = (float)s_pos_hold;
+                    /* 伪丢线时 s_pos_ctrl 是外推值（见 MAP_FALSE_LOST_WIN_MS），
+                     * 正常时它等于当前读数；用它的意义是"带子在两个探头之间"
+                     * 那几拍仍然有方向可循，而不是死死咬住上一帧。 */
+                    float e = (float)s_pos_ctrl;
 
                     /* 死区：只有线居中（00100 这类）才置零，抑制直道抖动 */
                     if ((e > -MAP_POS_DEAD) && (e < MAP_POS_DEAD)) {
@@ -1998,7 +2074,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             if (s_photo_ok == 0U) {
                 /* 光电那一支不跑时它不会写 pos_meas，这里补上"最后读数"，
                  * 否则 MAP 行里的 POS 永远是 0，没法判断纠偏方向对不对。 */
-                s_st.pos_meas = (float)s_pos_hold;
+                s_st.pos_meas = (float)s_pos_ctrl;
             }
             if (g_params.map_cpk > 0.0f) {
                 if (s_seeing != 0U) {
@@ -2012,14 +2088,14 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                         }
                         s_cp_fix = g_params.map_cpk * e;
                     }
-                } else if (s_gap_ms > 0U) {
-                    /* 探头间隙（黑带落在两个探头之间，120ms 以内）：沿用最后读数。
+                } else if ((s_gap_ms > 0U) || (s_false_lost != 0U)) {
+                    /* 探头间隙 / 伪丢线：沿用（或外推）最后读数。
                      * 这里不能也用 corr_zone：直道闭环段里光电 P 项本来就在跑
-                     * （s_photo_ok 含探头间隙），再加一份 cpk 就是双倍出力，
+                     * （s_photo_ok 含这两种情况），再加一份 cpk 就是双倍出力，
                      * pos 满偏时 0.05+0.05 = 0.10×100 = 10 counts，
                      * 直接吃满差速限幅（10.8）—— 一丢线就甩头。 */
                     if ((s_cp_win != 0U) || (s_assist != 0U)) {
-                        s_cp_fix = g_params.map_cpk * (float)s_pos_hold;
+                        s_cp_fix = g_params.map_cpk * (float)s_pos_ctrl;
                     }
                 }
                 /* 全白超过探头间隙之后不再给比例项 —— 交给 5''' 的搜索接管。 */
@@ -2076,8 +2152,11 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 s_search_flip = 0U;
                 s_search_lock = 0U;
                 s_search_ms = 0U;
-            } else if (s_gap_ms > 0U) {
-                /* 探头间隙里不算丢线，不启动搜索 */
+            } else if ((s_gap_ms > 0U) || (s_false_lost != 0U)) {
+                /* 探头间隙 / 伪丢线都不算丢线，不启动搜索。
+                 * 伪丢线的判据在 1.5：上一帧不是最外侧那一路就不可能是真丢线，
+                 * 车不会瞬移。切点上"带子一直卡在两个探头之间"就是这种情况，
+                 * 以前它会误触发搜索，把转向直接打到 ±8。 */
             } else if (s_search_lock != 0U) {
                 /* 上一次已经找过 8 秒还没找到：这次先用地图跑，等真看到线再解锁 */
             } else if (s_search_dir == 0) {

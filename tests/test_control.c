@@ -590,6 +590,8 @@ static void test_map_track(void)
             Map_Step(&phy, &enc, 0.0f, 3000U + (k * 10U));
         }
         m = Map_Get();
+        printf("DBG open y=%.4f mode=%u ycorr=%.4f\n",
+               (double)m->y_mm, (unsigned)m->mode, (double)m->pose_corr);
         nearf(m->y_mm, 0.0f);              /* 纯开环不能被光电拖动 */
     }
 
@@ -1052,7 +1054,9 @@ static void test_hybrid_control(void)
     assert(m->steer_pos > 3.0f);          /* 保持住上次位置，P 项还在出力 */
     nearf(m->lost_mm, 0.0f);              /* 间隙不计丢线里程 */
 
-    /* ③ 超过 120ms 才认真丢线：光电退出，由预建图接管，但不退出运行 */
+    /* ③ 伪丢线：间隙过了也不判丢线。
+     * 上一帧是 pos=50（内侧探头），车不可能已经在带子外面 ——
+     * 带子此刻只可能是卡在两个探头之间，光电环必须继续跑。 */
     enc.speed_l = 10;
     enc.speed_r = 10;
     for (uint32_t i = 0U; i < 12U; ++i) { /* 再 120ms，累计 170ms */
@@ -1060,11 +1064,28 @@ static void test_hybrid_control(void)
         Map_Step(&photo, &enc, 0.0f, t);
     }
     m = Map_Get();
-    nearf(m->steer_pos, 0.0f);
+    assert(m->steer_pos > 3.0f);          /* 光电没退出 */
+    nearf(m->lost_mm, 0.0f);              /* 伪丢线不累计丢线里程 */
+    assert(m->blocked == 0U);
+    assert(Map_IsRunning() != 0U);
+
+    /* ④ 真丢线：上一帧是最外侧 pos=100（要跑出带子必须先压到这一路），
+     * 120ms 之后才认真判丢线，光电退出、预建图接管，但不退出运行。 */
+    photo.lost = 0U;
+    photo.pos = 100;
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
+    photo.lost = 1U;
+    for (uint32_t i = 0U; i < 14U; ++i) { /* 140ms > 间隙 */
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    m = Map_Get();
+    nearf(m->steer_pos, 0.0f);            /* 光电退出 */
     assert(m->lost_mm > 5.0f);
     assert(m->blocked == 0U);
     assert(Map_IsRunning() != 0U);
-    puts("PASS: hybrid heading integral + probe-gap tolerance + honest lost line");
+    puts("PASS: hybrid heading integral + probe gap + false-loss vs real-loss split");
 }
 
 /* 直道/弯道分区（2026-11-25 用户决定）：**所有弯道纯预建图开环，
@@ -1182,6 +1203,10 @@ static void test_hybrid_lost_line(void)
 
     enc.speed_l = 10;                    /* 10mm/拍 */
     enc.speed_r = 10;
+    /* 要跑出带子必须先压过最外侧那一路（pos=±100），
+     * 否则按"伪丢线"处理、永远不判丢线（见 MAP_FALSE_LOST_WIN_MS）。 */
+    photo.pos = 100;
+    Map_Step(&photo, &enc, 0.0f, 810U);
     photo.lost = 1U;                     /* 从这一刻开始看不到线 */
 
     /* 150 拍：开头约 110ms 会被"探头间隙"吞掉（照 line_track 的做法：黑带
@@ -1257,7 +1282,7 @@ static void test_lost_line_search(void)
      * 编码器一直是 0：位姿不动，地图自己算出来的 steer 前馈≈0，
      * 所以能干净地看出"搜索接管"把它整个换掉了。 */
     photo.lost = 0U;
-    photo.pos = 60;
+    photo.pos = 100;                     /* 最外侧：这样才可能被判真丢线 */
     for (uint32_t i = 1U; i <= 80U; ++i) {
         Map_Step(&photo, &enc, 0.0f, i * 10U);
     }
@@ -1340,14 +1365,17 @@ static float rebound_case(float hd_deg, float *steer_out, float *head_out)
     Map_SetMode(MAP_HYBRID);
     assert(Map_RunStart() == 0U);
 
-    /* 先把发车斜坡走完，线在正中 */
+    /* 先把发车斜坡走完 */
     photo.lost = 0U;
     photo.pos = 0;
     for (uint32_t i = 1U; i <= 80U; ++i) {
         Map_Step(&photo, &enc, 0.0f, i * 10U);
     }
 
-    /* 丢线 400ms（够 s_lost_ms > 0，不够 8s 超时） */
+    /* 最后一帧压到最外侧（真丢线的必要条件），再全白 400ms
+     * （够 s_lost_ms > 0，不够 8s 超时） */
+    photo.pos = 100;
+    Map_Step(&photo, &enc, 0.0f, 810U);
     photo.lost = 1U;
     for (uint32_t i = 1U; i <= 40U; ++i) {
         Map_Step(&photo, &enc, 0.0f, 800U + (i * 10U));
@@ -1438,6 +1466,71 @@ static void test_cp_fix_caps(void)
     puts("PASS: cp_fix never exceeds +/-4.0 counts even with pos saturated");
 }
 
+/* 伪丢线的位置外推（2026-11-25 用户要求，方案 B：最近帧趋势）。
+ *
+ * 上一帧 pos=50（内侧探头），趋势是往正方向走 → 带子下一步只可能在
+ * pos 和 pos+一个探头间距之间 → 外推值应该是 50+25=75，且被夹住不再增长。
+ * 全程不许判丢线、不许触发搜索。 */
+static void test_false_lost_extrapolate(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+    uint32_t t = 0U;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;
+    g_params.map_oscale = 1.0f;
+    g_params.map_speed = 6.0f;
+    g_params.map_ld_mm = 180.0f;
+    g_params.map_kpos = 0.05f;
+    g_params.map_kpos_d = 0.0f;
+    g_params.map_khd = 0.0f;
+    g_params.map_kyaw = 0.0f;
+    g_params.map_kff = 0.0f;
+
+    Map_Init();
+    Map_ClearPath();
+    for (int16_t i = 0; i <= 60; ++i) {
+        assert(Map_AddPoint((int16_t)(i * 100), 0) == 1U);
+    }
+    Map_SetPose(0, 0, 0.0f);
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+
+    /* 先跑斜坡，线在正中（趋势 = 0） */
+    photo.lost = 0U;
+    photo.pos = 0;
+    for (uint32_t i = 1U; i <= 80U; ++i) {
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    /* 连续两拍往正方向走（0 → 25 → 50），建立趋势 */
+    photo.pos = 25;
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
+    photo.pos = 50;
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
+
+    /* 全白：伪丢线，位置由趋势外推 */
+    photo.lost = 1U;
+    enc.speed_l = 10;
+    enc.speed_r = 10;
+    for (uint32_t i = 0U; i < 20U; ++i) {
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    m = Map_Get();
+    assert(m->pos_meas > 60.0f);         /* 已经越过最后一帧 50 */
+    assert(m->pos_meas < 80.0f);         /* 但被夹在 50+25 以内 */
+    nearf(m->lost_mm, 0.0f);             /* 伪丢线不判丢线、不降速停机 */
+    assert(m->speed > 5.0f);
+    assert(m->steer < 7.9f);             /* 没有切给 ±8 的搜索 */
+    assert(m->steer > 2.0f);             /* 但按外推值在出力（0.05×~75） */
+    puts("PASS: false lost line extrapolates from the recent trend and never searches");
+}
+
 /* 丢线降速不该把转向能力一起砍掉。
  * 实测 2026-11-25：车一丢线速度降到 0.55×6=3.3，差速限幅跟着从 10.8 掉到
  * 5.9，于是"丢线→降速→更转不过来→继续丢线"死循环。
@@ -1478,7 +1571,10 @@ static void test_hybrid_steer_cap(void)
         Map_Step(&photo, &enc, 0.0f, i * 10U);
     }
 
-    /* 丢线 -> 降速到 0.55×6 = 3.3 */
+    /* 丢线 -> 降速到 0.55×6 = 3.3。
+     * 最后一帧必须是 ±100 才算真丢线（否则按伪丢线处理，不降速）。 */
+    photo.pos = 100;
+    Map_Step(&photo, &enc, 0.0f, 810U);
     photo.lost = 1U;
     enc.speed_l = 10;
     enc.speed_r = 10;
@@ -1800,6 +1896,7 @@ int main(void)
     test_lost_line_search();
     test_cp_fix_caps();
     test_rebound_seed();
+    test_false_lost_extrapolate();
     test_hybrid_steer_cap();
     test_landmark_classification();
     test_map_landmark_fix();
