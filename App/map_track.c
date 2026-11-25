@@ -300,8 +300,16 @@ static float cos_deg(float d)
  * 就地认为"车真的偏到那边去了"，这时纠偏可以突破上面那道反向上限、
  * 甚至接管转向（见 5'' 的注释）。 */
 #define MAP_POS_SIDE_MIN     40
-#define MAP_CP_TRUST_MS      250U
+/* 同侧要持续这么久才算可信。2026-11-25：250 → 800。
+ * 250ms 太短了：急弯里黑带从探头列上横扫过去，POS=+100 站稳 300~500ms
+ * 是【正常现象】（顶点切内道），不是"车偏到外面去了"。实测 M01 左转
+ * （WP=5）就是被它误判成可信，纠偏抢了转向 → 用户看到"左转到一半莫名右转"。
+ * 真正的偏内会持续好几秒（L02~L01 那种），800ms 能干净地分开这两种。 */
+#define MAP_CP_TRUST_MS      800U
 #define MAP_CP_TAKEOVER_POS  75   /* 偏得够狠：|pos| ≥ 75 */
+/* 地图自己正在急转（|steer| 大于这个）时，一律不许纠偏突破反向上限、
+ * 更不许抢转向 —— 急弯里 UV 本来就不可信，而地图的弯是可信的。 */
+#define MAP_CP_TRUST_MAP_MAX 5.0f
 
 /* ---------- 丢线搜索：照抄 line_track.c:776-819（2026-11-25 第5版）----------
  * 光电模式已经实车跑通的找线逻辑，混合模式原样搬过来：
@@ -2234,11 +2242,14 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                  * 并且改为由纠偏【接管】转向 —— 否则 STF+4.0 永远抵不过一个
                  * -4.4 的弯，车只会被拉直、不会往外走。 */
                 {
-                    uint8_t trust = ((s_pos_same_ms >= MAP_CP_TRUST_MS) &&
-                                     ((s_pos_ctrl >= (int16_t)MAP_CP_TAKEOVER_POS) ||
-                                      (s_pos_ctrl <= -(int16_t)MAP_CP_TAKEOVER_POS)))
-                                    ? 1U : 0U;
                     float steer_map = steer;
+                    float sm_map = (steer_map < 0.0f) ? -steer_map : steer_map;
+                    float pos_abs = (s_pos_ctrl < 0) ? -(float)s_pos_ctrl
+                                                     : (float)s_pos_ctrl;
+                    /* 可信 = 读数偏得明显、同侧持续够久、而且地图自己不是在急转 */
+                    uint8_t trust = ((s_pos_same_ms >= MAP_CP_TRUST_MS) &&
+                                     (pos_abs >= (float)MAP_POS_SIDE_MIN) &&
+                                     (sm_map <= MAP_CP_TRUST_MAP_MAX)) ? 1U : 0U;
 
                     if (trust == 0U) {
                         float sm = (steer < 0.0f) ? -steer : steer;
@@ -2256,7 +2267,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                             }
                         }
                     }
-                    if ((trust != 0U) &&
+                    if ((trust != 0U) && (pos_abs >= (float)MAP_CP_TAKEOVER_POS) &&
                         ((s_cp_fix > 0.0f) != (steer_map > 0.0f))) {
                         /* 读数可信 + 偏得狠 + 和地图转向相反 → 纠偏接管，
                          * 不再"贴"在地图的弯上求和（求和永远回不了正）。 */

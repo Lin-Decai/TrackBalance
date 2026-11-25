@@ -1420,6 +1420,7 @@ static void test_cp_fix_caps(void)
     EncoderState enc = {0};
     const MapStatus *m;
     float peak = 0.0f;
+    float absf_prev = 0.0f;
     uint16_t last_wp = 0xFFFFU;
 
     Param_Init();
@@ -1454,6 +1455,13 @@ static void test_cp_fix_caps(void)
         if (m->cp_fix > peak) {
             peak = m->cp_fix;
         }
+        /* 急弯（地图自己 |steer_ff| > 5）里纠偏不许抢转向 —— 也就是
+         * 最终 steer 绝不能和地图的弯反号（用户："左转到一半莫名右转一下"）。
+         * 连续两拍都 >5 才算急弯，避开 cp_fix/steer 的采样滞后。 */
+        if ((absf_prev > 5.0f) && (fabsf(m->steer_ff) > 5.0f)) {
+            assert((m->steer * m->steer_ff) > -0.01f);
+        }
+        absf_prev = fabsf(m->steer_ff);
         if (Map_IsRunning() == 0U) {
             break;
         }
@@ -1602,7 +1610,7 @@ static void test_trusted_correction_takes_over(void)
 
     photo.lost = 0U;
     photo.pos = 100;                     /* 线在右边 = 车偏内，该往外（右）打 */
-    for (uint32_t i = 0U; i < 60U; ++i) {
+    for (uint32_t i = 0U; i < 120U; ++i) {   /* 800ms：可信度计时要求 */
         t += 10U;
         Map_Step(&photo, &enc, 0.0f, t);
     }
