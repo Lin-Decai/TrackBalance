@@ -370,11 +370,6 @@ ASSIST_REGIONS = [
     # 2026-11-25 第二轮：环岛进出口四段（用户指定中点到节点）
     ("M35", "J1", "end"),      # M35->J1：中点到 J1
     ("J1", "L05", "start"),    # J1->L05：J1 到中点
-    # J1 十字环整圈（2026-11-25 第四轮，用户："十字环从 L05 开始就偏外
-    # 没有向内纠的现象，到 L02 又偏内也没有向外纠"）。
-    # 环里的黑带是折线、平滑路径切在它内侧，所以环里 POS 长期是 ±100 ——
-    # 以前环里没有辅助区，只有 kFullCp 的窗口在动，覆盖面太窄。
-    ("L05", "L01", "all"),
     ("L01", "J1", "mid"),      # L01->J1 中间段（环岛出口）
     ("J1", "M01", "mid"),      # J1->M01 中间段
 ]
@@ -445,8 +440,6 @@ def build_assist(nodes, full_pts):
                 lo, hi = ia, ia + int(span * 2.0 / 3.0)
             elif how == "start3_4":              # A → 四分之三点
                 lo, hi = ia, ia + int(span * 3.0 / 4.0)
-            elif how == "all":                   # A → B 整段
-                lo, hi = ia, ib
             else:                                # mid：两侧各让 20%
                 lo = ia + int(span * ASSIST_MID_FRAC)
                 hi = ib - int(span * ASSIST_MID_FRAC)
