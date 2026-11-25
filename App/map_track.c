@@ -762,12 +762,25 @@ static float map_dir_dot(uint16_t k, float c, float sn)
  * 冲过去。既然是直着穿过折返的黑带，中途会横穿好几道线 —— 这时候让光电
  * 参与转向反而会把车拧出去，所以这几段（以及紧随其后的几段过渡）强制关掉
  * 光电与地标检测，纯靠预建图。 */
-static uint8_t map_seg_open(uint16_t seg)
+/* 分区位掩码（kFullBits，由 round_corners.py 生成）：
+ *   bit0 = 拉直的开环段   bit1 = 弯道   bit2 = 光电辅助区
+ * 原来是三张独立的 0/1 表（3×341 字节），合成一张省 682 字节 Flash。
+ * 一次读表 + 一次位与，72MHz 无 FPU 下同样不花时间。 */
+#define MAP_ZB_OPEN   0x01U
+#define MAP_ZB_CORNER 0x02U
+#define MAP_ZB_ASSIST 0x04U
+
+static uint8_t map_seg_bits(uint16_t seg)
 {
-    if ((s_path != kFull) || (seg >= (uint16_t)sizeof(kFullOpen))) {
+    if ((s_path != kFull) || (seg >= (uint16_t)sizeof(kFullBits))) {
         return 0U;
     }
-    return (kFullOpen[seg] != 0U) ? 1U : 0U;
+    return kFullBits[seg];
+}
+
+static uint8_t map_seg_open(uint16_t seg)
+{
+    return ((map_seg_bits(seg) & MAP_ZB_OPEN) != 0U) ? 1U : 0U;
 }
 
 /* 这一段是不是【弯道】（kFullZone，由 round_corners.py 按路径曲率离线生成）。
@@ -786,10 +799,7 @@ static uint8_t map_seg_open(uint16_t seg)
  * 查表还有个好处：每拍只是一次数组索引，72MHz 无 FPU 下不花时间。 */
 static uint8_t map_seg_corner(uint16_t seg)
 {
-    if ((s_path != kFull) || (seg >= (uint16_t)sizeof(kFullZone))) {
-        return 0U;
-    }
-    return (kFullZone[seg] != 0U) ? 1U : 0U;
+    return ((map_seg_bits(seg) & MAP_ZB_CORNER) != 0U) ? 1U : 0U;
 }
 
 /* 这一段是不是【光电辅助区】（kFullAssist，2026-11-25 用户逐段指定）。
@@ -798,10 +808,7 @@ static uint8_t map_seg_corner(uint16_t seg)
  * 全白就按上下文找线。其余路段保持纯预建图开环。 */
 static uint8_t map_seg_assist(uint16_t seg)
 {
-    if ((s_path != kFull) || (seg >= (uint16_t)sizeof(kFullAssist))) {
-        return 0U;
-    }
-    return (kFullAssist[seg] != 0U) ? 1U : 0U;
+    return ((map_seg_bits(seg) & MAP_ZB_ASSIST) != 0U) ? 1U : 0U;
 }
 
 /* 位姿是不是落在某个环岛相切点的窗口里（前后各 MAP_CP_WIN 段）。 */
@@ -1655,6 +1662,11 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
     s_st.cp_win = s_cp_win;
     s_st.cp_fix = s_cp_fix;
     s_st.blind_ms = s_blind_ms;
+    s_st.false_lost = s_false_lost;
+    s_st.zbits = map_seg_bits(s_st.wp);
+    s_st.search_dir = s_search_dir;
+    s_st.search_ms = s_search_ms;
+    s_st.pos_rate = s_pos_rate;
     s_st.steer = 0.0f;
     s_st.speed = 0.0f;
     s_st.kappa = 0.0f;

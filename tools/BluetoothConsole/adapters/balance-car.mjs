@@ -191,21 +191,34 @@ async function readStatus(api) {
           ? "看得到线"
           : "丢线 " + Math.round(Number(map.LS)) + " mm"
             + (Number(map.LS) >= 1000 ? "（超 1m，已停车）" : "（按地图继续找）")),
-      /* 丢线找线（2026-11-25 第5版，照抄 line_track 的搜索）：
-       * BL = 连续全白毫秒数，CPF = 这一拍的转向量 counts/10ms。
-       * 看得到线 → CPF 是按偏差的比例修正（≤±4.0）；
-       * 全白 → CPF 是搜索接管后的固定差速（±8.0，被差速限幅卡到 5.9），符号就是搜索方向。 */
+      /* 丢线找线（2026-11-25 第6版）：
+       *   FS=1            伪丢线：带子卡在两个探头之间，光电环继续跑、
+       *                   POS 是按最近帧趋势外推出来的（PRA 是趋势斜率）
+       *   SD≠0            真丢线：搜索接管，往 SD 方向打 ±8（被限幅卡到 ~6）
+       *   BL>0 但 FS=0/SD=0  丢线但不在纠偏区（按用户划的范围保持开环） */
       mapFindText: (map.BL === undefined || map.CPF === undefined)
         ? "—（固件不支持）"
         : (Number(map.BL) <= 0
           ? (Number(map.CPF) === 0
             ? "看得到线，不需要修正"
             : "看得到线，按偏差修正 " + Number(map.CPF).toFixed(1))
-          : (Number(map.CPF) === 0
-            ? "丢线 " + Math.round(Number(map.BL)) + " ms（不在此区纠偏，或找满 8s 已交回地图）"
-            : "丢线 " + Math.round(Number(map.BL)) + " ms → 找线接管，往"
-              + (Number(map.CPF) > 0 ? "右" : "左") + "打 "
-              + Math.abs(Number(map.CPF)).toFixed(1))),
+          : (map.FS === "1"
+            ? "伪丢线 " + Math.round(Number(map.BL)) + "ms（带子在两探头之间）"
+              + " → 光电继续，POS 外推 " + Math.round(Number(map.POS))
+              + "（趋势 " + Number(map.PRA || 0).toFixed(0) + "/拍）"
+            : (map.SD !== undefined && Number(map.SD) !== 0
+              ? "真丢线 " + Math.round(Number(map.BL)) + "ms → 搜索往"
+                + (Number(map.SD) > 0 ? "右" : "左") + "，已 "
+                + (Number(map.SW || 0) / 1000).toFixed(1) + "s（8s 后交回地图）"
+              : "丢线 " + Math.round(Number(map.BL)) + "ms（此段不纠偏，保持开环）"))),
+      /* 分区位掩码：bit0 拉直开环 / bit1 弯道 / bit2 光电辅助区。
+       * 用来回答"这一段到底为什么是开环/闭环"。 */
+      mapZoneBitsText: map.ZB === undefined
+        ? "—（固件不支持）"
+        : ((Number(map.ZB) & 1 ? "拉直开环 " : "")
+          + (Number(map.ZB) & 2 ? "弯道 " : "")
+          + (Number(map.ZB) & 4 ? "光电辅助区 " : "")
+          + (Number(map.ZB) === 0 ? "直道（光电闭环）" : "")).trim(),
       mapCalibText: (map.CAL === undefined || Number(map.CAL) <= 0)
         ? "还没跑完过一圈"
         : Number(map.CAL).toFixed(3) + (Math.abs(Number(map.CAL) - 1) < 0.01
@@ -979,6 +992,7 @@ export const balance = {
             hybrid: {
               type: "table", label: "混合模式光电", rows: [
                 { label: "当前分区", source: "mapZoneText" },
+                { label: "分区判据（位掩码）", source: "mapZoneBitsText" },
                 { label: "光电修正", source: "mapCorrectText" },
                 { label: "线的状态", source: "mapLostText" },
                 { label: "丢线找线", source: "mapFindText" },

@@ -528,19 +528,22 @@ def emit_c_header(loops, prefix=""):
         for x, y in pts:
             out.append("    {%5d,%5d}," % (int(round(x)), int(round(y))))
         out.append("};")
-        if "open" in lp:
-            out.append("/* 1 = 拉直的开环段：光电不参与转向 */")
-            out.append("static const uint8_t %s%sOpen[%d] = {" % (prefix, lp["c_name"], len(pts)))
-            fl = lp["open"]
-            for i in range(0, len(fl), 40):
-                out.append("    " + ",".join(str(int(v)) for v in fl[i:i + 40]) + ",")
-            out.append("};")
-        if "zone" in lp:
-            out.append("/* 0 = 直道（光电闭环）, 1 = 弯道（纯预建图开环，光电完全不参与） */")
-            out.append("static const uint8_t %s%sZone[%d] = {" % (prefix, lp["c_name"], len(pts)))
-            zn = lp["zone"]
-            for i in range(0, len(zn), 40):
-                out.append("    " + ",".join(str(int(v)) for v in zn[i:i + 40]) + ",")
+        if ("open" in lp) or ("zone" in lp) or ("assist" in lp):
+            # 三张 341 字节的 0/1 表合成一张【位掩码】表，省 2/3 的 Flash。
+            #   bit0 = 拉直的开环段（车会横穿折返黑带，光电必须退出）
+            #   bit1 = 弯道（光电板在车底，看到弯已经晚了）
+            #   bit2 = 光电辅助区（用户逐段指定：按偏差成比例修正 + 丢线搜索）
+            n = len(pts)
+            fo = lp.get("open") or [0] * n
+            fz = lp.get("zone") or [0] * n
+            fa = lp.get("assist") or [0] * n
+            bits = [(1 if fo[i] else 0) | (2 if fz[i] else 0) | (4 if fa[i] else 0)
+                    for i in range(n)]
+            out.append("/* 分区位掩码：bit0=拉直开环段, bit1=弯道, bit2=光电辅助区。")
+            out.append(" * 原来这是三张独立的 0/1 表（3x341 字节），合成一张省 682 字节 Flash。 */")
+            out.append("static const uint8_t %s%sBits[%d] = {" % (prefix, lp["c_name"], n))
+            for i in range(0, n, 40):
+                out.append("    " + ",".join(str(v) for v in bits[i:i + 40]) + ",")
             out.append("};")
         if "lm" in lp:
             out.append("/* 地标表 {x, y, kind}，坐标已吸附到本路径的采样点上。")
@@ -551,21 +554,15 @@ def emit_c_header(loops, prefix=""):
             for x, y, kd in lp["lm"]:
                 out.append("    {%5d,%5d,%2d}," % (x, y, kd))
             out.append("};")
-        if "assist" in lp:
-            out.append("/* 1 = 光电辅助区：按偏差成比例修正 + 全白时按上下文找线 */")
-            out.append("static const uint8_t %s%sAssist[%d] = {"
-                       % (prefix, lp["c_name"], len(pts)))
-            af = lp["assist"]
-            for i in range(0, len(af), 40):
-                out.append("    " + ",".join(str(int(v)) for v in af[i:i + 40]) + ",")
-            out.append("};")
         if "cp" in lp:
             out.append("/* 环岛相切点 {x, y, seg}：黑带（原始折线）与平滑线贴合的地方。")
             out.append(" * 车跑到这里时，循迹正常的话五路应该报 00100。 */")
-            out.append("static const int16_t %s%sCp[%d][4] = {"
+            # 第 4 列（向外推的方向符号）已经不读了：全白时改成按最后读数找线，
+            # 不再"按路线外侧推"。省下 9x2 字节，也免得以后又有人拿它去推。
+            out.append("static const int16_t %s%sCp[%d][3] = {"
                        % (prefix, lp["c_name"], len(lp["cp"])))
             for x, y, sg, sn in lp["cp"]:
-                out.append("    {%5d,%5d,%3d,%3d}," % (x, y, sg, sn))
+                out.append("    {%5d,%5d,%3d}," % (x, y, sg))
             out.append("};")
         out.append("")
     out.append("#endif /* TRACK_PATH_" + (prefix or "MAIN") + "_H */")
