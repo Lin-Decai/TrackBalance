@@ -978,16 +978,18 @@ static void test_map_lap_calibration(void)
     puts("PASS: lap closure auto-calibrates M_OSCALE (1.40 -> ~1.00)");
 }
 
-/* 混合模式的三个新增行为：
- *   ① 航向保持：车头比路径切向偏逆时针 20°，线居中时必须往顺时针扳
- *   ② 丢线：没有光电、没有航向项、直线前馈也为 0 -> 输出必须是 0（不停车）
- *   ③ 丢线超过 1m 推算里程才停车
+/* 混合模式的光电部分（照 line_track.c 的做法）：
+ *   ① 车头朝向积分：贴线纠偏时把车头转了多少记下来，线回到中间时还回去
+ *      （= 光电模式"到 00100 反转回正"那一项）
+ *   ② 探头间隙：00000 持续不到 120ms 仍按"看得见线"处理（保持上次位置）
+ *   ③ 超过 120ms 才认真丢线，此时光电项退出、由预建图接管
  */
 static void test_hybrid_control(void)
 {
     PhotoState photo = {0};
     EncoderState enc = {0};
     const MapStatus *m;
+    uint32_t t;
 
     Param_Init();
     g_params.map_cpm = 1.0f;
@@ -1004,7 +1006,7 @@ static void test_hybrid_control(void)
     for (int16_t i = 0; i <= 30; ++i) {
         assert(Map_AddPoint((int16_t)(i * 100), 0) == 1U);
     }
-    Map_SetPose(500, 0, 20.0f);
+    Map_SetPose(500, 0, 0.0f);
     Map_SetMode(MAP_HYBRID);
     assert(Map_RunStart() == 0U);
 
@@ -1017,34 +1019,52 @@ static void test_hybrid_control(void)
     }
     assert(Map_Get()->speed > 5.5f);
 
-    /* ① 线居中 + 车头逆时针偏 20° -> 往顺时针（steer > 0）扳回来 */
-    Map_Step(&photo, &enc, 0.0f, 810U);
-    m = Map_Get();
-    assert(m->blocked == 0U);
-    assert(m->steer > 1.5f && m->steer < 5.0f);
-
-    /* ② 丢线：光电项必须归零（这一拍改成由地图的纯跟踪接管），
-     * 而且不许判故障、不许退出运行。 */
-    photo.lost = 1U;
-    enc.speed_l = 10;                    /* 让车真的走一点，丢线里程才会累计 */
-    enc.speed_r = 10;
-    Map_Step(&photo, &enc, 0.0f, 820U);
-    m = Map_Get();
-    nearf(m->steer_pos, 0.0f);           /* 光电项已退出 */
-    assert(m->steer > 0.1f);             /* 纯跟踪接着把 20° 的歪头扳回来 */
-    assert(m->lost_mm > 5.0f);           /* 丢线里程在累计 */
-    assert(m->blocked == 0U);
-    assert(Map_IsRunning() != 0U);       /* 丢线不退出运行 */
-
-    /* ③ 线偏右 50（车在左）-> 往右修正 */
-    photo.lost = 0U;
+    /* ① 线偏右 50（车在左），同时车头在往逆时针转 60°/s，持续 300ms：
+     * 这就是"为了追线把车头转了 18°"。 */
     photo.pos = 50;
-    enc.speed_l = 0;
-    enc.speed_r = 0;
-    Map_Step(&photo, &enc, 0.0f, 830U);
+    t = 800U;
+    for (uint32_t i = 0U; i < 30U; ++i) {
+        t += 10U;
+        Map_Step(&photo, &enc, 60.0f, t);
+    }
+    /* 线回到中间：P 项为 0，只该剩"把刚才那 18° 还回去"的朝向项。
+     * 第一拍 D 项还在收尾（偏差从 50 掉到 0），所以看第二拍。 */
+    photo.pos = 0;
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
     m = Map_Get();
-    assert(m->steer > 5.0f);
-    puts("PASS: hybrid heading-hold, lost-line keeps running, lateral pulls back");
+    assert(m->blocked == 0U);
+    assert(m->steer_pos > 1.5f);          /* 往顺时针（>0）把转角还回去 */
+    assert(m->steer > 1.5f);
+
+    /* ② 探头间隙：黑带落在两个探头之间 -> 00000，但 50ms 内仍算看得见线 */
+    photo.pos = 50;
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
+    photo.lost = 1U;                      /* 全白 */
+    for (uint32_t i = 0U; i < 5U; ++i) {  /* 50ms < 120ms */
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    m = Map_Get();
+    assert(m->steer_pos > 3.0f);          /* 保持住上次位置，P 项还在出力 */
+    nearf(m->lost_mm, 0.0f);              /* 间隙不计丢线里程 */
+
+    /* ③ 超过 120ms 才认真丢线：光电退出，由预建图接管，但不退出运行 */
+    enc.speed_l = 10;
+    enc.speed_r = 10;
+    for (uint32_t i = 0U; i < 12U; ++i) { /* 再 120ms，累计 170ms */
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    m = Map_Get();
+    nearf(m->steer_pos, 0.0f);
+    assert(m->lost_mm > 5.0f);
+    assert(m->blocked == 0U);
+    assert(Map_IsRunning() != 0U);
+    puts("PASS: hybrid heading integral + probe-gap tolerance + honest lost line");
 }
 
 /* 混合模式丢线：前 250ms 不减速，之后降到 55%，推算里程超过 1m 才停。 */
@@ -1087,7 +1107,10 @@ static void test_hybrid_lost_line(void)
     enc.speed_r = 10;
     photo.lost = 1U;                     /* 从这一刻开始看不到线 */
 
-    for (uint32_t i = 1U; i <= 120U; ++i) {
+    /* 150 拍：开头约 110ms 会被"探头间隙"吞掉（照 line_track 的做法：黑带
+     * 落在两个探头之间时 00000 不算丢线），之后才真正开始计丢线里程，
+     * 1m 上限大约在第 112 拍触发。 */
+    for (uint32_t i = 1U; i <= 150U; ++i) {
         Map_Step(&photo, &enc, 0.0f, 800U + (i * 10U));
         m = Map_Get();
         assert(m->blocked == 0U);
@@ -1106,6 +1129,72 @@ static void test_hybrid_lost_line(void)
     assert(m->lost_mm > 1000.0f);
     assert(Map_IsRunning() != 0U);       /* 是"停住"，不是退出运行 */
     puts("PASS: hybrid lost-line derates then stops after 1m of odometry");
+}
+
+/* 丢线降速不该把转向能力一起砍掉。
+ * 实测 2026-11-25：车一丢线速度降到 0.55×6=3.3，差速限幅跟着从 10.8 掉到
+ * 5.9，于是"丢线→降速→更转不过来→继续丢线"死循环。
+ * 这里把 M_DIF 调到 0.5 让限幅成为约束：
+ *   按降速前(6.0)算 -> 上限 3.0；按降速后(3.3)算 -> 上限 1.65。
+ */
+static void test_hybrid_steer_cap(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+    uint32_t t;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;
+    g_params.map_oscale = 1.0f;
+    g_params.map_speed = 6.0f;
+    g_params.map_speed_min = 3.0f;
+    g_params.map_ld_mm = 180.0f;
+    g_params.map_kpos = 0.15f;
+    g_params.map_khd = 0.15f;
+    g_params.map_kyaw = 0.0f;
+    g_params.map_kff = 1.0f;
+    g_params.map_dif = 1.8f;
+
+    Map_Init();
+    Map_ClearPath();
+    for (int16_t i = 0; i <= 30; ++i) {
+        assert(Map_AddPoint((int16_t)(i * 100), 0) == 1U);
+    }
+    Map_SetPose(500, 0, 0.0f);
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+
+    photo.lost = 0U;
+    photo.pos = 0;
+    for (uint32_t i = 1U; i <= 80U; ++i) {
+        Map_Step(&photo, &enc, 0.0f, i * 10U);
+    }
+
+    /* 丢线 -> 降速到 0.55×6 = 3.3 */
+    photo.lost = 1U;
+    enc.speed_l = 10;
+    enc.speed_r = 10;
+    t = 800U;
+    for (uint32_t i = 0U; i < 80U; ++i) {
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    m = Map_Get();
+    assert(m->speed < 3.6f);
+
+    /* 位姿故意横向偏出 200mm 逼出满舵，M_DIF 压到 0.5 让限幅成为约束 */
+    g_params.map_dif = 0.5f;
+    Map_SetPose(1000, 200, 0.0f);
+    /* κ 有一阶低通（alpha=0.25），要给几拍才建立起来 */
+    for (uint32_t i = 0U; i < 20U; ++i) {
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    m = Map_Get();
+    assert(m->steer > 2.0f);      /* 上限 3.0（降速前）而不是 1.65（降速后） */
+    assert(m->steer < 3.2f);
+    puts("PASS: lost-line speed derate keeps full steering authority");
 }
 
 /* 地标对齐：光电看到 Y 口/十字的那一刻，车其实正踩在那个坐标上。
@@ -1231,6 +1320,7 @@ int main(void)
     test_map_lap_calibration();
     test_hybrid_control();
     test_hybrid_lost_line();
+    test_hybrid_steer_cap();
     test_map_landmark_fix();
     puts("All host checks passed; physical vehicle behavior remains unverified.");
     return 0;

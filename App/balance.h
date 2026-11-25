@@ -62,6 +62,9 @@ void Balance_StartTurnTest(float bias, uint32_t ms);
 void Balance_SetLineMode(uint8_t on);
 void Balance_SetLineSteer(float speed_diff);
 void Balance_SetLineSpeed(float speed);
+/* 把陀螺测到的偏航角速度送进来（°/s，逆时针为正）。
+ * 转向环可以用它替代/融合编码器差速作为反馈，见 T_GYR 参数。 */
+void Balance_SetYawRate(float dps);
 
 /* 角度环（对应江协 Count0>=10 那一段，100Hz）：
  * 读 AnglePID → 算 AvePWM → 叠加 DifPWM → 限幅 → 更新 left/right。

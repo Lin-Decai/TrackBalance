@@ -78,7 +78,7 @@ const runTextOf = (status) => {
 const PARAM_KEYS = [
   "A_KP", "A_KI", "A_KD", "A_IMAX", "A_OFFSET", "A_SOFT", "FALL",
   "S_KP", "S_KI", "S_KD", "S_IMAX", "S_MAX",
-  "TURN", "T_KI", "T_KD", "T_IMAX", "T_MAX",
+  "TURN", "T_KI", "T_KD", "T_IMAX", "T_MAX", "T_GYR",
   "PZERO", "PSIGN", "PAXIS", "GB", "YB",
   "M_CPM", "M_TRACK", "M_LD", "M_KFF", "M_KYAW", "M_KPOS", "M_SPEED", "M_OSCALE",
   "M_ALAT", "M_SPEEDMIN", "M_KHD", "M_DIF",
@@ -507,6 +507,9 @@ const trackingParameters = [
   parameter("L_STEERMAX", "速差限幅", 1, 30, 0.5, "计数/10ms"),
   parameter("L_RAMP", "速差斜坡", 0, 50, 1),
   parameter("L_BASE", "基础速度", 0, 60, 0.5, "计数/10ms"),
+  /* 转向环反馈用陀螺的比例。缓弯（R≈1200mm）需要 8.3°/s，
+   * 而编码器差速的分辨率只有 8.6°/s —— 缓弯必须靠陀螺才控得住。 */
+  parameter("T_GYR", "转向环用陀螺反馈（0=编码器）", 0, 1, 0.1),
   parameter("L_STRAIGHT", "直道速度", 0, 60, 0.5, "计数/10ms"),
   parameter("L_LOSTMS", "丢线判定", 10, 2000, 10, "ms"),
   parameter("L_SEARCH", "找回转向力", 0, 30, 0.5),

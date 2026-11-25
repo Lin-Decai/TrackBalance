@@ -25,6 +25,7 @@ static float    s_turn_test_val;
 
 static uint8_t  s_line_mode;
 static float    s_line_steer;
+static float    s_yaw_dps;      /* 陀螺偏航角速度，°/s，逆时针为正 */
 static float    s_line_speed;
 
 /* 转向环「空载」计时（毫秒）：目标速差持续为 0 的累计时间。 */
@@ -184,6 +185,11 @@ void Balance_SetLineSpeed(float speed)
     s_line_speed = clampf(speed, -60.0f, 60.0f);
 }
 
+void Balance_SetYawRate(float dps)
+{
+    s_yaw_dps = dps;
+}
+
 /* ------------------------------------------------------------------
  * 角度环（100Hz）：对应江协 TIM1 中断里 Count0>=10 的那一段
  * ------------------------------------------------------------------ */
@@ -316,6 +322,27 @@ void Balance_SpeedStep(float speed_l, float speed_r)
      * 非循迹模式目标为 0，保持直行。 */
     float steer_target = (s_line_mode != 0U) ? s_line_steer : bias;
 
+    /* ---- 转向环反馈：编码器差速 与 陀螺等效差速 融合（T_GYR）----
+     * 为什么需要陀螺：编码器差速的量化是 1 个计数，1 计数/10ms 折算成地面
+     * 差速 29mm/s、再折算成偏航角速度是 **8.6°/s**。而缓弯（R≈1200mm、
+     * 车速 176mm/s）只需要 8.3°/s —— **比转向环的反馈分辨率还小**，
+     * 换句话说：缓弯要求的那点差速，这个环路根本分辨不出来，只能靠噪声乱撞。
+     * 急弯（R≈290mm）需要 34.8°/s，是分辨率的 4 倍，所以 L04 反而转得很好 ——
+     * 这正好对上实车现象。
+     * 陀螺的分辨率是 0.1°/s 量级，用它当反馈，缓弯才谈得上"控得住"。
+     * 折算：ω[rad/s] × 轮距[mm] = 地面速差[mm/s] → ×cpm/100 = 计数/10ms；
+     * 符号：ω>0 逆时针 = 左转 = 右轮更快 = (speed_l - speed_r) < 0，所以取负。 */
+    float dif_meas = dif_speed;
+
+    if (g_params.turn_gyro > 0.001f) {
+        float k = (g_params.turn_gyro > 1.0f) ? 1.0f : g_params.turn_gyro;
+        float cpm = (g_params.map_cpm > 0.1f) ? g_params.map_cpm : 3.41f;
+        float dif_yaw = -s_yaw_dps * 0.0174533f
+                        * g_params.map_track_mm * cpm * 0.01f;
+
+        dif_meas = ((1.0f - k) * dif_speed) + (k * dif_yaw);
+    }
+
     /* 空载判定：目标速差≈0 的累计时间。
      * 为什么需要它（2026-11-24 实测）：
      *   转向环的输出是叠加到两轮上的「反对称占空比差」，但它的反馈量
@@ -343,7 +370,7 @@ void Balance_SpeedStep(float speed_l, float speed_r)
     if (((s_line_mode == 0U) && (s_turn_test_active == 0U)) ||
         (s_turn_idle_ms >= TURN_IDLE_MS)) {
         Pid_Reset(&s_turn_pid);
-        s_turn_pid.Actual = dif_speed;
+        s_turn_pid.Actual = dif_meas;
         s_out.turn_out = 0.0f;
     } else {
         /* 循迹时目标速差回到 0（车已回正）就清掉转向积分。
@@ -352,7 +379,7 @@ void Balance_SpeedStep(float speed_l, float speed_r)
         if (s_line_mode != 0U && s_line_steer == 0.0f) {
             s_turn_pid.ErrorInt = 0.0f;
         }
-        s_turn_pid.Actual = dif_speed;
+        s_turn_pid.Actual = dif_meas;
         Pid_Update(&s_turn_pid);
         /* 只在闭环分支写输出：原来的无条件赋值会把上面强行锁的 0 又盖掉，
          * 靠 Pid_Reset 恰好把 Out 清成 0 才没出问题，属于隐患。 */

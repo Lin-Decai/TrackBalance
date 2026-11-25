@@ -506,6 +506,15 @@ static void comm_set(const char *arg)
             return;
         }
         g_params.map_kpos = v;
+    } else if (strcmp(key, "T_GYR") == 0) {
+        /* 转向环里陀螺反馈的比例：0 = 只用编码器差速（老行为），1 = 只用陀螺。
+         * 缓弯（R≈1200）只需要 8.3°/s，而编码器差速的分辨率是 8.6°/s ——
+         * 缓弯要求的那点差速环路根本分辨不出来，必须靠陀螺。 */
+        if (v < 0.0f || v > 1.0f) {
+            Comm_SendText("ERR T_GYR 0..1\r\n");
+            return;
+        }
+        g_params.turn_gyro = v;
     } else if (strcmp(key, "M_DIF") == 0) {
         /* 差速限幅比：目标速差 ≤ 平均速度 × 它。
          * 调大 = 急弯更有力（内轮反转更多），代价是刮擦/打滑更狠。 */
@@ -624,7 +633,7 @@ static void comm_command(const char *text)
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
                        "PARAM S_KP=%.3f S_KI=%.4f S_KD=%.3f S_IMAX=%.1f S_MAX=%.1f POS_KP=%.3f POS_KD=%.3f "
-                       "TURN=%.3f T_KI=%.3f T_KD=%.3f T_IMAX=%.1f T_MAX=%.1f TSPEED=%.1f\r\n",
+                       "TURN=%.3f T_KI=%.3f T_KD=%.3f T_IMAX=%.1f T_MAX=%.1f TSPEED=%.1f T_GYR=%.2f\r\n",
                        (double)g_params.speed_kp, (double)g_params.speed_ki,
                        (double)g_params.speed_kd, (double)g_params.speed_integral_max,
                        (double)g_params.speed_out_max,
@@ -632,7 +641,7 @@ static void comm_command(const char *text)
                        (double)g_params.turn_kp,
                        (double)g_params.turn_ki, (double)g_params.turn_kd,
                        (double)g_params.turn_integral_max, (double)g_params.turn_out_max,
-                       (double)g_params.target_speed);
+                       (double)g_params.target_speed, (double)g_params.turn_gyro);
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
                        "PARAM PZERO=%.2f PSIGN=%.0f PAXIS=%u GB=%.2f YB=%.2f "

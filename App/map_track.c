@@ -152,7 +152,27 @@ static float cos_deg(float d)
 /* 航向保持的启用门限：路径曲率小于这个才认为"地图切向可信"。
  * 地图轨迹在直角处被平滑成了圆弧（R≈80~150mm），弯道里的切向是个中间角，
  * 拿它当目标会把车往错的方向扳 —— 所以弯道里门控关掉，只靠光电。 */
-#define MAP_HD_KAPPA_GATE 0.0025f /* 1/mm，约 R > 400mm */
+/* ---- 探头间隙：黑带正好落在两个探头之间时位图会是 00000 ----
+ * 光电直接间距比黑带宽度大，这种情况是常态，不是真丢线。
+ * line_track.c 的做法是：间隙期间保持上一次位置、继续跑 PD，
+ * 真正判丢线要连续 lost_ms(120ms) 看不到线。这里照抄同一套。 */
+#define MAP_GAP_MS        120U
+/* ---- 车头朝向积分（参数直接抄 line_track.c，两边行为要一致）---- */
+#define MAP_HEAD_MAX        180.0f
+#define MAP_HEAD_LEAK       0.995f   /* 居中时泄漏，τ≈2s */
+#define MAP_HEAD_CURVE_DECAY 0.95f   /* 过弯 400ms 后衰减，τ≈200ms */
+#define MAP_HEAD_CURVE_POS  75.0f
+#define MAP_HEAD_CURVE_MS   400U
+/* 航向积分前的处理。实测 2026-11-25：车在直道 M34→M35 上明明走得正，
+ * 估算航向却在 500mm 内摆了 +25°/-20°，可视化里的箭头当然对不上。
+ * 陀螺原始 Z 轴在跑动中是非常尖的（±20~30°/s 的尖峰），
+ * 直接 100Hz 积分等于对噪声做随机游走。两步处理：
+ *   ① 一阶低通（α=0.35，约 25ms 时间常数）压掉尖峰；
+ *   ② ±2°/s 死区（21 届多支队伍的通行做法），把残余零偏也一起吃掉 —— 
+ *      实测直道上估算航向以约 1.3°/s 匀速漂移，正是零偏没标干净。
+ * 注意只用在这条积分上：偏航阻尼、航向保持仍然用原始 yaw_dps，响应才够快。 */
+#define MAP_YAW_LP          0.35f
+#define MAP_YAW_DEAD        2.0f
 /* 航向保持还要求"线基本居中"。原来卡死 e==0（只有 pos 恰好为 0 才算），
  * 实测直道上 pos 大多数时间是 ±25/±50，结果这一项几乎一次都没生效 ——
  * 用户反馈"看不到 00100 回正的现象"就是这个原因。放宽到 ±30（约半个探头）。 */
@@ -276,6 +296,11 @@ static uint8_t  s_photo_ctrl;          /* 1 = 本拍不在弯道里，光电可�
 static uint8_t  s_photo_ctrl_prev;
 static uint8_t  s_dskip;                /* 1 = 这一拍跳过光电 D 项 */
 static uint8_t  s_seg_open;             /* 1 = 当前在"拉直的开环段"上 */
+static int16_t  s_pos_hold;             /* 最近一次有效质心（间隙期间保持） */
+static uint16_t s_gap_ms;               /* 还剩多少毫秒按"探头间隙"处理 */
+static float    s_head;                 /* 车头朝向积分（照搬 line_track.c） */
+static float    s_yaw_f;                /* 偏航角速度低通（只给航向积分用） */
+static uint16_t s_off_ms;               /* |pos| >= 75 的持续时间，判"真在弯里" */
 /* 每段的单位切向（×100 存 int8），按【行驶方向】算，与 map_pt 同序。
  * 只在选路径 / 改路径时构建一次，Map_Step 里只做乘加，开销可忽略。 */
 static int8_t   s_tx[MAP_TAN_MAX];
@@ -907,6 +932,11 @@ uint8_t Map_RunStart(void)
     s_lm_pending = 0U;
     s_lm_fix = 0.0f;
     s_st.lm_fix = 0.0f;
+    s_head = 0.0f;           /* 车头朝向积分从发车重新计 */
+    s_yaw_f = 0.0f;
+    s_off_ms = 0U;
+    s_pos_hold = 0;
+    s_gap_ms = 0U;
     return 0U;
 }
 
@@ -1101,7 +1131,16 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
         s_lap_odo += ds_mm;
         s_cnt += ds_counts;
         s_ds_mm = ds_mm;
-        s_hd += yaw_dps * ((float)dt * 0.001f);
+        {
+            float w;
+
+            s_yaw_f += MAP_YAW_LP * (yaw_dps - s_yaw_f);
+            w = s_yaw_f;
+            if ((w < MAP_YAW_DEAD) && (w > -MAP_YAW_DEAD)) {
+                w = 0.0f;
+            }
+            s_hd += w * ((float)dt * 0.001f);
+        }
         s_x += ds_mm * cos_deg(s_hd);
         s_y += ds_mm * sin_deg(s_hd);
     }
@@ -1112,19 +1151,37 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
      * 光电看不到线时，预建图就是唯一的先验，继续按地图走才对。 */
     {
         uint8_t ok;
+        uint8_t seeing;
         /* 用上一拍的段号判断"是不是在拉直的开环段"：一拍滞后（10ms、
          * 车只走 1~2mm）对门控没有影响。 */
         s_seg_open = map_seg_open(s_st.wp);
 
+        /* ---- 探头间隙 = 假丢线 ----
+         * 光电直接间距比黑带宽度大，黑带正好落在两个探头之间时位图就是
+         * 00000，但车其实还在线上。line_track.c 的处理是"保持上次位置、
+         * 继续跑 PD，连续 120ms 看不到才认真丢线"，这里照抄。 */
+        seeing = ((photo != 0) && (photo->lost == 0U)) ? 1U : 0U;
+        if (seeing != 0U) {
+            s_pos_hold = photo->pos;
+            s_gap_ms = MAP_GAP_MS;
+        } else if (s_gap_ms > (uint16_t)dt) {
+            s_gap_ms = (uint16_t)(s_gap_ms - (uint16_t)dt);
+        } else {
+            s_gap_ms = 0U;
+        }
+        ok = ((seeing != 0U) || (s_gap_ms > 0U)) ? 1U : 0U;
+
         /* 开环段上本来就不指望看到线（车是直着横穿折返黑带的），
          * 这里的丢线计时不能累计 —— 否则跑两段就被 1m 上限判停车。 */
-        ok = ((s_st.mode == MAP_HYBRID) && (photo != 0) &&
-              (photo->lost == 0U)) ? 1U : 0U;
-
-        s_photo_ok = ((ok != 0U) && (s_seg_open == 0U)) ? 1U : 0U;
+        s_photo_ok = ((ok != 0U) && (s_st.mode == MAP_HYBRID) &&
+                      (s_seg_open == 0U)) ? 1U : 0U;
         if (s_photo_ok != 0U) {
             if (s_lost_ms > 0U) {
                 s_rec_ms = MAP_RECOVER_MS;   /* 刚找回线：进入航向优先窗口 */
+                /* 真丢线之后重新看到线：朝向积分归零。
+                 * 丢线期间车是按地图走的，那段转角不是"追线攒下的"，还回去就错了。 */
+                s_head = 0.0f;
+                s_off_ms = 0U;
             }
             s_lost_ms = 0U;
             s_lost_mm = 0.0f;
@@ -1302,7 +1359,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                     float nx = -ey / len;          /* 左法向 x */
                     float ny = ex / len;           /* 左法向 y */
                     float d_pose = ((s_x - cx) * nx) + ((s_y - cy) * ny);
-                    float d_meas = (float)photo->pos * MAP_POS_MM;
+                    float d_meas = (float)s_pos_hold * MAP_POS_MM;
                     float corr = g_params.map_kpose * (d_meas - d_pose);
                     s_x += nx * corr;
                     s_y += ny * corr;
@@ -1492,9 +1549,10 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                     steer *= g_params.map_kff * w;
                 }
                 s_st.steer_ff = steer;
+                omega = v_mm_s * s_st.kappa_path;   /* 路径要求的角速度 rad/s */
 
                 if (s_photo_ok != 0U) {
-                    float e = (float)photo->pos;
+                    float e = (float)s_pos_hold;
 
                     /* 死区：只有线居中（00100 这类）才置零，抑制直道抖动 */
                     if ((e > -MAP_POS_DEAD) && (e < MAP_POS_DEAD)) {
@@ -1509,34 +1567,42 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                     s_dskip = 0U;
                     s_pos_prev = e;
 
-                    /* 航向保持 —— 光电模式"到 00100 反转回正"的混合版。
-                     * 光电模式没有航向基准，只能把偏航角速度积分成 s_head，
-                     * 还得靠泄漏防止在弯道上记住旧角度；这里地图直接给出
-                     * 路径切向，航向误差是【绝对量】：不积分、不泄漏、不饱和。
-                     * 启用条件（三个都满足才算"该回正了"）：
-                     *   ① 线居中（|pos| 在死区内）= 光电模式的 00100 判据
-                     *   ② 路径接近直线：地图在直角处被平滑成圆弧，弯里的
-                     *      切向是中间角，拿它当目标会把车往错的方向扳
-                     *   ③ 不在"刚找回线"的扫掠过程里（那段时间朝向还在变） */
+                    /* ---------- 车头朝向积分：照搬 line_track.c 的 s_head ----------
+                     * 对偏航角速度积分 = "为了追这条线，车头一共转了多少度"。
+                     * 线居中时缓慢泄漏（τ≈2s），过弯时快速衰减（τ≈200ms），
+                     * 输出 steer += M_KHD × s_head —— 这就是光电模式里
+                     * 「纠偏后把攒下的转角在 00100 时还回去」的那一项。
+                     *
+                     * 为什么不继续用"地图切向当绝对基准"：
+                     *   ① 地图在直角处是平滑圆弧，弯里的切向是个中间角；
+                     *   ② 前提是位姿的段号是对的，位姿一漂就把车往错方向扳。
+                     * 光电模式这套积分不依赖外部基准，实测能工作，混合模式
+                     * 直接复用同一套，行为才一致。 */
                     {
-                        float kap = (s_st.kappa_path < 0.0f)
-                                  ? -s_st.kappa_path : s_st.kappa_path;
-                        if (((e < MAP_HD_POS_MAX) && (e > -MAP_HD_POS_MAX)) && (s_rec_ms == 0U) &&
-                            (kap < MAP_HD_KAPPA_GATE) && (seg < MAP_TAN_MAX)) {
-                            float vx = (float)s_tx[seg] * 0.01f;
-                            float vy = (float)s_ty[seg] * 0.01f;
-                            /* cross(u车头, v切向) = sin(切向 − 车头) */
-                            float crs = (c * vy) - (sn * vx);
-                            float err_deg = crs * 57.29578f;
+                        float magp = (e < 0.0f) ? -e : e;
+                        uint16_t step = (uint16_t)dt;
 
-                            if (err_deg > 90.0f) {
-                                err_deg = 90.0f;
-                            } else if (err_deg < -90.0f) {
-                                err_deg = -90.0f;
-                            }
-                            /* 车头比切线偏顺时针（err>0）→ 要逆时针转 → steer<0 */
-                            s_st.steer_pos -= g_params.map_khd * err_deg;
+                        s_head += yaw_dps * ((float)dt * 0.001f);
+                        if (s_head > MAP_HEAD_MAX) {
+                            s_head = MAP_HEAD_MAX;
+                        } else if (s_head < -MAP_HEAD_MAX) {
+                            s_head = -MAP_HEAD_MAX;
                         }
+                        if (magp < MAP_POS_DEAD) {
+                            s_head *= MAP_HEAD_LEAK;
+                        }
+                        if (magp >= MAP_HEAD_CURVE_POS) {
+                            if (s_off_ms < (60000U - step)) {
+                                s_off_ms = (uint16_t)(s_off_ms + step);
+                            }
+                        } else {
+                            s_off_ms = 0U;
+                        }
+                        /* 过弯 400ms 之后让位给 P 项，否则会和横向修正对冲 */
+                        if (s_off_ms > MAP_HEAD_CURVE_MS) {
+                            s_head *= MAP_HEAD_CURVE_DECAY;
+                        }
+                        s_st.steer_pos += g_params.map_khd * s_head;
                     }
                     steer += s_st.steer_pos;
                 }
@@ -1551,10 +1617,22 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 s_st.steer_ff = steer;
             }
 
-            /* ---------- 5'. 偏航阻尼（两种模式都保留）----------
-             * 纯跟踪本身没有阻尼项：横向偏差一变就满舵，车必然左右振荡。
-             * 光电模式靠 PY = Kd_yaw*GZ 抑制。混合模式里它主要压光电的过冲。 */
-            steer += g_params.map_kyaw * yaw_dps;   /* GZ>0 逆时针，出右转指令抵抗 */
+            /* ---------- 5'. 偏航阻尼：只压【多转的那部分】----------
+             * ⚠ 2026-11-25 重要修正。原来写的是 steer += M_KYAW × yaw_dps，
+             * 即"不管该不该转，只要在转就压"。但前馈增益是
+             *   W·cpm·0.01 = 195×3.41×0.01 = 6.65 计数/(rad/s) = 0.116 计数/(°/s)
+             * 而 M_KYAW=0.06 就是 0.06 计数/(°/s) —— 相当于前馈的 52%，
+             * 等于每个弯都把转向命令砍掉一半，车当然往弯外跑。
+             * 用户把它调到 0.15（前馈的 129%）后，车干脆朝弯的反方向打，
+             * L04 出现史上最大外偏。实测日志就是证据：
+             *   WP=311  STF=-4.0（要左转）  而 ST=-1.7（实际只给了 42%）
+             * 正确写法是拿【路径要求的角速度】当参考，只压偏差：
+             *   转得比要求多 → 阻尼出力；跟得上 → 阻尼为 0，不拖后腿。 */
+            {
+                float yaw_want = omega * 57.29578f;   /* rad/s → °/s */
+
+                steer += g_params.map_kyaw * (yaw_dps - yaw_want);
+            }
 
             /* ---------- 发车速度斜坡 ----------
              * 没有斜坡时，START 一按目标速度就从 0 跳到 8（计数/10ms），
@@ -1568,7 +1646,16 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 speed *= clampf(ramp, 0.0f, 1.0f);
             }
 
-            /* ---------- 丢线：地图接管 + 降速，超 1m 才停 ----------
+            /* 差速限幅要用的参考速度：取【降速前】的值。
+             * 2026-11-25 实测：车一丢线降速到 0.55×6=3.3，限幅跟着从
+             * 10.8 掉到 5.9，转向能力直接减半 —— 于是"丢线→降速→更转不过来
+             * →继续丢线"形成死循环，全程 68% 的时间在丢线、71% 的时间在 3.3。
+             * 物理上降速只降低偏航角速度、不改变半径，所以转向限幅不该跟着掉：
+             * 慢车本来就该允许更大的差速（内轮反转更多、半径更小）。 */
+            {
+                float steer_ref = speed;
+
+                /* ---------- 丢线：地图接管 + 降速，超 1m 才停 ----------
              * 设计原则（用户明确要求）：光电看不到线不算故障，不能因为
              * 偏了几十厘米就触发保护不跑。预建图就是这时候唯一的先验，
              * 按地图走反而最可能自己回到线上。
@@ -1610,15 +1697,17 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 s_speed_out = speed;
             }
 
-            /* ---------- 限幅：差速不能超过平均速度，否则内轮反转 ---------- */
+            /* ---------- 限幅：差速不能超过参考速度，否则内轮反转 ----------
+             * 用降速前的 speed_ref，不是降速后的 speed。 */
             {
                 float dif = (g_params.map_dif > 0.5f) ? g_params.map_dif : 0.5f;
 
-                steer = clampf(steer, -speed * dif, speed * dif);
+                steer = clampf(steer, -steer_ref * dif, steer_ref * dif);
             }
 
             s_st.steer = steer;
             s_st.speed = speed;
+            }
         }
     }
 }

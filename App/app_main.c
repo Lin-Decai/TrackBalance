@@ -126,6 +126,7 @@ void App_Poll(void)
                       ? (Imu_GyrToDps(Imu_Get()->gz) - g_params.yaw_bias_dps)
                       : 0.0f;
         Line_SetYawRate(yaw_dps);
+        Balance_SetYawRate(yaw_dps);   /* 转向环可选用陀螺反馈（T_GYR） */
 
         /* 纯感知循迹：五路光电 -> 状态机 -> 差速/速度目标。
          * 即使不在使用，也要跑一拍，保证 LINE ON 后切回来时状态是新的。 */

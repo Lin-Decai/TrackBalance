@@ -239,6 +239,23 @@ def main():
     # 拉直段（可选）：只改喂给固件的路径，不改 track.json 里的真实坐标。
     # nodes_true 留给上位机画"真实黑带"背景，两个坐标系不能混。
     nodes_true = {k: list(v) for k, v in nodes.items()}
+
+    # 角点替换（2026-11-25，用户要求）：只改喂给固件的路径，track.json 与
+    # 上位机背景仍用真实坐标。格式 {被替换的节点: (x 取哪个节点, y 取哪个节点)}。
+    #   M09 -> x 取 M13、y 取 M09：右移 106mm
+    #   M20 -> x 取 M20、y 取 M25：下移 146mm
+    CORNER_OVERRIDES = {
+        "M09": ("M13", "M09"),
+        "M20": ("M20", "M25"),
+    }
+    for nm, (xs, ys) in CORNER_OVERRIDES.items():
+        if (nm in nodes) and (xs in nodes_true) and (ys in nodes_true):
+            new_xy = [nodes_true[xs][0], nodes_true[ys][1]]
+            print("  角点替换 %s: (%.0f,%.0f) -> (%.0f,%.0f)mm"
+                  % (nm, nodes[nm][0] * 1000.0, nodes[nm][1] * 1000.0,
+                     new_xy[0] * 1000.0, new_xy[1] * 1000.0))
+            nodes[nm] = new_xy
+
     chords = []
     if "straight_sections" in data:
         print("拉直段：")

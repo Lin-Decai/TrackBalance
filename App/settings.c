@@ -17,10 +17,11 @@
  * 7：2026-11-24 A_OFFSET 43 → 45、A_SOFT 0 → 20（实车跑通全程的配置）。
  * 8：2026-11-25 混合模式重做：新增 M_KHD（航向保持增益），AppParams 变长。
  * 9：2026-11-25 新增 M_DIF（差速限幅比，急弯转不过来时现场调）。
+ * 10：2026-11-25 新增 T_GYR（转向环陀螺反馈比例，治缓弯分辨不出差速）。
  * 必须作废旧记录：Settings_Poll 在每次退出平衡时会自动落盘，
  * 所以 Flash 里一定存着上一版的参数。只改 param.c 的默认值不会生效
  * —— 被 Flash 记录盖掉，这一点已经踩过两次。 */
-#define SETTINGS_VERSION   9U
+#define SETTINGS_VERSION  10U
 
 typedef struct {
     uint32_t  magic;
