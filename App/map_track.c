@@ -1072,6 +1072,12 @@ void Map_SetPose(int16_t x_mm, int16_t y_mm, float hd_deg)
     s_odo = 0.0f;
     s_st.wp = 0U;
     s_st.finished = 0U;
+    /* ⚠ 2026-11-25 修的 bug：这里原来只清 finished，没清 s_armed。
+     * 跑完一圈后 s_armed 还是 1，用户点地图重新摆位（MPOS）→ finished 清零，
+     * 但下一拍 Map_Step 一看"已武装 + 就在发车段附近" → 立刻又置 finished=1。
+     * 表现就是：点了地图、再点发车，还是 "ERR map finished"，怎么点都发不出去。
+     * 重新摆位必须把"武装"状态一起清掉；起点段由 Map_RunStart 重新记录。 */
+    s_armed = 0U;
     s_last_ms = 0U;
 
     s_wp_ok = 0U;     /* 位姿被挪走了，上一次的段号不再可信 */

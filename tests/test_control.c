@@ -1197,6 +1197,63 @@ static void test_hybrid_steer_cap(void)
     puts("PASS: lost-line speed derate keeps full steering authority");
 }
 
+/* 跑完一圈后重新摆位，不许"下一拍就又判跑完"。
+ * 2026-11-25 实车 bug：Map_SetPose 只清了 finished、没清 s_armed，
+ * 于是点完地图（MPOS）下一拍立刻又置 FIN=1，发车永远报
+ * "ERR map finished"。 */
+static void test_map_rearm_after_finish(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;
+    g_params.map_oscale = 1.0f;
+    g_params.map_speed = 6.0f;
+    g_params.map_ld_mm = 180.0f;
+
+    /* 用一个小闭环：36 段圆，R=500 */
+    {
+        const float pi = 3.14159265f;
+        Map_Init();
+        Map_ClearPath();
+        for (int i = 0; i <= 36; ++i) {
+            float a = (2.0f * pi * (float)i) / 36.0f;
+            assert(Map_AddPoint((int16_t)(500.0f * cosf(a)),
+                                (int16_t)(500.0f * sinf(a))) == 1U);
+        }
+    }
+    Map_SetPose(500, 0, 90.0f);
+    Map_SetMode(MAP_OPEN);
+    assert(Map_RunStart() == 0U);
+
+    /* 跑足够远再绕回来，直到判完成 */
+    enc.speed_l = 5;
+    enc.speed_r = 5;
+    for (uint32_t i = 1U; i <= 900U; ++i) {
+        Map_Step(&photo, &enc, 57.29578f, i * 10U);
+        if (Map_Get()->finished != 0U) {
+            break;
+        }
+    }
+    m = Map_Get();
+    assert(m->finished == 1U);
+    assert(Map_RunStart() == 3U);          /* 走完后再发车必须被拒 */
+
+    /* 点地图重新摆位 -> finished 必须清掉，而且【下一拍不许再置位】 */
+    Map_SetPose(500, 0, 90.0f);
+    assert(Map_Get()->finished == 0U);
+    enc.speed_l = 0;
+    enc.speed_r = 0;
+    for (uint32_t i = 1U; i <= 5U; ++i) {
+        Map_Step(&photo, &enc, 0.0f, 20000U + (i * 10U));
+        assert(Map_Get()->finished == 0U);   /* ← 关键：老代码这里会立刻又变 1 */
+    }
+    assert(Map_RunStart() == 0U);            /* 现在可以正常发车了 */
+    puts("PASS: MPOS after a finished lap really clears FIN (re-arm)");
+}
+
 /* 地标对齐：光电看到 Y 口/十字的那一刻，车其实正踩在那个坐标上。
  * 地图要是以为车还在前面 200mm，那 200mm 就是里程算错的量 —— 直接拉过去。
  * 测试路径穿过真实的 J1(1414,2134) 与 J2(2566,1510)。 */
@@ -1322,6 +1379,7 @@ int main(void)
     test_hybrid_lost_line();
     test_hybrid_steer_cap();
     test_map_landmark_fix();
+    test_map_rearm_after_finish();
     puts("All host checks passed; physical vehicle behavior remains unverified.");
     return 0;
 }
