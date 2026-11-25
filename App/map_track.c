@@ -252,6 +252,9 @@ static float cos_deg(float d)
  * 两个环岛被连续覆盖。 */
 #define MAP_CP_WIN       8U
 #define MAP_CP_DEAD      12     /* |pos| 小于这个算 00100，不干预 */
+/* 弯道里连续全白超过这么久才算"真丢线"，才启动找线。
+ * 光带的通断间隙和普通探头间隙都在 120ms 量级，取 400ms 留足余量。 */
+#define MAP_CP_BLIND_MS 400U
 
 /* 地标类型，和 kFullLm 的第三列对应，也用于 map_landmark_kind 的返回值 */
 #define MAP_LM_CROSS       1U   /* 十字：4~5 路全压 */
@@ -339,6 +342,7 @@ static uint16_t s_lm_arm_ms;           /* 直道居中累计时间 ms */
 static uint8_t  s_seeing;              /* 1 = 本拍光电真的看到线（未经探头间隙保持） */
 static uint8_t  s_cp_win;              /* 1 = 位姿在某个环岛相切点的窗口内 */
 static uint8_t  s_cp_idx;              /* 命中的相切点下标 + 1（0 = 没命中） */
+static uint8_t  s_assist;              /* 1 = 当前在用户指定的光电辅助区里 */
 /* 连续"真全白"的时长（ms），弯道里也照常累加。
  * 不能用 s_lost_ms / s_lost_mm —— 那两个在弯道/拉直段里是冻结的
  * （故意不累计，否则 1m 连续弯会被判停车），拿来做纠偏力度只会恒为 0。 */
@@ -682,6 +686,18 @@ static uint8_t map_seg_corner(uint16_t seg)
         return 0U;
     }
     return (kFullZone[seg] != 0U) ? 1U : 0U;
+}
+
+/* 这一段是不是【光电辅助区】（kFullAssist，2026-11-25 用户逐段指定）。
+ * 这些区段看着像直线，但曲率仍在门限之上被判成开环，光电本来是关着的。
+ * 用户要求：这些段里光电要参与 —— 看得到线就按偏差成比例修正，
+ * 全白就按上下文找线。其余路段保持纯预建图开环。 */
+static uint8_t map_seg_assist(uint16_t seg)
+{
+    if ((s_path != kFull) || (seg >= (uint16_t)sizeof(kFullAssist))) {
+        return 0U;
+    }
+    return (kFullAssist[seg] != 0U) ? 1U : 0U;
 }
 
 /* 位姿是不是落在某个环岛相切点的窗口里（前后各 MAP_CP_WIN 段）。 */
@@ -1866,35 +1882,53 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             s_cp_fix = 0.0f;
             s_cp_idx = map_near_checkpoint(seg);
             s_cp_win = (s_cp_idx != 0U) ? 1U : 0U;
-            if ((s_cp_win != 0U) && (g_params.map_cpk > 0.0f)) {
+            s_assist = map_seg_assist(seg);
+            s_st.assist = s_assist;
+            if (g_params.map_cpk > 0.0f) {
                 float e = 0.0f;
 
                 if (s_seeing != 0U) {
-                    e = (float)s_pos_hold;
-                    if ((e > -(float)MAP_CP_DEAD) && (e < (float)MAP_CP_DEAD)) {
-                        e = 0.0f;          /* 00100：跑得好，不干预 */
+                    /* 看得到线：只在【光电辅助区 / 相切点窗口】里按偏差成比例修正。
+                     * 其余路段一律不动 —— 仍然是纯预建图开环。 */
+                    if ((s_cp_win != 0U) || (s_assist != 0U)) {
+                        e = (float)s_pos_hold;
+                        if ((e > -(float)MAP_CP_DEAD) && (e < (float)MAP_CP_DEAD)) {
+                            e = 0.0f;      /* 00100：跑得好，不干预 */
+                        }
                     }
                 } else if (s_gap_ms > 0U) {
                     /* 探头间隙（黑带落在两个探头之间）：沿用最后一次有效读数 */
-                    e = (float)s_pos_hold;
-                } else {
-                    /* 真全白：一点传感信息都没有，只能靠"上下文"。
-                     * 上下文 = 环岛的几何：平滑线在顶点处往弯心切，黑带永远在
-                     * 它的【外侧】，而两个六边形环都是左转，所以外侧 = 车的右侧。
-                     * 这个方向由生成器逐点算好，存在 kFullCp 第 4 列（1 = 右打）。
+                    if ((s_cp_win != 0U) || (s_assist != 0U)) {
+                        e = (float)s_pos_hold;
+                    }
+                } else if (((s_cp_win != 0U) || (s_assist != 0U)) &&
+                           (s_seg_open == 0U) &&
+                           (s_blind_ms >= MAP_CP_BLIND_MS)) {
+                    /* ---------- 弯道里的"找线"（2026-11-25 用户要求）----------
+                     * 全白超过 MAP_CP_BLIND_MS 才算真丢线（普通探头间隙只有
+                     * 120ms，不会误触发）。这时候一点传感信息都没有，
+                     * 方向只能靠上下文 —— 用路线的【外侧】：
                      *
-                     * 之前写的是"跟 steer_ff 同向、往弯心补" —— 方向正好反了。
-                     * 实测 2026-11-25-14:14 L01/L02 段 B=00 连续 12 秒，车明明
-                     * 切在内侧，却一直往内补，越补越偏。 */
-                    /* 力度用"连续全白时长"：1.5 秒才到满。普通探头间隙
-                     * 只有 120ms，不会误触发；真偏出去了才会一路加满。 */
+                     *   平滑线（灰线）在顶点处是往弯心切的，黑带永远在它外侧；
+                     *   而外侧 = 反着转弯方向。
+                     *   κ_path > 0 是左转（steer_ff 取负），外侧就是右打，
+                     *   所以 e 的符号 = sign(κ_path)，正好和 steer_ff 反号。
+                     *
+                     * 之前写的是"跟 steer_ff 同向、往弯心补"，方向反了：
+                     * 2026-11-25-14:14 L01/L02 段 B=00 连续 12 秒，车明明切在
+                     * 内侧却一直往内补，越补越偏。
+                     *
+                     * 覆盖面也从"两个环岛的相切点窗口"扩到【所有弯道区】——
+                     * 用户实测 M07~M20、M26~M34 那些看着像直线的段其实全是开环，
+                     * 丢线时没有任何找线依据。拉直段（kFullOpen）除外：
+                     * 那里本来就该横穿好几道黑带，没有"线"可找。 */
                     float mag = (float)s_blind_ms / 1500.0f;
 
                     if (mag > 1.0f) {
                         mag = 1.0f;
                     }
-                    e = (kFullCp[s_cp_idx - 1U][3] > 0) ? (100.0f * mag)
-                                                        : (-100.0f * mag);
+                    e = (s_st.kappa_path >= 0.0f) ? (100.0f * mag)
+                                                  : (-100.0f * mag);
                 }
                 s_cp_fix = g_params.map_cpk * e;
                 steer += s_cp_fix;

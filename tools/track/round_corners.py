@@ -338,6 +338,70 @@ def build_checkpoints(smoothed, raw_core, full_pts, max_dev=6.0, min_gap=150.0):
     return snapped
 
 
+# 光电辅助区（2026-11-25 用户逐段指定）：
+#   这些区段里允许光电参与（按偏差成比例修正 + 全白时按上下文找线），
+#   其余路段一律保持纯预建图开环。
+#   第三种取值：start/end = 靠 A/B 那半段，mid = 中间一段，at = 以该节点为中心 ±N。
+ASSIST_REGIONS = [
+    ("M02", "M03", "end"),     # M02->M03 靠近 M03 的半段
+    ("M07", "M08", "start"),   # M07->M08 靠近 M07 的半段
+    ("M08", "M09", "mid"),     # M08->M09 中间段
+    ("M13", "M14", "start"),   # M13->M14 靠近 M13 的半段
+    ("M14", "M15", "mid"),
+    ("M15", "M16", "mid"),
+    ("M16", "M17", "mid"),
+    ("M17", "M18", "mid"),
+    ("M18", "M19", "mid"),
+    ("M19", "M20", "end"),     # M19->M20 下段
+    ("M25", "M26", "mid"),
+    ("M26", "M27", "mid"),
+    ("M27", "M28", "mid"),
+    ("M29", None, "at"),       # M28->M29 / M29->M30 的切点
+    ("M30", "J2", "end"),      # M30->J2 靠近 J2
+    ("J2", "M32", "start"),    # J2->M32 靠近 J2
+    ("M33", None, "at"),       # M32->M33 / M33->M34 的切点
+]
+ASSIST_AT_HALF = 4        # "at" 型：节点两侧各多少段（1 段约 50mm）
+ASSIST_MID_FRAC = 0.20    # "mid" 型：两侧各让出 20%，取中间 60%
+
+
+def _nearest_index(full_pts, x, y):
+    return min(range(len(full_pts)),
+               key=lambda k: (full_pts[k][0] - x) ** 2 + (full_pts[k][1] - y) ** 2)
+
+
+def build_assist(nodes, full_pts):
+    """按 ASSIST_REGIONS 生成逐点的光电辅助标记（1 = 光电参与，0 = 纯开环）。"""
+    flags = [0] * len(full_pts)
+    n = len(full_pts)
+    for a, b, how in ASSIST_REGIONS:
+        if a not in nodes:
+            print("  [warn] 辅助区节点缺失: %s" % a)
+            continue
+        ia = _nearest_index(full_pts, nodes[a][0] * 1000.0, nodes[a][1] * 1000.0)
+        if b is None:
+            lo = ia - ASSIST_AT_HALF
+            hi = ia + ASSIST_AT_HALF
+        else:
+            if b not in nodes:
+                print("  [warn] 辅助区节点缺失: %s" % b)
+                continue
+            ib = _nearest_index(full_pts, nodes[b][0] * 1000.0, nodes[b][1] * 1000.0)
+            if ia > ib:
+                ia, ib = ib, ia
+            span = ib - ia
+            if how == "start":
+                lo, hi = ia, ia + span // 2
+            elif how == "end":
+                lo, hi = ia + span // 2, ib
+            else:
+                lo = ia + int(span * ASSIST_MID_FRAC)
+                hi = ib - int(span * ASSIST_MID_FRAC)
+        for k in range(lo, hi + 1):
+            flags[k % n] = 1
+    return flags
+
+
 def build_landmarks(nodes, nodes_true, data, full_pts):
     """生成地标表 [(x, y, kind), ...]，坐标吸附到 kFull 上的最近采样点。
 
@@ -440,6 +504,14 @@ def emit_c_header(loops, prefix=""):
                        % (prefix, lp["c_name"], len(lp["lm"])))
             for x, y, kd in lp["lm"]:
                 out.append("    {%5d,%5d,%2d}," % (x, y, kd))
+            out.append("};")
+        if "assist" in lp:
+            out.append("/* 1 = 光电辅助区：按偏差成比例修正 + 全白时按上下文找线 */")
+            out.append("static const uint8_t %s%sAssist[%d] = {"
+                       % (prefix, lp["c_name"], len(pts)))
+            af = lp["assist"]
+            for i in range(0, len(af), 40):
+                out.append("    " + ",".join(str(int(v)) for v in af[i:i + 40]) + ",")
             out.append("};")
         if "cp" in lp:
             out.append("/* 环岛相切点 {x, y, seg}：黑带（原始折线）与平滑线贴合的地方。")
@@ -636,6 +708,10 @@ def main():
                                  raw_core_ring, full_pts)
     full["cp"] = cps
     print("环岛相切点 %d 个" % len(cps))
+
+    # 用户逐段指定的光电辅助区（其余仍然纯开环）
+    full["assist"] = build_assist(nodes, full_pts)
+    print("光电辅助区 %d / %d 个采样点" % (sum(full["assist"]), len(full["assist"])))
 
     loops_out = [full] + [lp for lp in loops if lp["id"] in ("left", "right")]
     # 上位机画两张图：大赛道（完整一圈）和小赛道。主环/环岛的单独曲线会和
