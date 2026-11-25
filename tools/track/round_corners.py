@@ -363,8 +363,9 @@ ASSIST_REGIONS = [
     ("M26", "M27", "mid"),
     ("M27", "M28", "mid"),
     ("M29", None, "at"),       # M28->M29 / M29->M30 的切点
-    ("M30", "J2", "end"),      # M30->J2 靠近 J2
-    ("J2", "M32", "start"),    # J2->M32 靠近 J2
+    # 2026-11-25 第三轮：用户改成"整条腿的大半段"
+    ("M30", "J2", "q1end"),    # M30->J2：靠近 M30 的四分之一点 → J2
+    ("J2", "M32", "start3_4"), # J2->M32：J2 → 靠近 M32 的四分之一点
     ("M33", None, "at"),       # M32->M33 / M33->M34 的切点
     # 2026-11-25 第二轮：环岛进出口四段（用户指定中点到节点）
     ("M35", "J1", "end"),      # M35->J1：中点到 J1
@@ -437,6 +438,8 @@ def build_assist(nodes, full_pts):
                 lo, hi = ia + span // 4, ib
             elif how == "start2_3":              # A → 三分之二点
                 lo, hi = ia, ia + int(span * 2.0 / 3.0)
+            elif how == "start3_4":              # A → 四分之三点
+                lo, hi = ia, ia + int(span * 3.0 / 4.0)
             else:                                # mid：两侧各让 20%
                 lo = ia + int(span * ASSIST_MID_FRAC)
                 hi = ib - int(span * ASSIST_MID_FRAC)

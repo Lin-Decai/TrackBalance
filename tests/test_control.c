@@ -1292,12 +1292,12 @@ static void test_lost_line_search(void)
         }
     }
     /* ① 方向 = 丢线前最后一帧（线在右 → 往右搜），一过间隙立刻有动作 */
-    assert(at_200ms > 3.9f);
+    assert(at_200ms > 7.9f);
     /* ② 接管：不是叠加，而是整个替换成搜索差速 */
-    assert(fabsf(steer_at_200ms) < 4.001f);
-    assert(fabsf(steer_at_200ms) > 3.999f);
+    assert(fabsf(steer_at_200ms) < 8.001f);
+    assert(fabsf(steer_at_200ms) > 7.999f);
     /* ③ 转过 80° 翻一次 → 变成往左 */
-    assert(at_2s < -3.9f);
+    assert(at_2s < -7.9f);
     assert(flips == 1U);
     /* ④ 8s 超时交回地图，并且不会每拍重开 */
     nearf(at_10s, 0.0f);
@@ -1387,7 +1387,7 @@ static void test_rebound_seed(void)
 /* 纠偏的两道上限（2026-11-25 第3版）。
  * 实测 15:11 日志：M_CPK=0.05 时 POS=±100 就给 CPF=±5.0，差速限幅只有 ±10.8，
  * 而且和地图转向反向时直接把弯抵掉一半（WP=5 STF=-4.9 → ST=-1.9）。
- * 这里让光电永远报 pos=+100 走完整圈，核对 cp_fix 始终不超过 ±2.0。 */
+ * 这里让光电永远报 pos=+100 走完整圈，核对 cp_fix 始终不超过 ±4.0。 */
 static void test_cp_fix_caps(void)
 {
     PhotoState photo = {0};
@@ -1424,7 +1424,7 @@ static void test_cp_fix_caps(void)
     for (uint32_t i = 1U; i <= 4000U; ++i) {
         Map_Step(&photo, &enc, 0.0f, i * 10U);
         m = Map_Get();
-        assert(fabsf(m->cp_fix) <= 2.001f);
+        assert(fabsf(m->cp_fix) <= 4.001f);
         if (m->cp_fix > peak) {
             peak = m->cp_fix;
         }
@@ -1434,8 +1434,8 @@ static void test_cp_fix_caps(void)
         last_wp = m->wp;
     }
     assert(last_wp > 100U);              /* 确实跑过大半圈，不是原地没动 */
-    assert(peak > 1.9f);                 /* 真出过力，但被上限压住了 */
-    puts("PASS: cp_fix never exceeds +/-2.0 counts even with pos saturated");
+    assert(peak > 3.9f);                 /* 真出过力，但被上限压住了 */
+    puts("PASS: cp_fix never exceeds +/-4.0 counts even with pos saturated");
 }
 
 /* 丢线降速不该把转向能力一起砍掉。

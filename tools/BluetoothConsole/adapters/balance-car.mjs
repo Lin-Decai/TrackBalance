@@ -193,8 +193,8 @@ async function readStatus(api) {
             + (Number(map.LS) >= 1000 ? "（超 1m，已停车）" : "（按地图继续找）")),
       /* 丢线找线（2026-11-25 第5版，照抄 line_track 的搜索）：
        * BL = 连续全白毫秒数，CPF = 这一拍的转向量 counts/10ms。
-       * 看得到线 → CPF 是按偏差的比例修正（≤±2.0）；
-       * 全白 → CPF 是搜索接管后的固定差速（±4.0），符号就是搜索方向。 */
+       * 看得到线 → CPF 是按偏差的比例修正（≤±4.0）；
+       * 全白 → CPF 是搜索接管后的固定差速（±8.0，被差速限幅卡到 5.9），符号就是搜索方向。 */
       mapFindText: (map.BL === undefined || map.CPF === undefined)
         ? "—（固件不支持）"
         : (Number(map.BL) <= 0
