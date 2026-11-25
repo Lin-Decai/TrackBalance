@@ -360,6 +360,11 @@ ASSIST_REGIONS = [
     ("M30", "J2", "end"),      # M30->J2 靠近 J2
     ("J2", "M32", "start"),    # J2->M32 靠近 J2
     ("M33", None, "at"),       # M32->M33 / M33->M34 的切点
+    # 2026-11-25 追加（用户第二轮要求）
+    ("M35", "J1", "mid"),      # M35->J1 中间段
+    ("J1", "L05", "mid"),      # J1->L05 中间段（环岛入口）
+    ("L01", "J1", "mid"),      # L01->J1 中间段（环岛出口）
+    ("J1", "M01", "mid"),      # J1->M01 中间段
 ]
 ASSIST_AT_HALF = 4        # "at" 型：节点两侧各多少段（1 段约 50mm）
 ASSIST_MID_FRAC = 0.20    # "mid" 型：两侧各让出 20%，取中间 60%
@@ -368,6 +373,30 @@ ASSIST_MID_FRAC = 0.20    # "mid" 型：两侧各让出 20%，取中间 60%
 def _nearest_index(full_pts, x, y):
     return min(range(len(full_pts)),
                key=lambda k: (full_pts[k][0] - x) ** 2 + (full_pts[k][1] - y) ** 2)
+
+
+def _occurrences(full_pts, x, y, tol=45.0):
+    """该坐标在路径上出现的所有下标。J1/J2 是环岛交点，会出现 2~3 次。"""
+    out = [k for k in range(len(full_pts))
+           if (full_pts[k][0] - x) ** 2 + (full_pts[k][1] - y) ** 2 <= tol * tol]
+    return out or [_nearest_index(full_pts, x, y)]
+
+
+def _leg_indices(full_pts, a_xy, b_xy):
+    """取 A->B 这一"条腿"的首尾下标：在 A 的所有出现位置里，
+    挑一个往前最先能走到 B 的，保证不会跨到环岛的另一条腿上。"""
+    n = len(full_pts)
+    best = None
+    for ia in _occurrences(full_pts, a_xy[0], a_xy[1]):
+        for ib in _occurrences(full_pts, b_xy[0], b_xy[1]):
+            span = (ib - ia) % n
+            if span == 0:
+                continue
+            if (best is None) or (span < best[0]):
+                best = (span, ia, ib)
+    if best is None:
+        return None
+    return best[1], best[2]
 
 
 def build_assist(nodes, full_pts):
@@ -386,9 +415,13 @@ def build_assist(nodes, full_pts):
             if b not in nodes:
                 print("  [warn] 辅助区节点缺失: %s" % b)
                 continue
-            ib = _nearest_index(full_pts, nodes[b][0] * 1000.0, nodes[b][1] * 1000.0)
-            if ia > ib:
-                ia, ib = ib, ia
+            leg = _leg_indices(full_pts,
+                               (nodes[a][0] * 1000.0, nodes[a][1] * 1000.0),
+                               (nodes[b][0] * 1000.0, nodes[b][1] * 1000.0))
+            if leg is None:
+                print("  [warn] 辅助区找不到腿: %s->%s" % (a, b))
+                continue
+            ia, ib = leg
             span = ib - ia
             if how == "start":
                 lo, hi = ia, ia + span // 2

@@ -252,9 +252,11 @@ static float cos_deg(float d)
  * 两个环岛被连续覆盖。 */
 #define MAP_CP_WIN       8U
 #define MAP_CP_DEAD      12     /* |pos| 小于这个算 00100，不干预 */
-/* 弯道里连续全白超过这么久才算"真丢线"，才启动找线。
- * 光带的通断间隙和普通探头间隙都在 120ms 量级，取 400ms 留足余量。 */
+/* 辅助区里连续全白超过这么久才算"真丢线"，才开始用最后读数找线；
+ * 到 MAP_CP_BLIND_DECAY_MS 完全淡出，之后交给预建图。
+ * 光带的通断间隙和普通探头间隙都在 120ms 量级，400ms 留足余量。 */
 #define MAP_CP_BLIND_MS 400U
+#define MAP_CP_BLIND_DECAY_MS 800U
 
 /* 地标类型，和 kFullLm 的第三列对应，也用于 map_landmark_kind 的返回值 */
 #define MAP_LM_CROSS       1U   /* 十字：4~5 路全压 */
@@ -1904,31 +1906,29 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 } else if (((s_cp_win != 0U) || (s_assist != 0U)) &&
                            (s_seg_open == 0U) &&
                            (s_blind_ms >= MAP_CP_BLIND_MS)) {
-                    /* ---------- 弯道里的"找线"（2026-11-25 用户要求）----------
-                     * 全白超过 MAP_CP_BLIND_MS 才算真丢线（普通探头间隙只有
-                     * 120ms，不会误触发）。这时候一点传感信息都没有，
-                     * 方向只能靠上下文 —— 用路线的【外侧】：
+                    /* ---------- 全白时"找线"（2026-11-25）----------
+                     * 用的【最后一次真实读数】，并在 800ms 内线性衰减到 0。
                      *
-                     *   平滑线（灰线）在顶点处是往弯心切的，黑带永远在它外侧；
-                     *   而外侧 = 反着转弯方向。
-                     *   κ_path > 0 是左转（steer_ff 取负），外侧就是右打，
-                     *   所以 e 的符号 = sign(κ_path)，正好和 steer_ff 反号。
+                     * ⚠ 这里之前写的是"按路线的外侧推"，方向取 sign(κ_path)。
+                     * 那是凭空造方向：实测 2026-11-25-14:43 日志 WP=270，
+                     *   STF = -6.1（路径要左转）而 CPF = +5.0（强行右推），
+                     *   净转向只剩 -2.2 —— 差点把整个弯抵消掉。
+                     * 表现就是用户看到的"L01~J1 明明跑得正却莫名反打右转"、
+                     * "M32~M34 跑偏外却没纠回来"（补的方向正好相反）。
                      *
-                     * 之前写的是"跟 steer_ff 同向、往弯心补"，方向反了：
-                     * 2026-11-25-14:14 L01/L02 段 B=00 连续 12 秒，车明明切在
-                     * 内侧却一直往内补，越补越偏。
-                     *
-                     * 覆盖面也从"两个环岛的相切点窗口"扩到【所有弯道区】——
-                     * 用户实测 M07~M20、M26~M34 那些看着像直线的段其实全是开环，
-                     * 丢线时没有任何找线依据。拉直段（kFullOpen）除外：
-                     * 那里本来就该横穿好几道黑带，没有"线"可找。 */
-                    float mag = (float)s_blind_ms / 1500.0f;
+                     * 全白就是一点信息都没有。能用的只有"刚才最后一次看到的偏差"：
+                     * 线还在同一个方向偏着，就先按那个方向补，然后迅速淡出，
+                     * 之后完全交给预建图 —— 那才是这一段真正的找线依据。 */
+                    float mag = 1.0f;
 
-                    if (mag > 1.0f) {
-                        mag = 1.0f;
+                    if (s_blind_ms >= MAP_CP_BLIND_DECAY_MS) {
+                        mag = 0.0f;
+                    } else {
+                        mag = 1.0f
+                            - ((float)(s_blind_ms - MAP_CP_BLIND_MS)
+                               / (float)(MAP_CP_BLIND_DECAY_MS - MAP_CP_BLIND_MS));
                     }
-                    e = (s_st.kappa_path >= 0.0f) ? (100.0f * mag)
-                                                  : (-100.0f * mag);
+                    e = (float)s_pos_hold * mag;
                 }
                 s_cp_fix = g_params.map_cpk * e;
                 steer += s_cp_fix;
