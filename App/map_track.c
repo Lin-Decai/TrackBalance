@@ -296,6 +296,12 @@ static float cos_deg(float d)
 #define MAP_CP_MAX         4.0f   /* 绝对上限 counts/10ms */
 #define MAP_CP_OPPOSE_FRAC 0.4f   /* 与地图转向相反时，最多抵掉 |steer| 的这么多 */
 #define MAP_CP_OPPOSE_MIN  2.0f   /* 但至少留这个反向权限（直道上 steer≈0 时仍能纠） */
+/* 读数可信度：|pos| ≥ MAP_POS_SIDE_MIN 且同侧连续 MAP_CP_TRUST_MS，
+ * 就地认为"车真的偏到那边去了"，这时纠偏可以突破上面那道反向上限、
+ * 甚至接管转向（见 5'' 的注释）。 */
+#define MAP_POS_SIDE_MIN     40
+#define MAP_CP_TRUST_MS      250U
+#define MAP_CP_TAKEOVER_POS  75   /* 偏得够狠：|pos| ≥ 75 */
 
 /* ---------- 丢线搜索：照抄 line_track.c:776-819（2026-11-25 第5版）----------
  * 光电模式已经实车跑通的找线逻辑，混合模式原样搬过来：
@@ -412,6 +418,9 @@ static uint8_t  s_assist;              /* 1 = 当前在用户指定的光电辅�
  * 不能用 s_lost_ms / s_lost_mm —— 那两个在弯道/拉直段里是冻结的
  * （故意不累计，否则 1m 连续弯会被判停车），拿来做纠偏力度只会恒为 0。 */
 static uint16_t s_blind_ms;
+/* 读数可信度：|pos| 明显偏向同一侧持续了多久（用来决定能不能突破反向上限） */
+static int8_t   s_pos_sign;
+static uint16_t s_pos_same_ms;
 static float    s_cp_fix;              /* 相切点这一拍补了多少（诊断） */
 /* ---- 丢线搜索（照抄 line_track.c 的 s_search_dir / s_search_flip）---- */
 static int8_t   s_search_dir;           /* 0 = 没在搜索；+1 往右 / -1 往左 */
@@ -1287,6 +1296,8 @@ void Map_RunStop(void)
     s_pos_ctrl = 0;
     s_cp_latch = 0U;
     s_cp_latch_ms = 0U;
+    s_pos_sign = 0;
+    s_pos_same_ms = 0U;
     s_search_dir = 0;
     s_search_flip = 0U;
     s_search_lock = 0U;
@@ -1531,6 +1542,26 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             s_false_ms = 0U;
             s_false_lost = 0U;
             s_gap_ms = MAP_GAP_MS;
+            /* 同侧持续计时：|pos| 够大而且方向没变才算"车真的偏到那边"。
+             * pos 在 0/±25/±50/±100 之间跳时会被清零，不会误判。 */
+            if ((photo->pos >= (int16_t)MAP_POS_SIDE_MIN) ||
+                (photo->pos <= -(int16_t)MAP_POS_SIDE_MIN)) {
+                int8_t sg = (photo->pos > 0) ? (int8_t)1 : (int8_t)-1;
+
+                if (sg == s_pos_sign) {
+                    if (s_pos_same_ms < (uint16_t)(60000U - (uint16_t)dt)) {
+                        s_pos_same_ms = (uint16_t)(s_pos_same_ms + (uint16_t)dt);
+                    } else {
+                        s_pos_same_ms = 60000U;
+                    }
+                } else {
+                    s_pos_sign = sg;
+                    s_pos_same_ms = (uint16_t)dt;
+                }
+            } else {
+                s_pos_sign = 0;
+                s_pos_same_ms = 0U;
+            }
         } else if (s_gap_ms > (uint16_t)dt) {
             s_gap_ms = (uint16_t)(s_gap_ms - (uint16_t)dt);
         } else {
@@ -2191,25 +2222,49 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                  * 实测 WP=5：STF=-4.9（要左转）而 CPF=+5.0，净转向只剩 -1.9；
                  * WP=7：STF=-6.5 被抵到 -3.2。用户看到的就是
                  * "M01~M02 该左转却没转"、"M15~M16 该转不转、到 M16 才转"。
-                 * 光电只有 5 个开关量的横向信息，不该有权把一个弯的转向掐掉一半。
-                 * 允许同向加力，反向最多抵掉 40%。 */
+                 * 允许同向加力，反向最多抵掉 40%。
+                 *
+                 * ⚠ 2026-11-25 加【可信度豁免】：这个上限会把"车真的偏到线外"
+                 * 也一起压掉。实测 19:46 日志，L02~L01（环岛内偏内）：
+                 *   WP=328 POS=+100 STF=-4.4 CPF=+2.3 → ST=-3.4（还在往内转）
+                 *   WP=329 POS=+100 STF=-3.3 CPF=+2.0 → ST=-3.1
+                 * 用户："L01 到 L02 开始偏内，却没有向外纠偏"。原因就是
+                 * 地图要的 -4.4 加上限幅后的 +2.0，净转向仍然是负的（往内）。
+                 * 所以：只要读数【持续同侧】够久、而且偏得够狠，就不吃这道上限，
+                 * 并且改为由纠偏【接管】转向 —— 否则 STF+4.0 永远抵不过一个
+                 * -4.4 的弯，车只会被拉直、不会往外走。 */
                 {
-                    float sm = (steer < 0.0f) ? -steer : steer;
-                    float lim = MAP_CP_OPPOSE_FRAC * sm;
+                    uint8_t trust = ((s_pos_same_ms >= MAP_CP_TRUST_MS) &&
+                                     ((s_pos_ctrl >= (int16_t)MAP_CP_TAKEOVER_POS) ||
+                                      (s_pos_ctrl <= -(int16_t)MAP_CP_TAKEOVER_POS)))
+                                    ? 1U : 0U;
+                    float steer_map = steer;
 
-                    if (lim < MAP_CP_OPPOSE_MIN) {
-                        lim = MAP_CP_OPPOSE_MIN;
-                    }
-                    if (((s_cp_fix > 0.0f) && (steer < 0.0f)) ||
-                        ((s_cp_fix < 0.0f) && (steer > 0.0f))) {
-                        if (s_cp_fix > lim) {
-                            s_cp_fix = lim;
-                        } else if (s_cp_fix < -lim) {
-                            s_cp_fix = -lim;
+                    if (trust == 0U) {
+                        float sm = (steer < 0.0f) ? -steer : steer;
+                        float lim = MAP_CP_OPPOSE_FRAC * sm;
+
+                        if (lim < MAP_CP_OPPOSE_MIN) {
+                            lim = MAP_CP_OPPOSE_MIN;
+                        }
+                        if (((s_cp_fix > 0.0f) && (steer < 0.0f)) ||
+                            ((s_cp_fix < 0.0f) && (steer > 0.0f))) {
+                            if (s_cp_fix > lim) {
+                                s_cp_fix = lim;
+                            } else if (s_cp_fix < -lim) {
+                                s_cp_fix = -lim;
+                            }
                         }
                     }
+                    if ((trust != 0U) &&
+                        ((s_cp_fix > 0.0f) != (steer_map > 0.0f))) {
+                        /* 读数可信 + 偏得狠 + 和地图转向相反 → 纠偏接管，
+                         * 不再"贴"在地图的弯上求和（求和永远回不了正）。 */
+                        steer = s_cp_fix;
+                    } else {
+                        steer = steer_map + s_cp_fix;
+                    }
                 }
-                steer += s_cp_fix;
             }
 
             /* ---------- 5'''. 丢线搜索（照抄 line_track.c:776-819）----------
@@ -2305,10 +2360,15 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
 
             if (s_search_dir != 0) {
                 /* 接管：整个换掉地图的转向（含 yaw 阻尼和光电项）。
-                 * 但接管有三条约束，避免"搜索把地图的弯搜没了"：
-                 *   · 同向   → 取两者较大的，地图的弯不许被削弱；
-                 *   · 反向且地图正在大转弯 → 用地图的方向（这段本来就要转）；
-                 *   · 反向且地图近似直行   → 用搜索方向（这才是真的在找线）。 */
+                 * 只留一条约束 —— 同向时取两者较大的，免得"地图的弯被搜没了"
+                 * （2026-11-25-17:53 WP=107 STF=+6.5 被搜成 +4.0 就是这个问题）。
+                 *
+                 * ⚠ 2026-11-25 删掉了"反向且地图正在大转弯 → 用地图的方向"那一条：
+                 * 实测 19:46 日志 WP=331（L02~L01 环岛内偏内）：
+                 *   SD=+1（线在右边，该往外打）但 STF=-4.9 → 被这条规则翻成 -8.0
+                 *   → 车被搜着往【内】打，用户看到的正是"偏内却没有向外纠偏"。
+                 * 搜索的方向来自最后读到的线在哪边，那是直接观测；地图在环岛里
+                 * 只知道平滑线，而平滑线本来就在黑带内侧。反向时以搜索为准。 */
                 float amp = (s_search_dir > 0) ? MAP_SEARCH_AMP : -MAP_SEARCH_AMP;
                 float sm = (steer < 0.0f) ? -steer : steer;
 
@@ -2316,10 +2376,8 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                     float am = (amp < 0.0f) ? -amp : amp;
 
                     if (sm > am) {
-                        amp = steer;
+                        amp = steer;         /* 同向：不许削弱地图的弯 */
                     }
-                } else if (sm > MAP_SEARCH_MAP_MIN) {
-                    amp = (steer > 0.0f) ? MAP_SEARCH_AMP : -MAP_SEARCH_AMP;
                 }
                 steer = amp;
                 s_cp_fix = steer;

@@ -1560,6 +1560,70 @@ static void test_latch_and_corner_search(void)
     puts("PASS: correction latch outlives its zone; corner losses do start a search");
 }
 
+/* 读数持续同侧时，纠偏要能突破"反向上限"并接管转向（2026-11-25）。
+ *
+ * 实测 19:46 日志 L02~L01（环岛内偏内）：
+ *   WP=328 POS=+100 STF=-4.4 CPF=+2.3 → ST=-3.4（还在往内转）
+ *   WP=329 POS=+100 STF=-3.3 CPF=+2.0 → ST=-3.1
+ * 用户："L01 到 L02 开始偏内，却没有向外纠偏"。
+ * 原因是地图要的 -4.4 加上限幅后的 +2.0，净转向仍然是负的；
+ * 而且再丢线时搜索方向也会被"用地图方向"那条规则翻成往内。
+ *
+ * 现在：|pos|≥75 且同侧连续 250ms → 纠偏不吃反向上限、并在反向时接管转向；
+ * 搜索也不再被地图的弯反向覆盖。 */
+static void test_trusted_correction_takes_over(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+    uint32_t t = 0U;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;
+    g_params.map_oscale = 1.0f;
+    g_params.map_speed = 6.0f;
+    g_params.map_speed_min = 3.0f;
+    g_params.map_ld_mm = 180.0f;
+    g_params.map_kpos = 0.05f;
+    g_params.map_kpos_d = 0.0f;
+    g_params.map_khd = 0.0f;
+    g_params.map_kyaw = 0.0f;
+    g_params.map_kff = 1.0f;
+    g_params.map_dif = 2.5f;
+    g_params.map_cpk = 0.05f;
+
+    Map_Init();
+    Map_SetTrack(0U);
+    /* WP328 附近，路径朝 +y；故意把车摆到路径右侧 60mm，
+     * 让纯跟踪要求左转（往内），和 pos=+100（线在右，该往外）正好相反。 */
+    Map_SetPose(1700, 1586, 90.0f);
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+
+    photo.lost = 0U;
+    photo.pos = 100;                     /* 线在右边 = 车偏内，该往外（右）打 */
+    for (uint32_t i = 0U; i < 60U; ++i) {
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    m = Map_Get();
+    assert(m->rev == 0U);
+    assert(m->steer_ff < -1.0f);         /* 地图确实想往左（往内）转 */
+    assert(m->cp_fix > 3.9f);            /* 纠偏不再被压成 2.0 */
+    assert(m->steer > 0.5f);             /* 接管：真往外（右）打 */
+
+    /* 再丢线：搜索方向必须保持 +1（往右），不能被地图的弯翻成往左 */
+    photo.lost = 1U;
+    for (uint32_t i = 0U; i < 40U; ++i) {
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    m = Map_Get();
+    assert(m->search_dir == 1);
+    assert(m->steer > 7.4f);   /* 被差速限幅卡到 3.0x2.5=7.5 */
+    puts("PASS: a sustained one-sided reading overrides the opposition cap and takes over");
+}
+
 /* 顺时针跑（SRV=1）时，离线表必须用【正序下标】查。
  *
  * 老 bug：顺时针时 s_st.wp 是倒序空间的下标，直接当数组下标查
@@ -2055,6 +2119,7 @@ int main(void)
     test_false_lost_extrapolate();
     test_latch_and_corner_search();
     test_reversed_zone_lookup();
+    test_trusted_correction_takes_over();
     test_hybrid_steer_cap();
     test_landmark_classification();
     test_map_landmark_fix();
