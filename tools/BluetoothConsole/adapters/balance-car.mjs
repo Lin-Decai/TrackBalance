@@ -191,20 +191,21 @@ async function readStatus(api) {
           ? "看得到线"
           : "丢线 " + Math.round(Number(map.LS)) + " mm"
             + (Number(map.LS) >= 1000 ? "（超 1m，已停车）" : "（按地图继续找）")),
-      /* 丢线找线（2026-11-25 第2版）：只要在闭环段/辅助区，丢线就必须有修正。
-       * BL = 连续全白毫秒数，CPF = 这一拍补了多少 counts/10ms。
-       * 上一版 800ms 之后 CPF 归零，日志里几乎全程 0.0 —— 看不出在找线。 */
+      /* 丢线找线（2026-11-25 第5版，照抄 line_track 的搜索）：
+       * BL = 连续全白毫秒数，CPF = 这一拍的转向量 counts/10ms。
+       * 看得到线 → CPF 是按偏差的比例修正（≤±2.0）；
+       * 全白 → CPF 是搜索接管后的固定差速（±4.0），符号就是搜索方向。 */
       mapFindText: (map.BL === undefined || map.CPF === undefined)
         ? "—（固件不支持）"
         : (Number(map.BL) <= 0
           ? (Number(map.CPF) === 0
             ? "看得到线，不需要修正"
             : "看得到线，按偏差修正 " + Number(map.CPF).toFixed(1))
-          : "丢线 " + Math.round(Number(map.BL)) + " ms → 找线修正 "
-            + Number(map.CPF).toFixed(1)
-            + (Number(map.CPF) === 0
-              ? "（没在纠偏区，或丢线瞬间线正好在正中）"
-              : " counts")),
+          : (Number(map.CPF) === 0
+            ? "丢线 " + Math.round(Number(map.BL)) + " ms（不在此区纠偏，或找满 8s 已交回地图）"
+            : "丢线 " + Math.round(Number(map.BL)) + " ms → 找线接管，往"
+              + (Number(map.CPF) > 0 ? "右" : "左") + "打 "
+              + Math.abs(Number(map.CPF)).toFixed(1))),
       mapCalibText: (map.CAL === undefined || Number(map.CAL) <= 0)
         ? "还没跑完过一圈"
         : Number(map.CAL).toFixed(3) + (Math.abs(Number(map.CAL) - 1) < 0.01

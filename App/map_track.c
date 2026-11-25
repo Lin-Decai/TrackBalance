@@ -252,23 +252,6 @@ static float cos_deg(float d)
  * 两个环岛被连续覆盖。 */
 #define MAP_CP_WIN       8U
 #define MAP_CP_DEAD      12     /* |pos| 小于这个算 00100，不干预 */
-/* 连续全白多久之后开始"按最后读数找线"。
- * ⚠ 2026-11-25 第2版：400 → 120（= 探头间隙 MAP_GAP_MS）。
- * 上一版 120~400ms 之间什么都不做，而实测丢线大多只有两三百毫秒，
- * 正好整段落在这个空档里 —— 用户看到的就是"丢线了没有任何纠偏"。 */
-#define MAP_CP_BLIND_MS 120U
-/* 力度从 1.0 线性淡到 MAP_CP_BLIND_FLOOR 的时刻。
- * ⚠ 上一版是淡到 0：800ms 之后【一点纠偏都没有】，而实车日志里
- * CPF 全程 0.0、只有极少数几拍冒出 ±5.0，绝大多数丢线都在"什么都不做"。
- * 现在淡到保底并【保持】，只要还在丢线就一直有可见的纠偏。 */
-#define MAP_CP_BLIND_DECAY_MS 800U
-#define MAP_CP_BLIND_FLOOR 0.5f   /* 长期丢线时的保底力度（相对满额，不归零） */
-/* 找线时 |pos| 的下限：01000/00010 只有 ±25，扣掉死区后 cpk*25*0.5 只剩
- * 0.6 counts（限幅 10.8 的 5%），肉眼和日志都看不见。统一按 40 出力。 */
-#define MAP_CP_BLIND_POS   40.0f
-/* |steer| 大于这个才认为"回路径的方向是明确的"。
- * 全白又刚好在正中丢线时，sign(steer)（= 回路径方向）是唯一有依据的方向。 */
-#define MAP_CP_DIR_MIN     1.0f
 
 /* ---------- 纠偏的两道上限（2026-11-25 第3版）----------
  * 实测 15:11 日志：M_CPK=0.05 时一个离散的 POS=±100 就给 ±5.0，
@@ -281,12 +264,21 @@ static float cos_deg(float d)
 #define MAP_CP_OPPOSE_FRAC 0.4f   /* 与地图转向相反时，最多抵掉 |steer| 的这么多 */
 #define MAP_CP_OPPOSE_MIN  1.0f   /* 但至少留这个反向权限（直道上 steer≈0 时仍能纠） */
 
-/* ---------- 长丢线左右扫线 ----------
- * 实测丢了 16~23 秒还在按地图跑，用户完全看不到"找回线"的动作。
- * 超过 MAP_CP_SWEEP_MS_ON 之后，"最后读数"已经过期，改成主动左右扫。 */
-#define MAP_CP_SWEEP_MS_ON 1500U  /* 丢线这么久之后开始扫 */
-#define MAP_CP_SWEEP_MS    1000U  /* 每个方向持续多久 */
-#define MAP_CP_SWEEP_AMP   2.0f   /* 扫线幅度 counts/10ms（≈ 满速 3.3 的 60%） */
+/* ---------- 丢线搜索：照抄 line_track.c:776-819（2026-11-25 第5版）----------
+ * 光电模式已经实车跑通的找线逻辑，混合模式原样搬过来：
+ *   方向   = 丢线前最后一帧的 pos（pos>0 线在右 → 往右找；≤死区时默认往右）
+ *   转向   = 【接管】地图转向，固定大差速一直朝那个方向转（画一个圆）
+ *   翻向   = 以进入搜索那一刻的推算航向为基准，转够 80°/135° 翻【一次】
+ *   结束   = 看到线就交回地图；8s 还找不到也交回地图（不停车，用户要求）
+ * 为什么"一直朝一边转"能找到线：转弯半径只由差速决定，车会沿同一条圆走，
+ * 圆的整个周长都会被扫过一遍；万一方向判反，翻一次向再扫一遍。 */
+#define MAP_SEARCH_ON_MS      120U   /* = 探头间隙：一过间隙就开始找 */
+#define MAP_SEARCH_AMP        4.0f   /* 搜索差速 counts/10ms。光电模式是 28
+                                      * （约 3.5×base），这里受差速限幅约束，
+                                      * 4.0 在 SP=3.3 时能画 R≈70mm 的圆。 */
+#define MAP_SEARCH_FLIP_GENTLE 80.0f /* 普通弯：转过 80° 翻向 */
+#define MAP_SEARCH_FLIP_SHARP  135.0f/* 尖角/直角：转过 135° 翻向 */
+#define MAP_SEARCH_TIMEOUT_MS 8000U  /* 找这么久还看不到线 → 交回地图 */
 
 /* 地标类型，和 kFullLm 的第三列对应，也用于 map_landmark_kind 的返回值 */
 #define MAP_LM_CROSS       1U   /* 十字：4~5 路全压 */
@@ -380,6 +372,13 @@ static uint8_t  s_assist;              /* 1 = 当前在用户指定的光电辅�
  * （故意不累计，否则 1m 连续弯会被判停车），拿来做纠偏力度只会恒为 0。 */
 static uint16_t s_blind_ms;
 static float    s_cp_fix;              /* 相切点这一拍补了多少（诊断） */
+/* ---- 丢线搜索（照抄 line_track.c 的 s_search_dir / s_search_flip）---- */
+static int8_t   s_search_dir;           /* 0 = 没在搜索；+1 往右 / -1 往左 */
+static uint8_t  s_search_flip;          /* 1 = 本次搜索已经翻过一次方向 */
+static uint8_t  s_search_lock;          /* 1 = 本次搜索超时过，看到线之前不再找 */
+static float    s_search_hd;            /* 进入搜索那一刻的推算航向（°） */
+static float    s_search_deg;           /* 本次搜索的翻向阈值（°） */
+static uint16_t s_search_ms;            /* 本次搜索已经持续多少 ms */
 static uint8_t  s_photo_ctrl;          /* 1 = 本拍不在弯道里，光电可以参与控制 */
 static uint8_t  s_photo_ctrl_prev;
 static uint8_t  s_dskip;                /* 1 = 这一拍跳过光电 D 项 */
@@ -1152,6 +1151,12 @@ void Map_RunStop(void)
     s_cp_fix = 0.0f;
     s_seeing = 0U;
     s_blind_ms = 0U;
+    s_search_dir = 0;
+    s_search_flip = 0U;
+    s_search_lock = 0U;
+    s_search_hd = 0.0f;
+    s_search_deg = MAP_SEARCH_FLIP_GENTLE;
+    s_search_ms = 0U;
 }
 
 uint8_t Map_IsRunning(void)
@@ -1931,17 +1936,16 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 s_st.pos_meas = (float)s_pos_hold;
             }
             if (g_params.map_cpk > 0.0f) {
-                float e = 0.0f;
-                uint8_t sweep = 0U;   /* 1 = 本拍走的是"左右扫线"，不吃反向上限 */
-
                 if (s_seeing != 0U) {
                     /* 看得到线：只在【光电辅助区 / 相切点窗口】里按偏差成比例修正。
                      * 其余路段一律不动 —— 仍然是纯预建图开环。 */
                     if ((s_cp_win != 0U) || (s_assist != 0U)) {
-                        e = (float)s_pos_hold;
+                        float e = (float)s_pos_hold;
+
                         if ((e > -(float)MAP_CP_DEAD) && (e < (float)MAP_CP_DEAD)) {
                             e = 0.0f;      /* 00100：跑得好，不干预 */
                         }
+                        s_cp_fix = g_params.map_cpk * e;
                     }
                 } else if (s_gap_ms > 0U) {
                     /* 探头间隙（黑带落在两个探头之间，120ms 以内）：沿用最后读数。
@@ -1950,77 +1954,10 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                      * pos 满偏时 0.05+0.05 = 0.10×100 = 10 counts，
                      * 直接吃满差速限幅（10.8）—— 一丢线就甩头。 */
                     if ((s_cp_win != 0U) || (s_assist != 0U)) {
-                        e = (float)s_pos_hold;
-                    }
-                } else if (corr_zone != 0U) {
-                    /* ---------- 全白时"找线"（2026-11-25 第2版）----------
-                     * 用户要求：只要在闭环段/辅助区，【只要丢线就必须有纠偏动作】。
-                     *
-                     * 上一版为什么不满足：三个漏洞叠在一起，
-                     *   ① 丢线 120~400ms 之间 e 恒为 0（空档）；
-                     *   ② 800ms 之后 mag 衰减到 0，而实车丢线动辄 1 秒以上；
-                     *   ③ 丢线那一刻 |pos_hold| 落在死区里时 e = 0。
-                     * 结果就是日志里 CPF 几乎全程 0.0 —— 用户看到的"丢线不纠"。
-                     *
-                     * 方向（按可信度从高到低）：
-                     *   ① |pos_hold| >= 死区：线刚才在哪边就往哪边找。这是
-                     *      "上下文"，也是唯一直接观测到的信息；
-                     *   ② 刚好在正中丢线：没有任何左右信息。此时用 sign(steer)
-                     *      —— pure pursuit 已经在往路径回打，方向就是"回路径"，
-                     *      给它加大力度就是最合理的找线动作（不另造方向）。
-                     * 力度：满额保持到 MAP_CP_BLIND_MS，线性淡到
-                     *      MAP_CP_BLIND_FLOOR 后【保持不归零】。 */
-                    float mag;
-                    float ap = (float)s_pos_hold;
-
-                    if (s_blind_ms <= MAP_CP_BLIND_MS) {
-                        mag = 1.0f;
-                    } else if (s_blind_ms >= MAP_CP_BLIND_DECAY_MS) {
-                        mag = MAP_CP_BLIND_FLOOR;
-                    } else {
-                        mag = 1.0f - ((1.0f - MAP_CP_BLIND_FLOOR)
-                                      * ((float)(s_blind_ms - MAP_CP_BLIND_MS)
-                                         / (float)(MAP_CP_BLIND_DECAY_MS
-                                                   - MAP_CP_BLIND_MS)));
-                    }
-
-                    if (s_blind_ms >= MAP_CP_SWEEP_MS_ON) {
-                        /* ---------- 长丢线：左右扫线（2026-11-25 第3版）----------
-                         * "最后读数"是有保鲜期的。实测 WP=114~118：
-                         * 路径从 -6.5（左转）翻到 +6.5（右转）只用 200mm，
-                         * 而 POS 还是 4 秒前那个 -100，CPF=-2.5 在往反方向拽。
-                         * 超过 1.5s 之后这份读数已经不能代表车现在的位置。
-                         *
-                         * 用户要看的是"丢线找回的动作"，那就真的去扫：
-                         * 每 MAP_CP_SWEEP_MS 换一次方向，先朝最后看到线的那边扫。 */
-                        uint32_t ph = (uint32_t)(s_blind_ms - MAP_CP_SWEEP_MS_ON)
-                                      / MAP_CP_SWEEP_MS;
-                        float dir = (((ph & 1U) == 0U) ? 1.0f : -1.0f);
-
-                        if (s_pos_hold < -(int16_t)MAP_CP_DEAD) {
-                            dir = -dir;      /* 先往最后看到线的那一边 */
-                        }
-                        s_cp_fix = dir * MAP_CP_SWEEP_AMP;
-                        sweep = 1U;
-                        e = 0.0f;
-                    }
-
-                    if (sweep != 0U) {
-                        /* 扫线自带方向和幅度，不再走下面那套 */
-                    } else if (ap > (float)MAP_CP_DEAD) {
-                        /* 偏得小（±25）也按 ±40 出力，否则看不见 */
-                        e = ((ap < MAP_CP_BLIND_POS) ? MAP_CP_BLIND_POS : ap) * mag;
-                    } else if (ap < -(float)MAP_CP_DEAD) {
-                        e = ((ap > -MAP_CP_BLIND_POS) ? -MAP_CP_BLIND_POS : ap) * mag;
-                    } else if (steer > MAP_CP_DIR_MIN) {
-                        e = MAP_CP_BLIND_POS * 0.6f * mag;
-                    } else if (steer < -MAP_CP_DIR_MIN) {
-                        e = -MAP_CP_BLIND_POS * 0.6f * mag;
+                        s_cp_fix = g_params.map_cpk * (float)s_pos_hold;
                     }
                 }
-                if (sweep == 0U) {
-                    s_cp_fix = g_params.map_cpk * e;
-                }
+                /* 全白超过探头间隙之后不再给比例项 —— 交给 5''' 的搜索接管。 */
                 /* ---------- 上限①：绝对值 ----------
                  * 五路光电是 5 个离散值（-100/-50/0/+50/+100），
                  * M_CPK=0.05 时满偏 CPF = ±5.0，而差速限幅只有 ±10.8 ——
@@ -2036,7 +1973,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                  * "M01~M02 该左转却没转"、"M15~M16 该转不转、到 M16 才转"。
                  * 光电只有 5 个开关量的横向信息，不该有权把一个弯的转向掐掉一半。
                  * 允许同向加力，反向最多抵掉 40%。 */
-                if (sweep == 0U) {
+                {
                     float sm = (steer < 0.0f) ? -steer : steer;
                     float lim = MAP_CP_OPPOSE_FRAC * sm;
 
@@ -2053,6 +1990,76 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                     }
                 }
                 steer += s_cp_fix;
+            }
+
+            /* ---------- 5'''. 丢线搜索（照抄 line_track.c:776-819）----------
+             * 与上面那段的职责区分：
+             *   · 看得到线 / 探头间隙  → 5'' 的比例项（按 |pos| 出力）
+             *   · 真全白              → 这里，接管转向，朝"最后看到线的那一侧"
+             *                            用固定大差速一直转，转头够角度翻一次
+             * 用户在 2026-11-25 明确要求："搜索期间接管地图转向，
+             * 找到线且回正后返回地图模式，翻向判据和光电模式一致"。 */
+            if (corr_zone == 0U) {
+                /* 出了纠偏区：搜索作废，交回地图（lock 不清，等看到线再说） */
+                s_search_dir = 0;
+                s_search_flip = 0U;
+                s_search_ms = 0U;
+            } else if (s_seeing != 0U) {
+                /* 看到线 → 搜索结束，下一拍就自动回地图模式。
+                 * s_photo_ok 在 1.5 已经置 1，闭环/纯跟踪各自接回去。 */
+                s_search_dir = 0;
+                s_search_flip = 0U;
+                s_search_lock = 0U;
+                s_search_ms = 0U;
+            } else if (s_gap_ms > 0U) {
+                /* 探头间隙里不算丢线，不启动搜索 */
+            } else if (s_search_lock != 0U) {
+                /* 上一次已经找过 8 秒还没找到：这次先用地图跑，等真看到线再解锁 */
+            } else if (s_search_dir == 0) {
+                if (s_blind_ms >= MAP_SEARCH_ON_MS) {
+                    /* 方向 = 丢线前最后一帧的 pos（用户原话：
+                     * "最后一帧是 10000 说明得往左找线"）。
+                     * 落在死区里（正中丢线）就和光电模式一样默认往右。 */
+                    s_search_dir = (s_pos_hold > (int16_t)MAP_CP_DEAD) ? (int8_t)1
+                                 : ((s_pos_hold < -(int16_t)MAP_CP_DEAD) ? (int8_t)-1
+                                                                         : (int8_t)1);
+                    s_search_flip = 0U;
+                    s_search_hd = s_hd;
+                    s_search_ms = 0U;
+                    s_search_deg = (s_seg_corner != 0U) ? MAP_SEARCH_FLIP_SHARP
+                                                        : MAP_SEARCH_FLIP_GENTLE;
+                }
+            } else {
+                float d;
+
+                if (s_search_ms < (uint16_t)(60000U - dt)) {
+                    s_search_ms = (uint16_t)(s_search_ms + dt);
+                } else {
+                    s_search_ms = 60000U;
+                }
+                d = s_hd - s_search_hd;
+                if (d < 0.0f) {
+                    d = -d;
+                }
+                /* 只翻一次：翻过去之后就一直朝那边扫，直到找到线或超时。
+                 * 反复翻只会让车在找不到线时来回打转（line_track 的注释结论）。 */
+                if ((s_search_flip == 0U) && (d >= s_search_deg)) {
+                    s_search_dir = (int8_t)(-s_search_dir);
+                    s_search_flip = 1U;
+                }
+                if (s_search_ms >= MAP_SEARCH_TIMEOUT_MS) {
+                    /* 8 秒还没扫到：交回地图。不停车 —— 用户要求
+                     * "偏了也不要触发保护不跑"。lock 住，防止每拍重开。 */
+                    s_search_dir = 0;
+                    s_search_lock = 1U;
+                }
+            }
+
+            if (s_search_dir != 0) {
+                /* 接管：整个换掉地图的转向（含 yaw 阻尼和光电项）。
+                 * 搜索期间唯一的任务是把这个方向的线扫回视野。 */
+                steer = (s_search_dir > 0) ? MAP_SEARCH_AMP : -MAP_SEARCH_AMP;
+                s_cp_fix = steer;
             }
 
             /* ---------- 发车速度斜坡 ----------

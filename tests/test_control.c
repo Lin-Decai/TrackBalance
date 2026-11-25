@@ -1208,23 +1208,23 @@ static void test_hybrid_lost_line(void)
     puts("PASS: hybrid lost-line derates then stops after 1m of odometry");
 }
 
-/* 闭环段丢线必须一直有纠偏（2026-11-25 用户要求）。
+/* 闭环段丢线搜索（照抄 line_track.c 的找线，2026-11-25 用户要求）。
  *
- * 上一版的三个漏洞，任何一条都足以让 CPF 恒为 0：
- *   ① 丢线 120~400ms 之间不动作；
- *   ② 800ms 之后力度衰减到 0；
- *   ③ 丢线瞬间 |pos| 在死区里就输出 0。
- * 实车日志里 CPF 几乎全程 0.0，就是这三条的合计结果。
- * 这里逐段核对：刚丢线、丢线 1 秒、丢线 3 秒，都必须有同号、可见的 cp_fix。 */
-static void test_hybrid_lost_line_corrects(void)
+ * 核对四件事：
+ *   ① 一过探头间隙(120ms)就接管转向，方向 = 丢线前最后一帧的 pos；
+ *   ② 搜索期间地图转向被【替换】掉，steer 恰好等于 ±MAP_SEARCH_AMP；
+ *   ③ 转头转够翻向阈值后翻【一次】，之后不再翻；
+ *   ④ 8 秒还找不到 → 交回地图，而且不会每拍重开。 */
+static void test_lost_line_search(void)
 {
     PhotoState photo = {0};
     EncoderState enc = {0};
     const MapStatus *m;
-    float at_120ms = 0.0f;
-    float at_400ms = 0.0f;
-    float at_1s = 0.0f;
-    float at_3s = 0.0f;
+    float at_200ms = 0.0f;
+    float at_2s = 0.0f;
+    float at_10s = 0.0f;
+    float at_13s = 0.0f;
+    float steer_at_200ms = 0.0f;
     float prev_cp = 0.0f;
     uint8_t flips = 0U;
 
@@ -1251,38 +1251,37 @@ static void test_hybrid_lost_line_corrects(void)
     Map_SetMode(MAP_HYBRID);
     assert(Map_RunStart() == 0U);
 
-    /* 先把发车斜坡走完，同时让"最后读数"= +60（线在右侧）。
-     * 编码器一直是 0：位姿不动，所以 steer 前馈≈0，
-     * cp_fix 只能来自"按最后读数找线"这一条。 */
+    /* 丢掉线之前：线一直在右侧（pos=+60），顺便跑完发车斜坡。
+     * 编码器一直是 0：位姿不动，地图自己算出来的 steer 前馈≈0，
+     * 所以能干净地看出"搜索接管"把它整个换掉了。 */
     photo.lost = 0U;
     photo.pos = 60;
     for (uint32_t i = 1U; i <= 80U; ++i) {
         Map_Step(&photo, &enc, 0.0f, i * 10U);
     }
 
-    photo.lost = 1U;                     /* 从这里开始全白 */
-    for (uint32_t i = 1U; i <= 400U; ++i) {
+    /* 全白，同时车在以 100°/s 逆时针转（s_hd 用陀螺积分） */
+    photo.lost = 1U;
+    for (uint32_t i = 1U; i <= 1300U; ++i) {
         float cp;
 
-        Map_Step(&photo, &enc, 0.0f, 800U + (i * 10U));
+        Map_Step(&photo, &enc, 100.0f, 800U + (i * 10U));
         m = Map_Get();
         cp = m->cp_fix;
-        if (i == 14U) {
-            /* 丢线 140ms：刚过探头间隙。上一版 120~400ms 之间这里是 0。 */
-            at_120ms = cp;
+        if (i == 20U) {                  /* 200ms：搜索刚起来 */
+            at_200ms = cp;
+            steer_at_200ms = m->steer;
         }
-        if (i == 40U) {
-            /* 400ms：衰减中，但仍被绝对值上限兜住 */
-            at_400ms = cp;
+        if (i == 200U) {                 /* 2s：已经转过 80° 以上，翻向 */
+            at_2s = cp;
         }
-        if (i == 100U) {                 /* 1s：保底力度 */
-            at_1s = cp;
+        if (i == 1000U) {                /* 10s：超过 8s 超时，交回地图 */
+            at_10s = cp;
         }
-        if (i == 300U) {                 /* 3s：已经在左右扫线 */
-            at_3s = cp;
+        if (i == 1300U) {                /* 13s：lock 住，不许重开 */
+            at_13s = cp;
         }
-        /* 1.5s 之后是左右扫线：方向必须真的在换，不能一直一个方向 */
-        if (i >= 160U) {
+        if ((i >= 20U) && (i <= 900U)) {
             if ((prev_cp != 0.0f) && (cp != 0.0f) &&
                 ((cp > 0.0f) != (prev_cp > 0.0f))) {
                 ++flips;
@@ -1290,17 +1289,18 @@ static void test_hybrid_lost_line_corrects(void)
             prev_cp = cp;
         }
     }
-    m = Map_Get();
-    assert(m->blind_ms > 3000U);
-    /* 140ms/400ms 都顶到绝对值上限；1s 衰减到保底；三处都必须是正（线在右） */
-    assert(at_120ms > 1.9f);
-    assert(at_400ms > 1.9f);
-    assert(at_1s > 1.4f);
-    assert(at_1s < at_120ms);            /* 淡出了，但不是淡到 0 */
-    /* 1.5s 之后换成左右扫线：3 秒里有正有负 */
-    assert(at_3s != 0.0f);
-    assert(flips >= 2U);
-    puts("PASS: lost line keeps a visible cp_fix, then sweeps left/right to hunt");
+    /* ① 方向 = 丢线前最后一帧（线在右 → 往右搜），一过间隙立刻有动作 */
+    assert(at_200ms > 3.9f);
+    /* ② 接管：不是叠加，而是整个替换成搜索差速 */
+    assert(fabsf(steer_at_200ms) < 4.001f);
+    assert(fabsf(steer_at_200ms) > 3.999f);
+    /* ③ 转过 80° 翻一次 → 变成往左 */
+    assert(at_2s < -3.9f);
+    assert(flips == 1U);
+    /* ④ 8s 超时交回地图，并且不会每拍重开 */
+    nearf(at_10s, 0.0f);
+    nearf(at_13s, 0.0f);
+    puts("PASS: lost line hands over to a line_track-style search, then back to the map");
 }
 
 /* 纠偏的两道上限（2026-11-25 第3版）。
@@ -1716,7 +1716,7 @@ int main(void)
     test_hybrid_control();
     test_map_zone_splits_mode();
     test_hybrid_lost_line();
-    test_hybrid_lost_line_corrects();
+    test_lost_line_search();
     test_cp_fix_caps();
     test_hybrid_steer_cap();
     test_landmark_classification();
