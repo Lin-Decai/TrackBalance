@@ -590,8 +590,6 @@ static void test_map_track(void)
             Map_Step(&phy, &enc, 0.0f, 3000U + (k * 10U));
         }
         m = Map_Get();
-        printf("DBG open y=%.4f mode=%u ycorr=%.4f\n",
-               (double)m->y_mm, (unsigned)m->mode, (double)m->pose_corr);
         nearf(m->y_mm, 0.0f);              /* 纯开环不能被光电拖动 */
     }
 
@@ -1466,6 +1464,102 @@ static void test_cp_fix_caps(void)
     puts("PASS: cp_fix never exceeds +/-4.0 counts even with pos saturated");
 }
 
+/* 两个 2026-11-25 用户要求的回归：
+ *
+ * ① 【动作锁存】在相切点/辅助区里开始的纠偏，车开出那个区段也要做完。
+ *    以前是每拍按当前区段重新判断，一离开触发区就归零 ——
+ *    用户："在纠偏点执行的动作，过了这一点即使没做完也不做了？"
+ *
+ * ② 【弯道里丢线必须能搜索】纯弯道（ZB=2、不在相切点窗口、不是辅助区）
+ *    以前 corr_zone=0，丢线后一脚舵都不打（日志 WP=91 BL=5991 SW=711：
+ *    全白 6 秒，搜索只开始了 0.7 秒）。 */
+static void test_latch_and_corner_search(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+    uint32_t t;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;
+    g_params.map_oscale = 1.0f;
+    g_params.map_speed = 6.0f;
+    g_params.map_speed_min = 3.0f;
+    g_params.map_ld_mm = 180.0f;
+    g_params.map_kpos = 0.05f;
+    g_params.map_kpos_d = 0.0f;
+    g_params.map_khd = 0.0f;
+    g_params.map_kyaw = 0.0f;
+    g_params.map_kff = 0.0f;             /* 隔离地图前馈，只看纠偏 */
+    g_params.map_dif = 2.5f;
+    g_params.map_cpk = 0.05f;
+
+    /* ---------- ① 锁存：在相切点窗口(WP314)开始，开到窗口外(WP330)还要继续 ---------- */
+    Map_Init();
+    Map_SetTrack(0U);
+    Map_SetPose(1126, 1749, -90.0f);      /* WP=314，kFullCp 的相切点（路径朝 -y） */
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+
+    photo.lost = 0U;
+    photo.pos = 100;                      /* 偏到最外侧：一定要纠 */
+    t = 0U;
+    for (uint32_t i = 0; i < 40U; ++i) {
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    m = Map_Get();
+    assert(m->cp_win == 1U);              /* 确认在窗口里触发了 */
+    assert(m->cp_fix > 1.0f);
+
+    /* 把位姿挪到窗口外（WP=330，纯弯道、不在任何纠偏区） */
+    Map_SetPose(1647, 1715, 90.0f);       /* WP=330，路径朝 +y */
+    t += 10U;
+    Map_Step(&photo, &enc, 0.0f, t);
+    m = Map_Get();
+    assert(m->wp > 325U);                 /* 确实出窗口了 */
+    assert(m->cp_fix > 1.0f);             /* 但动作还在做 —— 锁存生效 */
+
+    /* 偏差回到死区 → 动作算做完，交回地图 */
+    photo.pos = 0;
+    for (uint32_t i = 0; i < 3U; ++i) {
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    m = Map_Get();
+    nearf(m->cp_fix, 0.0f);
+
+    /* ---------- ② 纯弯道里丢线必须启动搜索 ---------- */
+    Map_Init();
+    Map_SetTrack(0U);
+    /* WP=294：纯弯道（bits=2），不在辅助区、也不在任何相切点窗口里。
+     * 这一段的路径朝 -x，所以位姿朝向给 180°。 */
+    Map_SetPose(1827, 2397, 180.0f);
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+
+    photo.lost = 0U;
+    photo.pos = 100;                      /* 最外侧 → 才可能是真丢线 */
+    for (uint32_t i = 0U; i < 80U; ++i) {
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    photo.lost = 1U;                      /* 真丢线 */
+    enc.speed_l = 5;
+    enc.speed_r = 5;
+    for (uint32_t i = 0U; i < 30U; ++i) {
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    m = Map_Get();
+    assert(m->assist == 0U);              /* 不在辅助区 */
+    assert((m->zbits & 4U) == 0U);        /* 也不在辅助区 */
+    assert((m->zbits & 2U) != 0U);        /* 确实在弯道 */
+    assert(m->search_dir == 1);           /* 但搜索必须已经启动（往右） */
+    assert(m->steer > 7.9f);              /* 而且是接管，不是叠加 */
+    puts("PASS: correction latch outlives its zone; corner losses do start a search");
+}
+
 /* 伪丢线的位置外推（2026-11-25 用户要求，方案 B：最近帧趋势）。
  *
  * 上一帧 pos=50（内侧探头），趋势是往正方向走 → 带子下一步只可能在
@@ -1897,6 +1991,7 @@ int main(void)
     test_cp_fix_caps();
     test_rebound_seed();
     test_false_lost_extrapolate();
+    test_latch_and_corner_search();
     test_hybrid_steer_cap();
     test_landmark_classification();
     test_map_landmark_fix();

@@ -170,6 +170,16 @@ static float cos_deg(float d)
 #define MAP_FALSE_LOST_WIN_MS 400U
 #define MAP_FALSE_SPAN        25.0f
 #define MAP_POS_RATE_LP       0.5f
+/* 伪丢线的【总时长上限】。2026-11-25 用户："要是它是致命的那改掉吧"。
+ * 为什么必须有上限：光电是三帧多数表决，横向跑得快的时候采样序列可能是
+ *   S2 → 全白 → 全白
+ * 多数表决直接给 00000，最外侧那一路（10000/00001）一次都没被记到。
+ * 这时"上一帧不是 ±100"的判据会把一次真丢线【永久】当成伪丢线：
+ * 不搜索、不降速、位置拿外推值硬撑 —— 表现就是"丢线后一点动作都没有"。
+ * 带子卡在两个探头之间不可能持续 1.5 秒（车在动），超过就按真丢线处理。 */
+#define MAP_FALSE_MAX_MS      1500U
+/* 纠偏动作锁存的最长时间：超过就交回地图，防止"回不正"时一直咬着不放。 */
+#define MAP_CP_LATCH_MS       2000U
 /* ---- 车头朝向积分（参数直接抄 line_track.c，两边行为要一致）---- */
 #define MAP_HEAD_MAX        180.0f
 /* 回正种子封顶（°，2026-11-25 用户指定 40）。
@@ -419,6 +429,12 @@ static float    s_pos_rate;             /* pos 每拍变化量（低通），全
 static uint16_t s_false_ms;             /* 本次伪丢线持续了多少 ms */
 static uint8_t  s_false_lost;           /* 1 = 本拍是"带子在两个探头之间" */
 static int16_t  s_pos_ctrl;             /* 本拍控制用的 pos（伪丢线时是外推值） */
+/* ---- 纠偏动作锁存（2026-11-25 用户要求）----
+ * "在闭环段发出的纠偏动作，必须完全执行完才归还地图；即使车头已经开进
+ *  开环区间，也要把这个动作做完。" 以前是每拍按当前区段重新判断，
+ * 一离开触发区就归零 —— 用户看到的"过了这一点就不做了"。 */
+static uint8_t  s_cp_latch;             /* 1 = 有一个纠偏动作正在做（不看区段） */
+static uint16_t s_cp_latch_ms;          /* 这个动作已经做了多久 */
 static float    s_head;                 /* 车头朝向积分（照搬 line_track.c） */
 static float    s_yaw_f;                /* 偏航角速度低通（只给航向积分用） */
 static uint16_t s_off_ms;               /* |pos| >= 75 的持续时间，判"真在弯里" */
@@ -1236,6 +1252,8 @@ void Map_RunStop(void)
     s_false_ms = 0U;
     s_false_lost = 0U;
     s_pos_ctrl = 0;
+    s_cp_latch = 0U;
+    s_cp_latch_ms = 0U;
     s_search_dir = 0;
     s_search_flip = 0U;
     s_search_lock = 0U;
@@ -1497,6 +1515,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
          * ±MAP_FALSE_SPAN，超过 MAP_FALSE_LOST_WIN_MS 之后保持不再外推。 */
         s_false_lost = 0U;
         if ((seeing == 0U) && (s_gap_ms == 0U) && (s_pos_valid != 0U) &&
+            (s_false_ms < MAP_FALSE_MAX_MS) &&
             (s_pos_hold < 100) && (s_pos_hold > -100)) {
             float est;
 
@@ -2088,28 +2107,43 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                  * 否则 MAP 行里的 POS 永远是 0，没法判断纠偏方向对不对。 */
                 s_st.pos_meas = (float)s_pos_ctrl;
             }
-            if (g_params.map_cpk > 0.0f) {
-                if (s_seeing != 0U) {
-                    /* 看得到线：只在【光电辅助区 / 相切点窗口】里按偏差成比例修正。
-                     * 其余路段一律不动 —— 仍然是纯预建图开环。 */
-                    if ((s_cp_win != 0U) || (s_assist != 0U)) {
-                        float e = (float)s_pos_hold;
-
-                        if ((e > -(float)MAP_CP_DEAD) && (e < (float)MAP_CP_DEAD)) {
-                            e = 0.0f;      /* 00100：跑得好，不干预 */
-                        }
-                        s_cp_fix = g_params.map_cpk * e;
-                    }
-                } else if ((s_gap_ms > 0U) || (s_false_lost != 0U)) {
-                    /* 探头间隙 / 伪丢线：沿用（或外推）最后读数。
-                     * 这里不能也用 corr_zone：直道闭环段里光电 P 项本来就在跑
-                     * （s_photo_ok 含这两种情况），再加一份 cpk 就是双倍出力，
-                     * pos 满偏时 0.05+0.05 = 0.10×100 = 10 counts，
-                     * 直接吃满差速限幅（10.8）—— 一丢线就甩头。 */
-                    if ((s_cp_win != 0U) || (s_assist != 0U)) {
-                        s_cp_fix = g_params.map_cpk * (float)s_pos_ctrl;
-                    }
+            /* ---------- 纠偏动作锁存 ----------
+             * 触发：在纠偏区里、而且偏差出了死区。
+             * 触发之后【不再看区段】：车开出触发它的区段也继续做，直到
+             *   · 偏差回到死区（做完了），或
+             *   · 做了 MAP_CP_LATCH_MS（2s，防止回不正时死咬），或
+             *   · 真丢线（交给下面的搜索锁存）。
+             * 用户原话："在闭环段发出的纠偏动作，必须完全执行完才归还地图；
+             * 即使车头已经开进开环区间，也要把这个动作做完。" */
+            /* ⚠ 这里不能用 s_photo_ok 当判据：弯道里 s_photo_ok 恒为 0
+             * （map_open=1），但相切点/辅助区的纠偏恰恰全在弯道里 ——
+             * 用 s_photo_ok 会把弯里的纠偏整个清掉（实测 cp_fix 从 ±4 变 0）。
+             * 真正的"交棒给搜索"条件是【真丢线】：没看到线、也不是探头间隙、
+             * 也不是伪丢线。 */
+            if ((s_seeing == 0U) && (s_gap_ms == 0U) && (s_false_lost == 0U)) {
+                s_cp_latch = 0U;                 /* 真丢线：纠偏收尾，交给搜索 */
+                s_cp_latch_ms = 0U;
+            } else if (s_cp_latch == 0U) {
+                /* 只有【在纠偏区里】才允许开始一个新动作 */
+                if ((corr_zone != 0U) &&
+                    ((s_pos_ctrl > (int16_t)MAP_CP_DEAD) ||
+                     (s_pos_ctrl < -(int16_t)MAP_CP_DEAD))) {
+                    s_cp_latch = 1U;
+                    s_cp_latch_ms = 0U;
                 }
+            } else if (((s_pos_ctrl <= (int16_t)MAP_CP_DEAD) &&
+                        (s_pos_ctrl >= -(int16_t)MAP_CP_DEAD)) ||
+                       (s_cp_latch_ms >= MAP_CP_LATCH_MS)) {
+                s_cp_latch = 0U;                 /* 回正了 / 做太久了：交回地图 */
+                s_cp_latch_ms = 0U;
+            } else if (s_cp_latch_ms < (uint16_t)(60000U - dt)) {
+                s_cp_latch_ms = (uint16_t)(s_cp_latch_ms + dt);
+            } else {
+                s_cp_latch_ms = 60000U;
+            }
+
+            if ((g_params.map_cpk > 0.0f) && (s_cp_latch != 0U)) {
+                s_cp_fix = g_params.map_cpk * (float)s_pos_ctrl;
                 /* 全白超过探头间隙之后不再给比例项 —— 交给 5''' 的搜索接管。 */
                 /* ---------- 上限①：绝对值 ----------
                  * 五路光电是 5 个离散值（-100/-50/0/+50/+100），
@@ -2152,12 +2186,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
              *                            用固定大差速一直转，转头够角度翻一次
              * 用户在 2026-11-25 明确要求："搜索期间接管地图转向，
              * 找到线且回正后返回地图模式，翻向判据和光电模式一致"。 */
-            if (corr_zone == 0U) {
-                /* 出了纠偏区：搜索作废，交回地图（lock 不清，等看到线再说） */
-                s_search_dir = 0;
-                s_search_flip = 0U;
-                s_search_ms = 0U;
-            } else if (s_seeing != 0U) {
+            if (s_seeing != 0U) {
                 /* 看到线 → 搜索结束，下一拍就自动回地图模式。
                  * s_photo_ok 在 1.5 已经置 1，闭环/纯跟踪各自接回去。 */
                 s_search_dir = 0;
@@ -2166,9 +2195,14 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 s_search_ms = 0U;
             } else if ((s_gap_ms > 0U) || (s_false_lost != 0U)) {
                 /* 探头间隙 / 伪丢线都不算丢线，不启动搜索。
-                 * 伪丢线的判据在 1.5：上一帧不是最外侧那一路就不可能是真丢线，
-                 * 车不会瞬移。切点上"带子一直卡在两个探头之间"就是这种情况，
+                 * 伪丢线判据见 1.5：上一帧不是最外侧那一路、且没超过
+                 * MAP_FALSE_MAX_MS。切点上"带子卡在两个探头之间"就是这种情况，
                  * 以前它会误触发搜索，把转向直接打到 ±8。 */
+            } else if ((s_seg_open != 0U) && (s_search_dir == 0)) {
+                /* 【拉直段】里不【启动】搜索：那一段光电本来就要横穿折线黑带，
+                 * 搜也搜不准，按用户要求保持纯开环。
+                 * 但已经在跑的搜索不在这里取消 —— 用户要求"开始的动作必须做完"，
+                 * 车头开着开着进入拉直段，也要把搜索执行完。 */
             } else if (s_search_lock != 0U) {
                 /* 上一次已经找过 8 秒还没找到：这次先用地图跑，等真看到线再解锁 */
             } else if (s_search_dir == 0) {
