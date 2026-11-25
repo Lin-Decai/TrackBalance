@@ -851,12 +851,12 @@ static void comm_command(const char *text)
         }
     } else if (strcmp(text, "MAP") == 0) {
         const MapStatus *m = Map_Get();
-        char msg[280];
+        char msg[320];
         (void)snprintf(msg, sizeof(msg),
                        "MAP TRK=%u MODE=%u RUN=%u SRV=%u BLK=%u RDY=%u N=%u WP=%u FIN=%u ZN=%u X=%.0f Y=%.0f "
                        "HD=%.1f H0=%.1f ODO=%.0f DS=%.0f K=%.5f KR=%.5f KP=%.5f ST=%.1f "
                        "STF=%.1f STP=%.1f POS=%.0f HDI=%.0f PC=%.1f SP=%.1f YB=%.2f "
-                       "OSC=%.3f CAL=%.3f LS=%.0f LM=%.0f KIN=%u AR=%u AS=%u CPW=%u CPF=%.1f\r\n",
+                       "OSC=%.3f CAL=%.3f LS=%.0f LM=%.0f KIN=%u AR=%u AS=%u CPW=%u BL=%u CPF=%.1f\r\n",
                        (unsigned)Map_GetTrack(), (unsigned)m->mode, (unsigned)m->running,
                        (unsigned)m->rev, (unsigned)m->blocked,
                        (unsigned)m->ready, (unsigned)m->total,
@@ -872,7 +872,8 @@ static void comm_command(const char *text)
                        (double)m->lm_fix,
                        (unsigned)m->lm_kind, (unsigned)m->lm_armed,
                        (unsigned)m->assist,
-                       (unsigned)m->cp_win, (double)m->cp_fix);
+                       (unsigned)m->cp_win, (unsigned)m->blind_ms,
+                       (double)m->cp_fix);
         Comm_SendText(msg);
     } else if (strncmp(text, "MOTOR=", 6U) == 0) {
         const char *p = text + 6;

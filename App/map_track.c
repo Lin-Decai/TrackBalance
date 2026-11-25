@@ -252,11 +252,23 @@ static float cos_deg(float d)
  * 两个环岛被连续覆盖。 */
 #define MAP_CP_WIN       8U
 #define MAP_CP_DEAD      12     /* |pos| 小于这个算 00100，不干预 */
-/* 辅助区里连续全白超过这么久才算"真丢线"，才开始用最后读数找线；
- * 到 MAP_CP_BLIND_DECAY_MS 完全淡出，之后交给预建图。
- * 光带的通断间隙和普通探头间隙都在 120ms 量级，400ms 留足余量。 */
-#define MAP_CP_BLIND_MS 400U
+/* 连续全白多久之后开始"按最后读数找线"。
+ * ⚠ 2026-11-25 第2版：400 → 120（= 探头间隙 MAP_GAP_MS）。
+ * 上一版 120~400ms 之间什么都不做，而实测丢线大多只有两三百毫秒，
+ * 正好整段落在这个空档里 —— 用户看到的就是"丢线了没有任何纠偏"。 */
+#define MAP_CP_BLIND_MS 120U
+/* 力度从 1.0 线性淡到 MAP_CP_BLIND_FLOOR 的时刻。
+ * ⚠ 上一版是淡到 0：800ms 之后【一点纠偏都没有】，而实车日志里
+ * CPF 全程 0.0、只有极少数几拍冒出 ±5.0，绝大多数丢线都在"什么都不做"。
+ * 现在淡到保底并【保持】，只要还在丢线就一直有可见的纠偏。 */
 #define MAP_CP_BLIND_DECAY_MS 800U
+#define MAP_CP_BLIND_FLOOR 0.5f   /* 长期丢线时的保底力度（相对满额，不归零） */
+/* 找线时 |pos| 的下限：01000/00010 只有 ±25，扣掉死区后 cpk*25*0.5 只剩
+ * 0.6 counts（限幅 10.8 的 5%），肉眼和日志都看不见。统一按 40 出力。 */
+#define MAP_CP_BLIND_POS   40.0f
+/* |steer| 大于这个才认为"回路径的方向是明确的"。
+ * 全白又刚好在正中丢线时，sign(steer)（= 回路径方向）是唯一有依据的方向。 */
+#define MAP_CP_DIR_MIN     1.0f
 
 /* 地标类型，和 kFullLm 的第三列对应，也用于 map_landmark_kind 的返回值 */
 #define MAP_LM_CROSS       1U   /* 十字：4~5 路全压 */
@@ -1481,6 +1493,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
     s_st.lm_armed = s_lm_armed;
     s_st.cp_win = s_cp_win;
     s_st.cp_fix = s_cp_fix;
+    s_st.blind_ms = s_blind_ms;
     s_st.steer = 0.0f;
     s_st.speed = 0.0f;
     s_st.kappa = 0.0f;
@@ -1690,6 +1703,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             float c;
             float sn;
             float left_mm;
+            uint8_t corr_zone;   /* 本拍允许"丢线找线"纠偏（见 5''） */
 
             /* ---------- 3. 曲率 ----------
              * 把「车→前视点」向量转到车体系，取左向分量：
@@ -1886,6 +1900,18 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             s_cp_win = (s_cp_idx != 0U) ? 1U : 0U;
             s_assist = map_seg_assist(seg);
             s_st.assist = s_assist;
+            /* 纠偏区 = 光电辅助区 ∪ 相切点窗口 ∪ 直道闭环段本身。
+             * 用户要求"只要在闭环段，丢线就必须有纠偏"：只看 assist/cp 会漏掉
+             * 那 6 段闭合直道（WP 9-27 / 36-42 / 161-165 / 276-289 / 298-303 /
+             * 334-340）—— 那里光电本来就在闭环，一丢线却没有下文，
+             * 正是用户看到"闭环段丢线不纠"的地方。 */
+            corr_zone = (((s_cp_win != 0U) || (s_assist != 0U) ||
+                          ((s_seg_open == 0U) && (s_seg_corner == 0U))) ? 1U : 0U);
+            if (s_photo_ok == 0U) {
+                /* 光电那一支不跑时它不会写 pos_meas，这里补上"最后读数"，
+                 * 否则 MAP 行里的 POS 永远是 0，没法判断纠偏方向对不对。 */
+                s_st.pos_meas = (float)s_pos_hold;
+            }
             if (g_params.map_cpk > 0.0f) {
                 float e = 0.0f;
 
@@ -1899,36 +1925,56 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                         }
                     }
                 } else if (s_gap_ms > 0U) {
-                    /* 探头间隙（黑带落在两个探头之间）：沿用最后一次有效读数 */
+                    /* 探头间隙（黑带落在两个探头之间，120ms 以内）：沿用最后读数。
+                     * 这里不能也用 corr_zone：直道闭环段里光电 P 项本来就在跑
+                     * （s_photo_ok 含探头间隙），再加一份 cpk 就是双倍出力，
+                     * pos 满偏时 0.05+0.05 = 0.10×100 = 10 counts，
+                     * 直接吃满差速限幅（10.8）—— 一丢线就甩头。 */
                     if ((s_cp_win != 0U) || (s_assist != 0U)) {
                         e = (float)s_pos_hold;
                     }
-                } else if (((s_cp_win != 0U) || (s_assist != 0U)) &&
-                           (s_seg_open == 0U) &&
-                           (s_blind_ms >= MAP_CP_BLIND_MS)) {
-                    /* ---------- 全白时"找线"（2026-11-25）----------
-                     * 用的【最后一次真实读数】，并在 800ms 内线性衰减到 0。
+                } else if (corr_zone != 0U) {
+                    /* ---------- 全白时"找线"（2026-11-25 第2版）----------
+                     * 用户要求：只要在闭环段/辅助区，【只要丢线就必须有纠偏动作】。
                      *
-                     * ⚠ 这里之前写的是"按路线的外侧推"，方向取 sign(κ_path)。
-                     * 那是凭空造方向：实测 2026-11-25-14:43 日志 WP=270，
-                     *   STF = -6.1（路径要左转）而 CPF = +5.0（强行右推），
-                     *   净转向只剩 -2.2 —— 差点把整个弯抵消掉。
-                     * 表现就是用户看到的"L01~J1 明明跑得正却莫名反打右转"、
-                     * "M32~M34 跑偏外却没纠回来"（补的方向正好相反）。
+                     * 上一版为什么不满足：三个漏洞叠在一起，
+                     *   ① 丢线 120~400ms 之间 e 恒为 0（空档）；
+                     *   ② 800ms 之后 mag 衰减到 0，而实车丢线动辄 1 秒以上；
+                     *   ③ 丢线那一刻 |pos_hold| 落在死区里时 e = 0。
+                     * 结果就是日志里 CPF 几乎全程 0.0 —— 用户看到的"丢线不纠"。
                      *
-                     * 全白就是一点信息都没有。能用的只有"刚才最后一次看到的偏差"：
-                     * 线还在同一个方向偏着，就先按那个方向补，然后迅速淡出，
-                     * 之后完全交给预建图 —— 那才是这一段真正的找线依据。 */
-                    float mag = 1.0f;
+                     * 方向（按可信度从高到低）：
+                     *   ① |pos_hold| >= 死区：线刚才在哪边就往哪边找。这是
+                     *      "上下文"，也是唯一直接观测到的信息；
+                     *   ② 刚好在正中丢线：没有任何左右信息。此时用 sign(steer)
+                     *      —— pure pursuit 已经在往路径回打，方向就是"回路径"，
+                     *      给它加大力度就是最合理的找线动作（不另造方向）。
+                     * 力度：满额保持到 MAP_CP_BLIND_MS，线性淡到
+                     *      MAP_CP_BLIND_FLOOR 后【保持不归零】。 */
+                    float mag;
+                    float ap = (float)s_pos_hold;
 
-                    if (s_blind_ms >= MAP_CP_BLIND_DECAY_MS) {
-                        mag = 0.0f;
+                    if (s_blind_ms <= MAP_CP_BLIND_MS) {
+                        mag = 1.0f;
+                    } else if (s_blind_ms >= MAP_CP_BLIND_DECAY_MS) {
+                        mag = MAP_CP_BLIND_FLOOR;
                     } else {
-                        mag = 1.0f
-                            - ((float)(s_blind_ms - MAP_CP_BLIND_MS)
-                               / (float)(MAP_CP_BLIND_DECAY_MS - MAP_CP_BLIND_MS));
+                        mag = 1.0f - ((1.0f - MAP_CP_BLIND_FLOOR)
+                                      * ((float)(s_blind_ms - MAP_CP_BLIND_MS)
+                                         / (float)(MAP_CP_BLIND_DECAY_MS
+                                                   - MAP_CP_BLIND_MS)));
                     }
-                    e = (float)s_pos_hold * mag;
+
+                    if (ap > (float)MAP_CP_DEAD) {
+                        /* 偏得小（±25）也按 ±40 出力，否则看不见 */
+                        e = ((ap < MAP_CP_BLIND_POS) ? MAP_CP_BLIND_POS : ap) * mag;
+                    } else if (ap < -(float)MAP_CP_DEAD) {
+                        e = ((ap > -MAP_CP_BLIND_POS) ? -MAP_CP_BLIND_POS : ap) * mag;
+                    } else if (steer > MAP_CP_DIR_MIN) {
+                        e = MAP_CP_BLIND_POS * 0.6f * mag;
+                    } else if (steer < -MAP_CP_DIR_MIN) {
+                        e = -MAP_CP_BLIND_POS * 0.6f * mag;
+                    }
                 }
                 s_cp_fix = g_params.map_cpk * e;
                 steer += s_cp_fix;

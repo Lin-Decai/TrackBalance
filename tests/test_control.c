@@ -1114,7 +1114,9 @@ static void test_map_zone_splits_mode(void)
     m = Map_Get();
     assert(m->zone == 1U);               /* 分区表判为弯道 */
     nearf(m->steer_pos, 0.0f);           /* 光电一项都没进去 */
-    nearf(m->pos_meas, 0.0f);            /* 连测量值都没记录 */
+    /* pos_meas 现在只是"最后读数"，光电那一支不跑时也会照写，
+     * 用来核对找线方向对不对 —— 它不参与出力，steer_pos 才是判据。 */
+    nearf(m->pos_meas, 50.0f);
     nearf(m->lost_mm, 0.0f);             /* 弯道不累计丢线，不会被 1m 上限停车 */
     assert(m->speed <= 3.1f);            /* 6.0 × M_CSPD(0.5) */
     assert(m->blocked == 0U);
@@ -1204,6 +1206,87 @@ static void test_hybrid_lost_line(void)
     assert(m->lost_mm > 1000.0f);
     assert(Map_IsRunning() != 0U);       /* 是"停住"，不是退出运行 */
     puts("PASS: hybrid lost-line derates then stops after 1m of odometry");
+}
+
+/* 闭环段丢线必须一直有纠偏（2026-11-25 用户要求）。
+ *
+ * 上一版的三个漏洞，任何一条都足以让 CPF 恒为 0：
+ *   ① 丢线 120~400ms 之间不动作；
+ *   ② 800ms 之后力度衰减到 0；
+ *   ③ 丢线瞬间 |pos| 在死区里就输出 0。
+ * 实车日志里 CPF 几乎全程 0.0，就是这三条的合计结果。
+ * 这里逐段核对：刚丢线、丢线 1 秒、丢线 3 秒，都必须有同号、可见的 cp_fix。 */
+static void test_hybrid_lost_line_corrects(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+    float at_120ms = 0.0f;
+    float at_400ms = 0.0f;
+    float at_1s = 0.0f;
+    float at_3s = 0.0f;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;
+    g_params.map_oscale = 1.0f;
+    g_params.map_speed = 6.0f;
+    g_params.map_speed_min = 0.5f;
+    g_params.map_ld_mm = 180.0f;
+    g_params.map_kpos = 0.05f;
+    g_params.map_kpos_d = 0.0f;
+    g_params.map_khd = 0.0f;
+    g_params.map_kyaw = 0.0f;
+    g_params.map_kff = 1.0f;
+    g_params.map_dif = 1.8f;
+    g_params.map_cpk = 0.05f;
+
+    Map_Init();
+    Map_ClearPath();
+    for (int16_t i = 0; i <= 60; ++i) {
+        assert(Map_AddPoint((int16_t)(i * 100), 0) == 1U);
+    }
+    Map_SetPose(0, 0, 0.0f);
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+
+    /* 先把发车斜坡走完，同时让"最后读数"= +60（线在右侧）。
+     * 编码器一直是 0：位姿不动，所以 steer 前馈≈0，
+     * cp_fix 只能来自"按最后读数找线"这一条。 */
+    photo.lost = 0U;
+    photo.pos = 60;
+    for (uint32_t i = 1U; i <= 80U; ++i) {
+        Map_Step(&photo, &enc, 0.0f, i * 10U);
+    }
+
+    photo.lost = 1U;                     /* 从这里开始全白 */
+    for (uint32_t i = 1U; i <= 400U; ++i) {
+        Map_Step(&photo, &enc, 0.0f, 800U + (i * 10U));
+        m = Map_Get();
+        if (i == 14U) {
+            /* 丢线 140ms：刚过探头间隙。上一版 120~400ms 之间这里是 0，
+             * 现在是满额附近（0.05×60 ≈ 3.0）。 */
+            at_120ms = m->cp_fix;
+        }
+        if (i == 40U) {
+            /* 400ms：已过淡出起点，力度略降但仍是可见的大值 */
+            at_400ms = m->cp_fix;
+        }
+        if (i == 100U) {                 /* 1s：保底力度 */
+            at_1s = m->cp_fix;
+        }
+        if (i == 300U) {                 /* 3s：保底必须保持，不许归零 */
+            at_3s = m->cp_fix;
+        }
+    }
+    m = Map_Get();
+    assert(m->blind_ms > 3000U);
+    /* 方向 = 最后读数的方向（线在右 → 往右打），四处都必须为正且可见 */
+    assert(at_120ms > 2.9f);
+    assert(at_400ms > 2.2f);
+    assert(at_1s > 1.2f);
+    assert(at_3s > 1.2f);
+    assert(at_3s < at_120ms);            /* 淡出了，但不是淡到 0 */
+    puts("PASS: lost line in a closed-loop section always keeps a visible cp_fix");
 }
 
 /* 丢线降速不该把转向能力一起砍掉。
@@ -1565,6 +1648,7 @@ int main(void)
     test_hybrid_control();
     test_map_zone_splits_mode();
     test_hybrid_lost_line();
+    test_hybrid_lost_line_corrects();
     test_hybrid_steer_cap();
     test_landmark_classification();
     test_map_landmark_fix();

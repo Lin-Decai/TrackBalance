@@ -191,6 +191,20 @@ async function readStatus(api) {
           ? "看得到线"
           : "丢线 " + Math.round(Number(map.LS)) + " mm"
             + (Number(map.LS) >= 1000 ? "（超 1m，已停车）" : "（按地图继续找）")),
+      /* 丢线找线（2026-11-25 第2版）：只要在闭环段/辅助区，丢线就必须有修正。
+       * BL = 连续全白毫秒数，CPF = 这一拍补了多少 counts/10ms。
+       * 上一版 800ms 之后 CPF 归零，日志里几乎全程 0.0 —— 看不出在找线。 */
+      mapFindText: (map.BL === undefined || map.CPF === undefined)
+        ? "—（固件不支持）"
+        : (Number(map.BL) <= 0
+          ? (Number(map.CPF) === 0
+            ? "看得到线，不需要修正"
+            : "看得到线，按偏差修正 " + Number(map.CPF).toFixed(1))
+          : "丢线 " + Math.round(Number(map.BL)) + " ms → 找线修正 "
+            + Number(map.CPF).toFixed(1)
+            + (Number(map.CPF) === 0
+              ? "（没在纠偏区，或丢线瞬间线正好在正中）"
+              : " counts")),
       mapCalibText: (map.CAL === undefined || Number(map.CAL) <= 0)
         ? "还没跑完过一圈"
         : Number(map.CAL).toFixed(3) + (Math.abs(Number(map.CAL) - 1) < 0.01
@@ -966,6 +980,7 @@ export const balance = {
                 { label: "当前分区", source: "mapZoneText" },
                 { label: "光电修正", source: "mapCorrectText" },
                 { label: "线的状态", source: "mapLostText" },
+                { label: "丢线找线", source: "mapFindText" },
                 { label: "地标识别", source: "mapLmKindText" },
                 { label: "上次地标修正量", source: "mapLmText" },
               ],
