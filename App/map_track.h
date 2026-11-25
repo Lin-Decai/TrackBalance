@@ -74,6 +74,9 @@ typedef struct {
     float    pos_meas;    /* 本拍光电横向偏差（-100..+100，正 = 线在右） */
     float    head_int;    /* 航向积分 s_head（度）。它是 M_KHD 那一项的输入，
                            * 弯道里如果一直在长，说明"攒下的转角"在把车往反方向扳。 */
+    /* ---- 环岛相切点诊断（2026-11-25）---- */
+    uint8_t  cp_win;      /* 1 = 本拍位姿落在某个环岛相切点的窗口里 */
+    float    cp_fix;      /* 相切点这一拍补了多少 counts/10ms（诊断） */
 } MapStatus;
 
 void     Map_Init(void);

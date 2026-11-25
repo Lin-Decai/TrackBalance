@@ -514,6 +514,13 @@ static void comm_set(const char *arg)
             return;
         }
         g_params.map_kpos_d = v;
+    } else if (strcmp(key, "M_CPK") == 0) {
+        /* 环岛相切点纠偏增益。0 = 关闭，弯道完全回到纯预建图开环。 */
+        if (v < 0.0f || v > 0.5f) {
+            Comm_SendText("ERR M_CPK 0..0.5\r\n");
+            return;
+        }
+        g_params.map_cpk = v;
     } else if (strcmp(key, "M_CSPD") == 0) {
         /* 弯道限速系数：分区表判为弯道时速度乘它。
          * 0.55 × M_SPEED(6.0) = 3.3 counts/10ms ≈ 97mm/s。 */
@@ -683,10 +690,10 @@ static void comm_command(const char *text)
          * 所以日志里从来没见过 M_KFF / M_KPOS / M_SPEED 的实际值。 */
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
-                       "PARAM M_ALAT=%.0f M_SPEEDMIN=%.2f M_KHD=%.3f M_DIF=%.2f M_CSPD=%.2f\r\n",
+                       "PARAM M_ALAT=%.0f M_SPEEDMIN=%.2f M_KHD=%.3f M_DIF=%.2f M_CSPD=%.2f M_CPK=%.2f\r\n",
                        (double)g_params.map_alat, (double)g_params.map_speed_min,
                        (double)g_params.map_khd, (double)g_params.map_dif,
-                       (double)g_params.map_cspd);
+                       (double)g_params.map_cspd, (double)g_params.map_cpk);
         Comm_SendText(msg);
         (void)snprintf(msg, sizeof(msg),
                        "PARAM R_SPEED=%.1f R_RADIUS=%.0f R_COOL=%u "
@@ -849,7 +856,7 @@ static void comm_command(const char *text)
                        "MAP TRK=%u MODE=%u RUN=%u SRV=%u BLK=%u RDY=%u N=%u WP=%u FIN=%u ZN=%u X=%.0f Y=%.0f "
                        "HD=%.1f H0=%.1f ODO=%.0f DS=%.0f K=%.5f KR=%.5f KP=%.5f ST=%.1f "
                        "STF=%.1f STP=%.1f POS=%.0f HDI=%.0f PC=%.1f SP=%.1f YB=%.2f "
-                       "OSC=%.3f CAL=%.3f LS=%.0f LM=%.0f KIN=%u AR=%u\r\n",
+                       "OSC=%.3f CAL=%.3f LS=%.0f LM=%.0f KIN=%u AR=%u CPW=%u CPF=%.1f\r\n",
                        (unsigned)Map_GetTrack(), (unsigned)m->mode, (unsigned)m->running,
                        (unsigned)m->rev, (unsigned)m->blocked,
                        (unsigned)m->ready, (unsigned)m->total,
@@ -863,7 +870,8 @@ static void comm_command(const char *text)
                        (double)g_params.yaw_bias_dps,
                        (double)m->oscale, (double)m->calib, (double)m->lost_mm,
                        (double)m->lm_fix,
-                       (unsigned)m->lm_kind, (unsigned)m->lm_armed);
+                       (unsigned)m->lm_kind, (unsigned)m->lm_armed,
+                       (unsigned)m->cp_win, (double)m->cp_fix);
         Comm_SendText(msg);
     } else if (strncmp(text, "MOTOR=", 6U) == 0) {
         const char *p = text + 6;

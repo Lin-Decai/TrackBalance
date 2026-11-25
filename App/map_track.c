@@ -236,6 +236,18 @@ static float cos_deg(float d)
 #define MAP_LM_ARM_MS   300U    /* 直道居中累计多久才算"跑正了" */
 #define MAP_LM_CENTER_POS 10    /* |pos| 小于这个算居中（pos 量程 ±100） */
 
+/* ---- 环岛相切点纠偏（2026-11-25 用户要求）----
+ * 两个环岛的原始黑带是折线，固件跑的平滑线只在每条边的中段和它重合。
+ * 那几个重合点就是"相切点"：车跑到那里时，循迹正常的话五路应该报 00100。
+ * 所以在相切点做一次判定：
+ *   |pos| 在死区里（00100）       → 跑得好，什么都不做，继续开环
+ *   偏出去了（01000/01100/...）   → 按偏差幅度成比例地补一下
+ *   全白 00000                    → 彻底跑偏。弯道里跑偏几乎总是跑外，
+ *                                   往弯心补，力度随丢线时间增长
+ * 只在这几个窗口里动作，其余路段完全不动 —— 不会变成"弯道里偷偷开环"。 */
+#define MAP_CP_WIN       3U     /* 相切点前后各几段（1 段约 50mm）算在窗口内 */
+#define MAP_CP_DEAD      12     /* |pos| 小于这个算 00100，不干预 */
+
 /* 地标类型，和 kFullLm 的第三列对应，也用于 map_landmark_kind 的返回值 */
 #define MAP_LM_CROSS       1U   /* 十字：4~5 路全压 */
 #define MAP_LM_Y           2U   /* Y 口：两段线、中间有洞 */
@@ -254,6 +266,8 @@ static float cos_deg(float d)
 
 /* 地标个数直接由生成的地标表决定，加一个地标只要重跑生成脚本 */
 #define MAP_LM_COUNT ((uint16_t)(sizeof(kFullLm) / sizeof(kFullLm[0])))
+/* 环岛相切点（黑带与平滑线贴合处）的个数，同样由生成表决定 */
+#define MAP_CP_COUNT ((uint16_t)(sizeof(kFullCp) / sizeof(kFullCp[0])))
 
 typedef struct {
     const char *name;
@@ -317,6 +331,9 @@ static float    s_lm_fix;              /* 上一次地标修正量 mm（诊断�
 static uint8_t  s_lm_last_kind;        /* 上一次真正对齐的地标类型（诊断） */
 static uint8_t  s_lm_armed;            /* 1 = 上一段直道确实在正中的线上跑稳过 */
 static uint16_t s_lm_arm_ms;           /* 直道居中累计时间 ms */
+static uint8_t  s_seeing;              /* 1 = 本拍光电真的看到线（未经探头间隙保持） */
+static uint8_t  s_cp_win;              /* 1 = 位姿在某个环岛相切点的窗口内 */
+static float    s_cp_fix;              /* 相切点这一拍补了多少（诊断） */
 static uint8_t  s_photo_ctrl;          /* 1 = 本拍不在弯道里，光电可以参与控制 */
 static uint8_t  s_photo_ctrl_prev;
 static uint8_t  s_dskip;                /* 1 = 这一拍跳过光电 D 项 */
@@ -655,6 +672,29 @@ static uint8_t map_seg_corner(uint16_t seg)
         return 0U;
     }
     return (kFullZone[seg] != 0U) ? 1U : 0U;
+}
+
+/* 位姿是不是落在某个环岛相切点的窗口里（前后各 MAP_CP_WIN 段）。 */
+static uint8_t map_near_checkpoint(uint16_t seg)
+{
+    if (s_path != kFull) {
+        return 0U;
+    }
+    for (uint16_t i = 0U; i < MAP_CP_COUNT; ++i) {
+        int32_t ds = (int32_t)seg - (int32_t)kFullCp[i][2];
+
+        if (s_closed != 0U) {
+            int32_t ring = (int32_t)s_path_n - 1;
+            ds = ((ds % ring) + ring) % ring;
+            if (ds > (ring / 2)) {
+                ds -= ring;
+            }
+        }
+        if ((ds >= -(int32_t)MAP_CP_WIN) && (ds <= (int32_t)MAP_CP_WIN)) {
+            return 1U;
+        }
+    }
+    return 0U;
 }
 
 /* 找路径上离当前位姿最近的点。窗口优先（±MAP_SEARCH_WIN 段），
@@ -1049,6 +1089,9 @@ void Map_RunStop(void)
     s_st.head_int = 0.0f;
     s_st.lm_kind = 0U;
     s_st.lm_armed = 0U;
+    s_cp_win = 0U;
+    s_cp_fix = 0.0f;
+    s_seeing = 0U;
 }
 
 uint8_t Map_IsRunning(void)
@@ -1261,6 +1304,7 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
          * 00000，但车其实还在线上。line_track.c 的处理是"保持上次位置、
          * 继续跑 PD，连续 120ms 看不到才认真丢线"，这里照抄。 */
         seeing = ((photo != 0) && (photo->lost == 0U)) ? 1U : 0U;
+        s_seeing = seeing;
         if (seeing != 0U) {
             s_pos_hold = photo->pos;
             s_gap_ms = MAP_GAP_MS;
@@ -1397,6 +1441,8 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
     /* s_st.lm_kind 由 1.6 地标检测每拍直接赋值，这里不能清零 ——
      * 这一段在 1.6 之后执行，清了就把刚识别到的类型覆盖掉了。 */
     s_st.lm_armed = s_lm_armed;
+    s_st.cp_win = s_cp_win;
+    s_st.cp_fix = s_cp_fix;
     s_st.steer = 0.0f;
     s_st.speed = 0.0f;
     s_st.kappa = 0.0f;
@@ -1785,6 +1831,44 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 steer += g_params.map_kyaw * (yaw_dps - yaw_want);
             }
 
+            /* ---------- 5''. 环岛相切点纠偏（2026-11-25 用户要求）----------
+             * 只在 kFullCp 那几个窗口里动作（两个六边形环，每条边的中段），
+             * 其余路段完全不动 —— 弯道仍然是纯预建图开环。
+             *
+             * 判据（用户原话）：
+             *   00100  → 跑得好，不干预
+             *   01000 / 00010 / 01000 这类偏出的 → 按幅度成比例补
+             *   00000  → 跑得特别偏，要结合上下文判断偏内还是偏外
+             *
+             * "上下文"用的是这一拍的转向命令方向 s_st.steer_ff：
+             * 弯道里跑偏几乎总是跑外，所以往弯心补（和 steer_ff 同向），
+             * 力度随丢线里程增长到满、但不更狠。 */
+            s_cp_fix = 0.0f;
+            s_cp_win = map_near_checkpoint(seg);
+            if ((s_cp_win != 0U) && (g_params.map_cpk > 0.0f)) {
+                float e = 0.0f;
+
+                if (s_seeing != 0U) {
+                    e = (float)s_pos_hold;
+                    if ((e > -(float)MAP_CP_DEAD) && (e < (float)MAP_CP_DEAD)) {
+                        e = 0.0f;          /* 00100：跑得好，不干预 */
+                    }
+                } else if (s_gap_ms > 0U) {
+                    /* 探头间隙（黑带落在两个探头之间）：沿用最后一次有效读数 */
+                    e = (float)s_pos_hold;
+                } else {
+                    /* 真全白：按"跑外"处理，往弯心补 */
+                    float mag = s_lost_mm / 500.0f;
+
+                    if (mag > 1.0f) {
+                        mag = 1.0f;
+                    }
+                    e = (s_st.steer_ff < 0.0f) ? (-100.0f * mag) : (100.0f * mag);
+                }
+                s_cp_fix = g_params.map_cpk * e;
+                steer += s_cp_fix;
+            }
+
             /* ---------- 发车速度斜坡 ----------
              * 没有斜坡时，START 一按目标速度就从 0 跳到 8（计数/10ms），
              * 速度环直接把倾角目标打满，车会突然窜出去失去控制。 */
@@ -1815,7 +1899,17 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
              *   >1m   ：推算里程都走了一米还找不到，才停（速度 0，保持平衡）
              * 放在斜率限制【之前】：降速和恢复都要经过斜率，恢复那一拍
              * 不会从 3.3 直接跳回 6，避免速度环一脚踩下去把车前后摔一下。 */
-            if (s_st.mode == MAP_HYBRID) {
+            /* ⚠ 2026-11-25 修：弯道/拉直段里【不执行丢线降速】。
+             * 弯道里丢线计时是冻结的（不累加，否则 1m 连续弯会判停车），
+             * 但降速这一段原来还在读那个冻结值 —— 只要进弯前丢过 350mm 的线，
+             * 整个弯就按 0.55 爬。再乘上 M_CSPD 的 0.55，SP 变成
+             *   6.0 × 0.55 × 0.55 = 1.8 counts/10ms ≈ 53mm/s
+             * 实测（2026-11-25-13:59，M08 附近 WP=54~65）整段 SP=1.8、LS=350 冻结，
+             * 车在 53mm/s 推不动 → 停 → 后仰 → 平衡环反转去接 → 反复倒车
+             * （58:52~58:54 连续 18 拍速度环实测为负）。
+             * 弯道的降速只由 M_CSPD 给一次，不能叠两次。 */
+            if ((s_st.mode == MAP_HYBRID) &&
+                (s_seg_open == 0U) && (s_seg_corner == 0U)) {
                 if (s_lost_mm >= MAP_LOST_GIVEUP_MM) {
                     speed = 0.0f;
                     steer = 0.0f;

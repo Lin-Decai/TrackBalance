@@ -265,6 +265,61 @@ def turn_angle(nodes, prev_name, name, next_name):
     return math.degrees(((d2 - d1 + math.pi) % (2 * math.pi)) - math.pi)
 
 
+def build_checkpoints(smoothed, raw_core, full_pts, max_dev=6.0, min_gap=150.0):
+    """生成【相切点】表：黑带（原始折线）与平滑线（kFull）贴在一起的采样点。
+
+    环岛的原始黑带是折线，固件跑的是平滑后的曲线 —— 两者只在每条边的
+    中段重合，靠近顶点的地方平滑线是往里切的。重合的那几个点就是
+    "相切点"：车跑到这里时，只要循迹正常，五路光电就应该报 00100。
+    所以它们是天然的检查站，用来判断"这段弯到底跑没跑住"。
+
+    做法：算每个平滑采样点到原始折线的垂直距离，取距离的极小值
+    （< max_dev），再按 min_gap 去重。"""
+    def seg_dist(px, py, ax, ay, bx, by):
+        ex, ey = bx - ax, by - ay
+        den = ex * ex + ey * ey
+        t = 0.0 if den < 1e-9 else max(0.0, min(1.0, (((px - ax) * ex) + ((py - ay) * ey)) / den))
+        return math.hypot(px - (ax + (t * ex)), py - (ay + (t * ey)))
+
+    pts = list(raw_core)
+    if pts[0] != pts[-1]:
+        pts.append(pts[0])
+
+    dist = []
+    for x, y in smoothed:
+        best = 1e18
+        for i in range(len(pts) - 1):
+            d = seg_dist(x, y, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1])
+            if d < best:
+                best = d
+        dist.append(best)
+
+    n = len(smoothed)
+    cand = []
+    for i in range(n):
+        d0 = dist[(i - 1) % n]
+        d1 = dist[i]
+        d2 = dist[(i + 1) % n]
+        if (d1 <= d0) and (d1 <= d2) and (d1 < max_dev):
+            cand.append(i)
+
+    # 按弧长去重：同一段贴合区只留一个点
+    out = []
+    for i in cand:
+        x, y = smoothed[i]
+        if all(math.hypot(x - ox, y - oy) >= min_gap for ox, oy in out):
+            out.append((x, y))
+
+    # 吸附到 kFull，固件按段号索引
+    snapped = []
+    for x, y in out:
+        best = min(range(len(full_pts)),
+                   key=lambda k: (full_pts[k][0] - x) ** 2 + (full_pts[k][1] - y) ** 2)
+        snapped.append((int(round(full_pts[best][0])),
+                        int(round(full_pts[best][1])), best))
+    return snapped
+
+
 def build_landmarks(nodes, nodes_true, data, full_pts):
     """生成地标表 [(x, y, kind), ...]，坐标吸附到 kFull 上的最近采样点。
 
@@ -367,6 +422,14 @@ def emit_c_header(loops, prefix=""):
                        % (prefix, lp["c_name"], len(lp["lm"])))
             for x, y, kd in lp["lm"]:
                 out.append("    {%5d,%5d,%2d}," % (x, y, kd))
+            out.append("};")
+        if "cp" in lp:
+            out.append("/* 环岛相切点 {x, y, seg}：黑带（原始折线）与平滑线贴合的地方。")
+            out.append(" * 车跑到这里时，循迹正常的话五路应该报 00100。 */")
+            out.append("static const int16_t %s%sCp[%d][3] = {"
+                       % (prefix, lp["c_name"], len(lp["cp"])))
+            for x, y, sg in lp["cp"]:
+                out.append("    {%5d,%5d,%3d}," % (x, y, sg))
             out.append("};")
         out.append("")
     out.append("#endif /* TRACK_PATH_" + (prefix or "MAIN") + "_H */")
@@ -545,6 +608,16 @@ def main():
         cnt[kd] = cnt.get(kd, 0) + 1
     print("地标 %d 个：十字 %d、Y口 %d、120°折返 %d、直角 %d"
           % (len(full["lm"]), cnt[1], cnt[2], cnt[3], cnt[4]))
+
+    # 相切点：两个环岛的黑带（原始折线）与平滑线贴合的采样点
+    cps = []
+    for idx in (1, 2):
+        raw_core_ring = [(nodes_true[n][0] * 1000.0, nodes_true[n][1] * 1000.0)
+                         for n in data["loops"][idx]["nodes"]]
+        cps += build_checkpoints(by_id[("left", "right")[idx - 1]]["points"],
+                                 raw_core_ring, full_pts)
+    full["cp"] = cps
+    print("环岛相切点 %d 个" % len(cps))
 
     loops_out = [full] + [lp for lp in loops if lp["id"] in ("left", "right")]
     # 上位机画两张图：大赛道（完整一圈）和小赛道。主环/环岛的单独曲线会和

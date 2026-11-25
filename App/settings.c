@@ -22,10 +22,13 @@
  *     （光电 P 项满偏 15 是差速限幅的 2 倍，弯里一帧就打满，这就是
  *     L05~L01 连续弯"反打右转"的来源）；T_MAX 12 → 16；
  *     AppParams 变长，旧记录必须作废。
+ * 12：2026-11-25 新增 M_CPK（环岛相切点纠偏）；顺手把用户现场确认过的
+ *     M_OSCALE 0.50 → 0.47、A_OFFSET 45 → 47 写进默认值，
+ *     这样这次作废之后不用再手工补一遍。
  * 必须作废旧记录：Settings_Poll 在每次退出平衡时会自动落盘，
  * 所以 Flash 里一定存着上一版的参数。只改 param.c 的默认值不会生效
  * —— 被 Flash 记录盖掉，这一点已经踩过两次。 */
-#define SETTINGS_VERSION  11U
+#define SETTINGS_VERSION  12U
 
 typedef struct {
     uint32_t  magic;
