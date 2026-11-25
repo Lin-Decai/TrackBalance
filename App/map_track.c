@@ -790,12 +790,29 @@ static float map_dir_dot(uint16_t k, float c, float sn)
 #define MAP_ZB_CORNER 0x02U
 #define MAP_ZB_ASSIST 0x04U
 
+/* 段号 → 离线表的数组下标（2026-11-25 修）。
+ *
+ * ⚠ 老问题：顺时针跑（s_rev=1）时，`s_st.wp` 和 map_pt(i) 用的都是
+ * 【倒序空间】的下标（map_pt(i) = s_path[s_path_n-1-i]），但 kFullBits /
+ * kFullOpenFix / kFullCp 这些离线表是按【点序（正序）】下标存的。
+ * 直接把倒序下标当数组下标去查 → 查到的是赛道上镜像位置的另一个点：
+ * 直线被当成弯道、弯道被当成直线、辅助区和相切点全错位。
+ * 以前一直只跑逆时针（SRV=0）所以没暴露。
+ * 这里统一换算成【正序下标】再查表。 */
+static uint16_t map_tbl_idx(uint16_t seg)
+{
+    if ((s_rev != 0U) && (seg < s_path_n) && (s_path_n > 0U)) {
+        return (uint16_t)(s_path_n - 1U - seg);
+    }
+    return seg;
+}
+
 static uint8_t map_seg_bits(uint16_t seg)
 {
     if ((s_path != kFull) || (seg >= (uint16_t)sizeof(kFullBits))) {
         return 0U;
     }
-    return kFullBits[seg];
+    return kFullBits[map_tbl_idx(seg)];
 }
 
 static uint8_t map_seg_open(uint16_t seg)
@@ -839,7 +856,7 @@ static int8_t map_seg_open_fix(uint16_t seg)
     if ((s_path != kFull) || (seg >= (uint16_t)sizeof(kFullOpenFix))) {
         return 0;
     }
-    return kFullOpenFix[seg];
+    return kFullOpenFix[map_tbl_idx(seg)];
 }
 
 /* 位姿是不是落在某个环岛相切点的窗口里（前后各 MAP_CP_WIN 段）。 */
@@ -849,7 +866,8 @@ static uint8_t map_near_checkpoint(uint16_t seg)
         return 0U;
     }
     for (uint16_t i = 0U; i < MAP_CP_COUNT; ++i) {
-        int32_t ds = (int32_t)seg - (int32_t)kFullCp[i][2];
+        /* 相切点表里存的是【正序】段号，seg 在顺时针跑时是倒序下标，先换算 */
+        int32_t ds = (int32_t)map_tbl_idx(seg) - (int32_t)kFullCp[i][2];
 
         if (s_closed != 0U) {
             int32_t ring = (int32_t)s_path_n - 1;

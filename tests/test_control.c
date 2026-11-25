@@ -1560,6 +1560,68 @@ static void test_latch_and_corner_search(void)
     puts("PASS: correction latch outlives its zone; corner losses do start a search");
 }
 
+/* 顺时针跑（SRV=1）时，离线表必须用【正序下标】查。
+ *
+ * 老 bug：顺时针时 s_st.wp 是倒序空间的下标，直接当数组下标查
+ * kFullBits / kFullOpenFix / kFullCp，查到的是赛道上镜像位置的点。
+ *
+ * WP43 在拉直段（M03~M07，bit0），正序表里全白纠偏方向是 -1（左）。
+ * 车头朝反方向摆过去 → s_rev=1 → 同一个物理位置仍然要判成拉直段，
+ * 而且纠偏方向要取反（+1 右，因为车的左右反了）。 */
+static void test_reversed_zone_lookup(void)
+{
+    PhotoState photo = {0};
+    EncoderState enc = {0};
+    const MapStatus *m;
+    uint32_t t;
+
+    Param_Init();
+    g_params.map_cpm = 1.0f;
+    g_params.map_oscale = 1.0f;
+    g_params.map_speed = 6.0f;
+    g_params.map_speed_min = 3.0f;
+    g_params.map_ld_mm = 180.0f;
+    g_params.map_kpos = 0.05f;
+    g_params.map_kpos_d = 0.0f;
+    g_params.map_khd = 0.0f;
+    g_params.map_kyaw = 0.0f;
+    g_params.map_kff = 0.0f;
+    g_params.map_dif = 2.5f;
+    g_params.map_cpk = 0.05f;
+
+    Map_Init();
+    Map_SetTrack(0U);
+    /* WP43 (63,1035)，正序该段朝 -y；反着跑就把车头转成 +y */
+    Map_SetPose(63, 1035, 90.0f);
+    Map_SetMode(MAP_HYBRID);
+    assert(Map_RunStart() == 0U);
+
+    photo.lost = 0U;
+    photo.pos = 0;
+    t = 0U;
+    for (uint32_t i = 0; i < 10U; ++i) {
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    m = Map_Get();
+    assert(m->rev == 1U);                 /* 确认是反着跑 */
+    assert((m->zbits & 1U) != 0U);        /* 仍然是拉直段，不是镜像位置的弯道 */
+    assert((m->zbits & 2U) == 0U);
+
+    /* 全白：正序方向是左，反着跑要变成右 */
+    photo.lost = 1U;
+    for (uint32_t i = 0; i < 30U; ++i) {
+        t += 10U;
+        Map_Step(&photo, &enc, 0.0f, t);
+    }
+    m = Map_Get();
+    assert(m->rev == 1U);
+    assert((m->zbits & 1U) != 0U);
+    assert(m->cp_fix > 5.9f);             /* +6.0：反着跑要往右 */
+    assert(m->cp_fix < 6.1f);
+    puts("PASS: reversed (SRV=1) runs index the offline tables with the forward index");
+}
+
 /* 伪丢线的位置外推（2026-11-25 用户要求，方案 B：最近帧趋势）。
  *
  * 上一帧 pos=50（内侧探头），趋势是往正方向走 → 带子下一步只可能在
@@ -1992,6 +2054,7 @@ int main(void)
     test_rebound_seed();
     test_false_lost_extrapolate();
     test_latch_and_corner_search();
+    test_reversed_zone_lookup();
     test_hybrid_steer_cap();
     test_landmark_classification();
     test_map_landmark_fix();
