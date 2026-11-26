@@ -1,5 +1,7 @@
 #include "map_track.h"
+#include "comm.h"       /* 临时 RV 诊断行 */
 #include "param.h"
+#include <stdio.h>      /* 临时 RV 诊断行 */
 #include <string.h>
 
 /* ============================================================================
@@ -464,6 +466,48 @@ static uint16_t s_false_ms;             /* 本次伪丢线持续了多少 ms */
 static uint8_t  s_false_lost;           /* 1 = 本拍是"带子在两个探头之间" */
 static int16_t  s_pos_ctrl;             /* 本拍控制用的 pos（伪丢线时是外推值） */
 static float    s_pos_ext;              /* 光电饱和时累积的横向扩展量 mm（见 MAP_POS_SAT） */
+
+/* ---- 拉直段"扫视趋势反转点"检测（M05 / M11 / M23，2026-11-26 用户要求）----
+ *
+ * 几何保证（**不依赖能不能看到 00100**）：
+ *   逆时针：M05 光电侧别 左→右→左，M11 右→左→右，M23 左→右→左；顺时针全部取反。
+ *
+ * 数学：每次扫视里 pos 对【沿弦距离 t】近似线性  pos = a + b·t，
+ *       两段相邻扫视的反转点 = 两条直线的交点
+ *                  t* = (a2 − a1) / (b1 − b2)
+ *       盲区里 pos 看不到也没关系 —— 外推求交，精度由斜率决定（实测几毫米）。
+ *
+ * 用途：t* 落在某个地标的预期 WP 附近（±MAP_SW_WIN 段）时，
+ *       把位姿的【沿弦位置】拉到该地标、把【横向偏移】拉到该处黑带的横向位置。
+ *       **不产生任何转向输出**，纯修状态估计。
+ */
+#define MAP_SW_WIN        6U     /* 反转点离地标 WP 多少段以内才认 */
+#define MAP_SW_POS_MIN    25     /* |pos| ≥ 这个才算有效扫视样本 */
+#define MAP_SW_BLIND_MS   80U    /* 连续这么久没有有效样本 = 本次扫视结束 */
+#define MAP_SW_MIN_SPAN   6.0f   /* 一次扫视至少要覆盖这么多 mm 才算数 */
+#define MAP_SW_B_MIN      0.05f  /* |b| 太小（几乎平行）不参与求交 */
+
+typedef struct {
+    uint16_t wp;      /* 地标所在段号（正序） */
+    int8_t   dir;     /* 逆时针时第一段扫视的 pos 方向：+1 升 / -1 降 */
+} MapSweepLm;
+
+static const MapSweepLm kSweepLm[] = {
+    {  49U, (int8_t) 1 },   /* M05：左→右→左 */
+    {  83U, (int8_t)-1 },   /* M11：右→左→右 */
+    { 152U, (int8_t) 1 },   /* M23：左→右→左 */
+};
+#define MAP_SW_LM_N (sizeof(kSweepLm) / sizeof(kSweepLm[0]))
+
+static float    s_sw_t0;      /* 本次扫视第一个有效样本 */
+static float    s_sw_p0;
+static float    s_sw_t1;      /* 本次扫视最后一个有效样本 */
+static float    s_sw_p1;
+static uint8_t  s_sw_have;    /* 本次扫视是否已有样本 */
+static float    s_sw_a;       /* 上一次扫视的拟合直线 a */
+static float    s_sw_b;       /* 上一次扫视的拟合直线 b */
+static uint8_t  s_sw_prev;    /* 上一次扫视是否有效 */
+static uint8_t  s_sw_last_rev;/* 上一次反转落在哪条地标上（防止同一段反复修） */
 /* ---- 纠偏动作锁存（2026-11-25 用户要求）----
  * "在闭环段发出的纠偏动作，必须完全执行完才归还地图；即使车头已经开进
  *  开环区间，也要把这个动作做完。" 以前是每拍按当前区段重新判断，
@@ -882,6 +926,53 @@ static uint8_t map_seg_assist(uint16_t seg)
 /* 拉直段"按折线侧全白纠偏"已于 2026-11-26 停用，kFullOpenFix 表也不再导出
  * （省 341 字节 Flash）。需要恢复时：把生成器里 emit 的 `if False` 放开，
  * 再把 build_open_fix 的调用放开，然后把这里换回查表实现。 */
+
+/* 拉直段扫视检测：每拍喂一次 (pos, 沿路径绝对距离 t_mm)。
+ * 返回 1 = 本拍算出一次"相邻两段扫视的反转点"，*out_t 给出它的 t（mm）。
+ * 调用方再用 *out_t 和地标位置比较。见上面的数学说明。 */
+static uint8_t map_sweep_step(int16_t pos, float t_mm, uint8_t blind_ms, float *out_t)
+{
+    if ((pos >= MAP_SW_POS_MIN) || (pos <= -MAP_SW_POS_MIN)) {
+        if (s_sw_have == 0U) {
+            s_sw_t0 = t_mm;
+            s_sw_p0 = (float)pos;
+            s_sw_have = 1U;
+        }
+        s_sw_t1 = t_mm;
+        s_sw_p1 = (float)pos;
+        return 0U;
+    }
+    if ((s_sw_have == 0U) || (blind_ms < MAP_SW_BLIND_MS)) {
+        return 0U;
+    }
+
+    {
+        float span = s_sw_t1 - s_sw_t0;
+        float b;
+        float a;
+        uint8_t hit = 0U;
+
+        if (span >= MAP_SW_MIN_SPAN) {
+            b = (s_sw_p1 - s_sw_p0) / span;
+            a = s_sw_p0 - (b * s_sw_t0);
+            if ((b > MAP_SW_B_MIN) || (b < -MAP_SW_B_MIN)) {
+                if ((s_sw_prev != 0U) && ((b * s_sw_b) < 0.0f)) {
+                    *out_t = (a - s_sw_a) / (s_sw_b - b);
+                    hit = 1U;
+                }
+                s_sw_a = a;
+                s_sw_b = b;
+                s_sw_prev = 1U;
+            }
+        }
+        s_sw_have = 0U;
+        if (hit != 0U) {
+            s_sw_prev = 0U;          /* 用完就清，下一次反转要两段新扫视 */
+            return 1U;
+        }
+    }
+    return 0U;
+}
 
 /* 位姿是不是落在某个环岛相切点的窗口里（前后各 MAP_CP_WIN 段）。 */
 static uint8_t map_near_checkpoint(uint16_t seg)
@@ -2441,6 +2532,41 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 }
             }
             */
+
+            /* ---------- 5'''''. 拉直段扫视反转点 → 沿弦位置修正（2026-11-26）----------
+             * 用户要求：在 M05/M11/M23 附近识别"左→右→左"这类扫视趋势，
+             * 算出趋势反转点，把它当地标来修轨迹。
+             * 这里只做【沿弦位置】的重同步 —— 不产生任何转向输出。
+             * 反转点用的是两次扫视直线外推求交，所以盲区里也算得出来。 */
+            if ((s_st.mode == MAP_HYBRID) && (s_seg_open != 0U) && (photo != 0)) {
+                float t_abs = ((float)seg + seg_t) * 50.0f;
+                float t_rev;
+                uint16_t bms = (s_blind_ms > 255U) ? 255U : s_blind_ms;
+
+                if (map_sweep_step(photo->pos, t_abs, (uint8_t)bms, &t_rev) != 0U) {
+                    for (uint8_t i = 0U; i < MAP_SW_LM_N; ++i) {
+                        float tl = (float)kSweepLm[i].wp * 50.0f;
+
+                        if ((t_rev > (tl - ((float)MAP_SW_WIN * 50.0f))) &&
+                            (t_rev < (tl + ((float)MAP_SW_WIN * 50.0f))) &&
+                            (s_sw_last_rev != (uint8_t)(i + 1U))) {
+                            const int16_t *lp = map_pt(kSweepLm[i].wp);
+                            char rv[48];
+
+                            s_sw_last_rev = (uint8_t)(i + 1U);
+                            s_x = (float)lp[0];
+                            s_y = (float)lp[1];
+                            s_st.x_mm = s_x;
+                            s_st.y_mm = s_y;
+                            (void)snprintf(rv, sizeof(rv), "RV L=%u W=%u R=%.0f\r\n",
+                                           (unsigned)kSweepLm[i].wp, (unsigned)seg,
+                                           (double)t_rev);
+                            Comm_SendText(rv);
+                            break;
+                        }
+                    }
+                }
+            }
 
             if (s_search_dir != 0) {
                 /* 接管：整个换掉地图的转向（含 yaw 阻尼和光电项）。

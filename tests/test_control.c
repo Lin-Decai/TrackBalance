@@ -10,6 +10,14 @@
 #include "line_track.h"
 #include "map_track.h"
 
+/* map_track.c 里那段临时 RV 诊断会调 Comm_SendText；主机测试不链接 comm.c，
+ * 这里给个空实现（签名与 App/comm.h 一致）。 */
+void Comm_SendText(const char *text)
+{
+    (void)text;
+}
+
+
 HostGpio g_host_gpio_b;
 static uint32_t now_ms;
 uint32_t HAL_GetTick(void) { return now_ms; }
