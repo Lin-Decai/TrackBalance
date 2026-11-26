@@ -323,7 +323,8 @@ def turn_angle(nodes, prev_name, name, next_name):
     return math.degrees(((d2 - d1 + math.pi) % (2 * math.pi)) - math.pi)
 
 
-def build_checkpoints(smoothed, raw_core, full_pts, max_dev=6.0, min_gap=150.0):
+def build_checkpoints(smoothed, raw_core, full_pts, max_dev=6.0, min_gap=150.0,
+                      exclude_xy=(), exclude_r=60.0):
     """生成【相切点】表：黑带（原始折线）与平滑线（kFull）贴在一起的采样点。
 
     环岛的原始黑带是折线，固件跑的是平滑后的曲线 —— 两者只在每条边的
@@ -332,7 +333,14 @@ def build_checkpoints(smoothed, raw_core, full_pts, max_dev=6.0, min_gap=150.0):
     所以它们是天然的检查站，用来判断"这段弯到底跑没跑住"。
 
     做法：算每个平滑采样点到原始折线的垂直距离，取距离的极小值
-    （< max_dev），再按 min_gap 去重。"""
+    （< max_dev），再按 min_gap 去重。
+
+    ⚠ 2026-11-26 用户指出：**J1 / J2 是路口，不是相切点**。
+    它们是被人为 `pins` 钉住的交点（防止环岛与主线脱开），平滑线必然
+    正好穿过原始节点 → 距离恒为 0 → 一定满足"极小值 < max_dev"，
+    于是被误判成"最完美的相切点"。后果是 seg=0（J1）的 ±8 段窗口
+    把 WP 0~8（含 M01 进弯）也圈进了纠偏区，搜索在那里被允许启动。
+    所以这里用 exclude_xy 把路口半径 exclude_r 以内的点全部排除。"""
     def seg_dist(px, py, ax, ay, bx, by):
         ex, ey = bx - ax, by - ay
         den = ex * ex + ey * ey
@@ -354,12 +362,19 @@ def build_checkpoints(smoothed, raw_core, full_pts, max_dev=6.0, min_gap=150.0):
 
     n = len(smoothed)
     cand = []
+    skipped = 0
     for i in range(n):
+        cx, cy = smoothed[i]
+        if any(math.hypot(cx - ox, cy - oy) < exclude_r for ox, oy in exclude_xy):
+            skipped += 1
+            continue
         d0 = dist[(i - 1) % n]
         d1 = dist[i]
         d2 = dist[(i + 1) % n]
         if (d1 <= d0) and (d1 <= d2) and (d1 < max_dev):
             cand.append(i)
+    if skipped:
+        print("    相切点排除路口附近的采样点 %d 个" % skipped)
 
     # 按弧长去重：同一段贴合区只留一个点
     out = []
@@ -814,13 +829,17 @@ def main():
     print("地标 %d 个：十字 %d、Y口 %d、120°折返 %d、直角 %d"
           % (len(full["lm"]), cnt[1], cnt[2], cnt[3], cnt[4]))
 
-    # 相切点：两个环岛的黑带（原始折线）与平滑线贴合的采样点
+    # 相切点：两个环岛的黑带（原始折线）与平滑线贴合的采样点。
+    # 路口（J1/J2）要排除：它们是被 pin 住的交点，不是"边中段相切"。
+    junction_xy = [(nodes[n][0] * 1000.0, nodes[n][1] * 1000.0)
+                   for n in data.get("junction_nodes", []) if n in nodes]
     cps = []
     for idx in (1, 2):
         raw_core_ring = [(nodes_true[n][0] * 1000.0, nodes_true[n][1] * 1000.0)
                          for n in data["loops"][idx]["nodes"]]
         cps += build_checkpoints(by_id[("left", "right")[idx - 1]]["points"],
-                                 raw_core_ring, full_pts)
+                                 raw_core_ring, full_pts,
+                                 exclude_xy=junction_xy)
     full["cp"] = cps
     print("环岛相切点 %d 个" % len(cps))
 
