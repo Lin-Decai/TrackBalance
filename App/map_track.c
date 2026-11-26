@@ -296,20 +296,8 @@ static float cos_deg(float d)
 #define MAP_CP_MAX         4.0f   /* 绝对上限 counts/10ms */
 #define MAP_CP_OPPOSE_FRAC 0.4f   /* 与地图转向相反时，最多抵掉 |steer| 的这么多 */
 #define MAP_CP_OPPOSE_MIN  2.0f   /* 但至少留这个反向权限（直道上 steer≈0 时仍能纠） */
-/* 读数可信度：|pos| ≥ MAP_POS_SIDE_MIN 且同侧连续 MAP_CP_TRUST_MS，
- * 就地认为"车真的偏到那边去了"，这时纠偏可以突破上面那道反向上限、
- * 甚至接管转向（见 5'' 的注释）。 */
-#define MAP_POS_SIDE_MIN     40
-/* 同侧要持续这么久才算可信。2026-11-25：250 → 800。
- * 250ms 太短了：急弯里黑带从探头列上横扫过去，POS=+100 站稳 300~500ms
- * 是【正常现象】（顶点切内道），不是"车偏到外面去了"。实测 M01 左转
- * （WP=5）就是被它误判成可信，纠偏抢了转向 → 用户看到"左转到一半莫名右转"。
- * 真正的偏内会持续好几秒（L02~L01 那种），800ms 能干净地分开这两种。 */
-#define MAP_CP_TRUST_MS      800U
-#define MAP_CP_TAKEOVER_POS  75   /* 偏得够狠：|pos| ≥ 75 */
-/* 地图自己正在急转（|steer| 大于这个）时，一律不许纠偏突破反向上限、
- * 更不许抢转向 —— 急弯里 UV 本来就不可信，而地图的弯是可信的。 */
-#define MAP_CP_TRUST_MAP_MAX 5.0f
+/* 读数可信度那一套（突破反向上限 / 纠偏接管转向）已于 2026-11-25 停用，
+ * 见 5'' 里"上限②"的注释。 */
 
 /* ---------- 丢线搜索：照抄 line_track.c:776-819（2026-11-25 第5版）----------
  * 光电模式已经实车跑通的找线逻辑，混合模式原样搬过来：
@@ -426,9 +414,6 @@ static uint8_t  s_assist;              /* 1 = 当前在用户指定的光电辅�
  * 不能用 s_lost_ms / s_lost_mm —— 那两个在弯道/拉直段里是冻结的
  * （故意不累计，否则 1m 连续弯会被判停车），拿来做纠偏力度只会恒为 0。 */
 static uint16_t s_blind_ms;
-/* 读数可信度：|pos| 明显偏向同一侧持续了多久（用来决定能不能突破反向上限） */
-static int8_t   s_pos_sign;
-static uint16_t s_pos_same_ms;
 static float    s_cp_fix;              /* 相切点这一拍补了多少（诊断） */
 /* ---- 丢线搜索（照抄 line_track.c 的 s_search_dir / s_search_flip）---- */
 static int8_t   s_search_dir;           /* 0 = 没在搜索；+1 往右 / -1 往左 */
@@ -868,6 +853,9 @@ static uint8_t map_seg_assist(uint16_t seg)
 /* 拉直段【全白】时的纠偏方向：-1 左 / 0 不纠 / +1 右（kFullOpenFix，生成器产出）。
  * 方向 = 真实折线（黑带）相对拉直弦的那一侧 —— 折线在左就左打。
  * 见 tools/track/round_corners.py 的 build_open_fix。 */
+/* 目前无人调用（拉直段规则纠偏已停用），保留以便随时恢复 */
+static int8_t map_seg_open_fix(uint16_t seg) __attribute__((unused));
+
 static int8_t map_seg_open_fix(uint16_t seg)
 {
     if ((s_path != kFull) || (seg >= (uint16_t)sizeof(kFullOpenFix))) {
@@ -1304,8 +1292,6 @@ void Map_RunStop(void)
     s_pos_ctrl = 0;
     s_cp_latch = 0U;
     s_cp_latch_ms = 0U;
-    s_pos_sign = 0;
-    s_pos_same_ms = 0U;
     s_search_dir = 0;
     s_search_flip = 0U;
     s_search_lock = 0U;
@@ -1550,26 +1536,6 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
             s_false_ms = 0U;
             s_false_lost = 0U;
             s_gap_ms = MAP_GAP_MS;
-            /* 同侧持续计时：|pos| 够大而且方向没变才算"车真的偏到那边"。
-             * pos 在 0/±25/±50/±100 之间跳时会被清零，不会误判。 */
-            if ((photo->pos >= (int16_t)MAP_POS_SIDE_MIN) ||
-                (photo->pos <= -(int16_t)MAP_POS_SIDE_MIN)) {
-                int8_t sg = (photo->pos > 0) ? (int8_t)1 : (int8_t)-1;
-
-                if (sg == s_pos_sign) {
-                    if (s_pos_same_ms < (uint16_t)(60000U - (uint16_t)dt)) {
-                        s_pos_same_ms = (uint16_t)(s_pos_same_ms + (uint16_t)dt);
-                    } else {
-                        s_pos_same_ms = 60000U;
-                    }
-                } else {
-                    s_pos_sign = sg;
-                    s_pos_same_ms = (uint16_t)dt;
-                }
-            } else {
-                s_pos_sign = 0;
-                s_pos_same_ms = 0U;
-            }
         } else if (s_gap_ms > (uint16_t)dt) {
             s_gap_ms = (uint16_t)(s_gap_ms - (uint16_t)dt);
         } else {
@@ -2242,40 +2208,22 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                  * 并且改为由纠偏【接管】转向 —— 否则 STF+4.0 永远抵不过一个
                  * -4.4 的弯，车只会被拉直、不会往外走。 */
                 {
-                    float steer_map = steer;
-                    float sm_map = (steer_map < 0.0f) ? -steer_map : steer_map;
-                    float pos_abs = (s_pos_ctrl < 0) ? -(float)s_pos_ctrl
-                                                     : (float)s_pos_ctrl;
-                    /* 可信 = 读数偏得明显、同侧持续够久、而且地图自己不是在急转 */
-                    uint8_t trust = ((s_pos_same_ms >= MAP_CP_TRUST_MS) &&
-                                     (pos_abs >= (float)MAP_POS_SIDE_MIN) &&
-                                     (sm_map <= MAP_CP_TRUST_MAP_MAX)) ? 1U : 0U;
+                    float sm = (steer < 0.0f) ? -steer : steer;
+                    float lim = MAP_CP_OPPOSE_FRAC * sm;
 
-                    if (trust == 0U) {
-                        float sm = (steer < 0.0f) ? -steer : steer;
-                        float lim = MAP_CP_OPPOSE_FRAC * sm;
-
-                        if (lim < MAP_CP_OPPOSE_MIN) {
-                            lim = MAP_CP_OPPOSE_MIN;
-                        }
-                        if (((s_cp_fix > 0.0f) && (steer < 0.0f)) ||
-                            ((s_cp_fix < 0.0f) && (steer > 0.0f))) {
-                            if (s_cp_fix > lim) {
-                                s_cp_fix = lim;
-                            } else if (s_cp_fix < -lim) {
-                                s_cp_fix = -lim;
-                            }
-                        }
+                    if (lim < MAP_CP_OPPOSE_MIN) {
+                        lim = MAP_CP_OPPOSE_MIN;
                     }
-                    if ((trust != 0U) && (pos_abs >= (float)MAP_CP_TAKEOVER_POS) &&
-                        ((s_cp_fix > 0.0f) != (steer_map > 0.0f))) {
-                        /* 读数可信 + 偏得狠 + 和地图转向相反 → 纠偏接管，
-                         * 不再"贴"在地图的弯上求和（求和永远回不了正）。 */
-                        steer = s_cp_fix;
-                    } else {
-                        steer = steer_map + s_cp_fix;
+                    if (((s_cp_fix > 0.0f) && (steer < 0.0f)) ||
+                        ((s_cp_fix < 0.0f) && (steer > 0.0f))) {
+                        if (s_cp_fix > lim) {
+                            s_cp_fix = lim;
+                        } else if (s_cp_fix < -lim) {
+                            s_cp_fix = -lim;
+                        }
                     }
                 }
+                steer += s_cp_fix;
             }
 
             /* ---------- 5'''. 丢线搜索（照抄 line_track.c:776-819）----------
@@ -2297,11 +2245,13 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                  * 伪丢线判据见 1.5：上一帧不是最外侧那一路、且没超过
                  * MAP_FALSE_MAX_MS。切点上"带子卡在两个探头之间"就是这种情况，
                  * 以前它会误触发搜索，把转向直接打到 ±8。 */
-            } else if ((s_seg_open != 0U) && (s_search_dir == 0)) {
-                /* 【拉直段】里不【启动】搜索：那一段光电本来就要横穿折线黑带，
-                 * 搜也搜不准，按用户要求保持纯开环。
-                 * 但已经在跑的搜索不在这里取消 —— 用户要求"开始的动作必须做完"，
-                 * 车头开着开着进入拉直段，也要把搜索执行完。 */
+            } else if ((corr_zone == 0U) && (s_search_dir == 0)) {
+                /* 【不在用户指定的纠偏区】里就不【启动】搜索。
+                 * 2026-11-25 曾放开成"只要不是拉直段就搜"（提交 3fb2190），
+                 * 结果弯道里（十字环）也开搜，实测"第一个十字环线就出现
+                 * 错误的纠偏、车没法正常跑"，用户要求恢复成
+                 * "只有我规定的一些片段是闭环段"。
+                 * 已经在跑的搜索仍然不在这里取消 —— "开始的动作必须做完"。 */
             } else if (s_search_lock != 0U) {
                 /* 上一次已经找过 8 秒还没找到：这次先用地图跑，等真看到线再解锁 */
             } else if (s_search_dir == 0) {
@@ -2344,16 +2294,15 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 }
             }
 
-            /* ---------- 5''''. 拉直段里全白的规则纠偏（2026-11-25 用户要求）----------
-             * 拉直段是拿一条弦把 120° 折返抹平，真实黑带是歪的、整条折线都在
-             * 弦的同一侧。所以这段的判定完全按地图规则来：
-             *   · 位图有任何一路有黑（"有 1"）→ 很可能是横穿的折线碎片，
-             *     这里判断不了真假 → 【不干预】，纯开环；
-             *   · 彻底全白 → 车底下什么都没有，说明车在弦的另一侧 →
-             *     朝折线那一侧纠。方向来自 kFullOpenFix（生成器按真实折线
-             *     相对弦的横向偏移离线算好），逆时针行驶时折线在左就左打。
-             * 用户原话："拉直段的找线纠偏完全可以根据地图和跑动方向 rule-based
-             * 制定方向"。 */
+            /* ---------- 5''''. 拉直段里全白的规则纠偏 —— 【已停用】----------
+             * 2026-11-25 当过一版（提交 3a085c9），实测"在第一个十字环线就出现
+             * 错误的纠偏、车没法正常跑"，用户要求关掉，恢复成
+             * "只有用户指定的片段才是闭环段"。
+             * 代码和数据表（kFullOpenFix）都留着，需要时把下面这段放开即可。
+             *
+             * 原意：拉直段是拿一条弦把 120° 折返抹平，真实黑带整条折线都在弦的
+             * 同一侧；位图有任何一路有黑就不干预，彻底全白则朝折线那一侧纠。
+             *
             if ((s_st.mode == MAP_HYBRID) && (s_seg_open != 0U) &&
                 (s_seeing == 0U) && (s_search_dir == 0)) {
                 int8_t ofx = map_seg_open_fix(seg);
@@ -2362,12 +2311,13 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                     float amp = MAP_OPEN_FIX_AMP;
 
                     if (s_rev != 0U) {
-                        amp = -amp;      /* 反着跑（SRV=1）时左右对调 */
+                        amp = -amp;
                     }
                     steer = (ofx > 0) ? amp : -amp;
                     s_cp_fix = steer;
                 }
             }
+            */
 
             if (s_search_dir != 0) {
                 /* 接管：整个换掉地图的转向（含 yaw 阻尼和光电项）。

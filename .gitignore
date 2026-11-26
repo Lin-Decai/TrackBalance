@@ -40,6 +40,8 @@ tools/BluetoothConsole/logs/
 openocd.log
 *.log
 logs/
+# 但 records/ 下的存档日志要进仓库（里程碑现场数据，logs/ 本身被忽略）
+!records/**/*.log
 
 # ---------- 操作系统 ----------
 Thumbs.db

@@ -1537,7 +1537,10 @@ static void test_latch_and_corner_search(void)
     m = Map_Get();
     nearf(m->cp_fix, 0.0f);
 
-    /* ---------- ② 纯弯道里丢线必须启动搜索 ---------- */
+    /* ---------- ② 纯弯道（不在用户指定片段里）丢线【不】启动搜索 ----------
+     * 2026-11-25 用户要求恢复："只有我规定的一些片段是闭环段"。
+     * 之前在弯道里也开搜（提交 3fb2190），实测"第一个十字环线就出现错误的
+     * 纠偏、车没法正常跑"，已经改回去。 */
     Map_Init();
     Map_SetTrack(0U);
     /* WP=294：纯弯道（bits=2），不在辅助区、也不在任何相切点窗口里。
@@ -1547,12 +1550,12 @@ static void test_latch_and_corner_search(void)
     assert(Map_RunStart() == 0U);
 
     photo.lost = 0U;
-    photo.pos = 100;                      /* 最外侧 → 才可能是真丢线 */
+    photo.pos = 100;
     for (uint32_t i = 0U; i < 80U; ++i) {
         t += 10U;
         Map_Step(&photo, &enc, 0.0f, t);
     }
-    photo.lost = 1U;                      /* 真丢线 */
+    photo.lost = 1U;
     enc.speed_l = 5;
     enc.speed_r = 5;
     for (uint32_t i = 0U; i < 30U; ++i) {
@@ -1560,76 +1563,11 @@ static void test_latch_and_corner_search(void)
         Map_Step(&photo, &enc, 0.0f, t);
     }
     m = Map_Get();
-    assert(m->assist == 0U);              /* 不在辅助区 */
-    assert((m->zbits & 4U) == 0U);        /* 也不在辅助区 */
+    assert(m->assist == 0U);
+    assert((m->zbits & 4U) == 0U);        /* 不在辅助区 */
     assert((m->zbits & 2U) != 0U);        /* 确实在弯道 */
-    assert(m->search_dir == 1);           /* 但搜索必须已经启动（往右） */
-    assert(m->steer > 7.9f);              /* 而且是接管，不是叠加 */
-    puts("PASS: correction latch outlives its zone; corner losses do start a search");
-}
-
-/* 读数持续同侧时，纠偏要能突破"反向上限"并接管转向（2026-11-25）。
- *
- * 实测 19:46 日志 L02~L01（环岛内偏内）：
- *   WP=328 POS=+100 STF=-4.4 CPF=+2.3 → ST=-3.4（还在往内转）
- *   WP=329 POS=+100 STF=-3.3 CPF=+2.0 → ST=-3.1
- * 用户："L01 到 L02 开始偏内，却没有向外纠偏"。
- * 原因是地图要的 -4.4 加上限幅后的 +2.0，净转向仍然是负的；
- * 而且再丢线时搜索方向也会被"用地图方向"那条规则翻成往内。
- *
- * 现在：|pos|≥75 且同侧连续 250ms → 纠偏不吃反向上限、并在反向时接管转向；
- * 搜索也不再被地图的弯反向覆盖。 */
-static void test_trusted_correction_takes_over(void)
-{
-    PhotoState photo = {0};
-    EncoderState enc = {0};
-    const MapStatus *m;
-    uint32_t t = 0U;
-
-    Param_Init();
-    g_params.map_cpm = 1.0f;
-    g_params.map_oscale = 1.0f;
-    g_params.map_speed = 6.0f;
-    g_params.map_speed_min = 3.0f;
-    g_params.map_ld_mm = 180.0f;
-    g_params.map_kpos = 0.05f;
-    g_params.map_kpos_d = 0.0f;
-    g_params.map_khd = 0.0f;
-    g_params.map_kyaw = 0.0f;
-    g_params.map_kff = 1.0f;
-    g_params.map_dif = 2.5f;
-    g_params.map_cpk = 0.05f;
-
-    Map_Init();
-    Map_SetTrack(0U);
-    /* WP328 附近，路径朝 +y；故意把车摆到路径右侧 60mm，
-     * 让纯跟踪要求左转（往内），和 pos=+100（线在右，该往外）正好相反。 */
-    Map_SetPose(1700, 1586, 90.0f);
-    Map_SetMode(MAP_HYBRID);
-    assert(Map_RunStart() == 0U);
-
-    photo.lost = 0U;
-    photo.pos = 100;                     /* 线在右边 = 车偏内，该往外（右）打 */
-    for (uint32_t i = 0U; i < 120U; ++i) {   /* 800ms：可信度计时要求 */
-        t += 10U;
-        Map_Step(&photo, &enc, 0.0f, t);
-    }
-    m = Map_Get();
-    assert(m->rev == 0U);
-    assert(m->steer_ff < -1.0f);         /* 地图确实想往左（往内）转 */
-    assert(m->cp_fix > 3.9f);            /* 纠偏不再被压成 2.0 */
-    assert(m->steer > 0.5f);             /* 接管：真往外（右）打 */
-
-    /* 再丢线：搜索方向必须保持 +1（往右），不能被地图的弯翻成往左 */
-    photo.lost = 1U;
-    for (uint32_t i = 0U; i < 40U; ++i) {
-        t += 10U;
-        Map_Step(&photo, &enc, 0.0f, t);
-    }
-    m = Map_Get();
-    assert(m->search_dir == 1);
-    assert(m->steer > 7.4f);   /* 被差速限幅卡到 3.0x2.5=7.5 */
-    puts("PASS: a sustained one-sided reading overrides the opposition cap and takes over");
+    assert(m->search_dir == 0);           /* 但这里不归它管：不搜索 */
+    puts("PASS: correction latch outlives its zone; pure corners stay open loop");
 }
 
 /* 顺时针跑（SRV=1）时，离线表必须用【正序下标】查。
@@ -1680,7 +1618,7 @@ static void test_reversed_zone_lookup(void)
     assert((m->zbits & 1U) != 0U);        /* 仍然是拉直段，不是镜像位置的弯道 */
     assert((m->zbits & 2U) == 0U);
 
-    /* 全白：正序方向是左，反着跑要变成右 */
+    /* 全白：拉直段既不纠偏也不搜索（规则纠偏已停用） */
     photo.lost = 1U;
     for (uint32_t i = 0; i < 30U; ++i) {
         t += 10U;
@@ -1688,9 +1626,9 @@ static void test_reversed_zone_lookup(void)
     }
     m = Map_Get();
     assert(m->rev == 1U);
-    assert((m->zbits & 1U) != 0U);
-    assert(m->cp_fix > 5.9f);             /* +6.0：反着跑要往右 */
-    assert(m->cp_fix < 6.1f);
+    assert((m->zbits & 1U) != 0U);        /* 仍然是拉直段 */
+    nearf(m->cp_fix, 0.0f);               /* 拉直段保持纯开环 */
+    assert(m->search_dir == 0);
     puts("PASS: reversed (SRV=1) runs index the offline tables with the forward index");
 }
 
@@ -2127,7 +2065,6 @@ int main(void)
     test_false_lost_extrapolate();
     test_latch_and_corner_search();
     test_reversed_zone_lookup();
-    test_trusted_correction_takes_over();
     test_hybrid_steer_cap();
     test_landmark_classification();
     test_map_landmark_fix();
