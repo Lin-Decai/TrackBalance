@@ -1157,7 +1157,10 @@ static void test_map_zone_splits_mode(void)
     }
     m = Map_Get();
     assert(m->zone == 0U);               /* 分区表判为直道 */
-    nearf(m->steer_pos, g_params.map_kpos * 50.0f);
+    /* P 项至少要有 kpos×50 = 2.5；2026-11-26 起还叠加了"航向误差回正"项
+     * （M_KHDPOSE×车头-路径夹角，上限 ±3），所以这里只保证不减、且不失控。 */
+    assert(m->steer_pos >= 2.5f);
+    assert(m->steer_pos < 6.0f);
     nearf(m->pos_meas, 50.0f);
     assert(m->speed > 5.5f);             /* 直道不乘 M_CSPD */
     puts("PASS: corner zones force open loop, straights keep the photo loop");

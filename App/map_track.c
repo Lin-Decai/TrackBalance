@@ -158,6 +158,28 @@ static float cos_deg(float d)
 #define MAP_KPOSE_BOOST    2.0f   /* 相切点窗口 / 光电辅助区 */
 #define MAP_KPOSE_CORNER   0.5f   /* 普通弯道（pos 在弯里没那么可信） */
 #define MAP_KPOSE_MAX_CORR 2.0f   /* 每拍最多挪多少 mm，防止离散读数把位姿拽飞 */
+
+/* ---- 光电"饱和累积"（2026-11-26 方案 A 的补丁，用户要求）----
+ * 五路光电的物理量程只有 ±25mm（最外一路在 ±24mm），|pos|=100 就顶格了。
+ * 融合把位姿拉到 ±25mm 就收敛，PC 掉回 0，纯跟踪随后只出 ~1.3 counts ——
+ * 这就是"偏了却看不到纠偏"的结构性原因。
+ * 做法：|pos| 到饱和区（≥90）就认为真值已经超出量程，按限速继续累积一个
+ * "扩展量"加到测量值上；一旦 |pos| 掉出饱和区（说明纠偏起作用了）就按
+ * 时间常数回落。三条约束缺一不可，否则就是 2026-11-25 10:06 那次
+ * "位姿被一路推出赛道"的老 bug：
+ *   ① 只在饱和时累积（不饱和时 pos 本身是绝对量，不需要外推）
+ *   ② 限速 20mm/s（不是每拍无脑加）
+ *   ③ 总量封顶 100mm，并随时间回落
+ */
+#define MAP_POS_SAT        90
+#define MAP_POS_EXT_RATE   0.02f  /* mm 每 ms（= 20mm/s） */
+#define MAP_POS_EXT_DECAY  0.98f  /* 每拍（10ms）回落系数，τ≈0.5s */
+#define MAP_POS_EXT_MAX    100.0f /* 扩展量上限 mm */
+/* ---- 航向误差回正（2026-11-26 用户要求"00100 反打要看得见"）----
+ * 用【车头相对路径切向的夹角】直接回正，而不是靠 s_head 那个滞后的积分。
+ * 只按 (1-|pos|/100) 的权重出力，所以它不可能 windup：一推离中心自己就衰减。 */
+#define MAP_KHDPOSE        0.6f   /* counts / 度 */
+#define MAP_HD_TERM_MAX    3.0f   /* 这一项的出力上限 counts */
 /* 光电偏差的 D 项已改成参数 M_KPD（原来硬编码 0.06，一帧跳变就打 12 counts）。 */
 /* 航向保持的启用门限：路径曲率小于这个才认为"地图切向可信"。
  * 地图轨迹在直角处被平滑成了圆弧（R≈80~150mm），弯道里的切向是个中间角，
@@ -441,6 +463,7 @@ static float    s_pos_rate;             /* pos 每拍变化量（低通），全
 static uint16_t s_false_ms;             /* 本次伪丢线持续了多少 ms */
 static uint8_t  s_false_lost;           /* 1 = 本拍是"带子在两个探头之间" */
 static int16_t  s_pos_ctrl;             /* 本拍控制用的 pos（伪丢线时是外推值） */
+static float    s_pos_ext;              /* 光电饱和时累积的横向扩展量 mm（见 MAP_POS_SAT） */
 /* ---- 纠偏动作锁存（2026-11-25 用户要求）----
  * "在闭环段发出的纠偏动作，必须完全执行完才归还地图；即使车头已经开进
  *  开环区间，也要把这个动作做完。" 以前是每拍按当前区段重新判断，
@@ -1847,6 +1870,15 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
              * 融合权重按场景给：相切点/辅助区最信光电，普通弯道降一半，
              * 拉直段（黑带是折线碎片，pos 没意义）完全不用。
              * 每拍修正量还要限幅，防止一个离散读数把位姿拽飞。 */
+            /* 饱和扩展量：默认每拍回落，只有 |pos| 顶格时才会被推上去。
+             * 放在融合块外面，这样"看不到线 / 拉直段"时它也会自然泄掉。 */
+            s_pos_ext *= MAP_POS_EXT_DECAY;
+            if (s_pos_ext > MAP_POS_EXT_MAX) {
+                s_pos_ext = MAP_POS_EXT_MAX;
+            } else if (s_pos_ext < -MAP_POS_EXT_MAX) {
+                s_pos_ext = -MAP_POS_EXT_MAX;
+            }
+
             if ((s_st.mode == MAP_HYBRID) && (photo != 0) && (photo->lost == 0U) &&
                 (g_params.map_kpose > 0.0f)) {
                 float w = MAP_KPOSE_TRUST;
@@ -1869,18 +1901,35 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                         float ny = ex / len;           /* 左法向 y */
                         float d_pose = ((s_x - cx) * nx) + ((s_y - cy) * ny);
                         float d_meas = (float)s_pos_hold * MAP_POS_MM;
-                        float corr = g_params.map_kpose * w * (d_meas - d_pose);
 
-                        if (corr > MAP_KPOSE_MAX_CORR) {
-                            corr = MAP_KPOSE_MAX_CORR;
-                        } else if (corr < -MAP_KPOSE_MAX_CORR) {
-                            corr = -MAP_KPOSE_MAX_CORR;
+                        /* 饱和累积：|pos| 顶格说明真值超出 ±25mm 量程，
+                         * 按限速继续往同方向推（见 MAP_POS_SAT 的注释）。 */
+                        if ((s_pos_hold >= (int16_t)MAP_POS_SAT) ||
+                            (s_pos_hold <= -(int16_t)MAP_POS_SAT)) {
+                            s_pos_ext += ((s_pos_hold > 0) ? 1.0f : -1.0f)
+                                         * MAP_POS_EXT_RATE * (float)dt;
+                            if (s_pos_ext > MAP_POS_EXT_MAX) {
+                                s_pos_ext = MAP_POS_EXT_MAX;
+                            } else if (s_pos_ext < -MAP_POS_EXT_MAX) {
+                                s_pos_ext = -MAP_POS_EXT_MAX;
+                            }
                         }
-                        s_x += nx * corr;
-                        s_y += ny * corr;
-                        s_st.pose_corr = corr;
-                        s_st.x_mm = s_x;
-                        s_st.y_mm = s_y;
+                        d_meas += s_pos_ext;
+
+                        {
+                            float corr = g_params.map_kpose * w * (d_meas - d_pose);
+
+                            if (corr > MAP_KPOSE_MAX_CORR) {
+                                corr = MAP_KPOSE_MAX_CORR;
+                            } else if (corr < -MAP_KPOSE_MAX_CORR) {
+                                corr = -MAP_KPOSE_MAX_CORR;
+                            }
+                            s_x += nx * corr;
+                            s_y += ny * corr;
+                            s_st.pose_corr = corr;
+                            s_st.x_mm = s_x;
+                            s_st.y_mm = s_y;
+                        }
                     }
                 }
             }
@@ -2136,6 +2185,34 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                                 head_scale = 0.0f;
                             }
                             s_st.steer_pos += g_params.map_khd * s_head * head_scale;
+
+                            /* ---------- 航向误差回正（2026-11-26 用户要求）----------
+                             * 用户："直道纠偏后到 00100 马上反打回正，完全看不到现象"。
+                             * 上面那一项是【积分】出来的（滞后，且直道上只有 ~1 个计数），
+                             * 这里改用【直接测量】：车头相对路径切向歪了多少度。
+                             *   cross = tx·sin(hd) − ty·cos(hd) ≈ sin(车头 − 路径)
+                             *   车头偏左(cross>0) → 输出正 → 右打，正好回正。
+                             * 乘同一个 head_scale（1-|pos|/100）：所以它只在中线附近出力，
+                             * 一旦把车推离中心自己就衰减 —— 天然不会 windup。
+                             * 上限 ±MAP_HD_TERM_MAX，防止位姿航向漂了就甩头。 */
+                            if (seg < (uint16_t)sizeof(s_tx)) {
+                                float tx = (float)s_tx[seg] * 0.01f;
+                                float ty = (float)s_ty[seg] * 0.01f;
+
+                                if ((tx != 0.0f) || (ty != 0.0f)) {
+                                    float cross = (tx * sin_deg(s_hd)) -
+                                                  (ty * cos_deg(s_hd));
+                                    float hd_term = MAP_KHDPOSE * cross * 57.29578f
+                                                    * head_scale;
+
+                                    if (hd_term > MAP_HD_TERM_MAX) {
+                                        hd_term = MAP_HD_TERM_MAX;
+                                    } else if (hd_term < -MAP_HD_TERM_MAX) {
+                                        hd_term = -MAP_HD_TERM_MAX;
+                                    }
+                                    s_st.steer_pos += hd_term;
+                                }
+                            }
                         }
                     }
                     steer += s_st.steer_pos;
