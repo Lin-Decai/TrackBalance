@@ -2121,7 +2121,22 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                         if (s_off_ms > MAP_HEAD_CURVE_MS) {
                             s_head *= MAP_HEAD_CURVE_DECAY;
                         }
-                        s_st.steer_pos += g_params.map_khd * s_head;
+                        /* 航向项只在"接近正中"时出力（2026-11-26 用户要求）。
+                         * 它的职责是把"为了追线攒下的转角"在回到 00100 时还回去；
+                         * 一旦 |pos| 很大，横向 P 项才是主力，航向项再出力就是
+                         * 拿一个恒定偏置去和 P 项对冲。
+                         * 实测 11-26 20:12 日志 WP=335：POS=-50（该往左纠 -2.5），
+                         * 但 STP 只有 -0.8 —— 差的 1.7 正好是
+                         *   M_KHD(0.25) × HDI(7°) = +1.75，方向还相反。
+                         * 所以按 |pos| 线性压到 0：|pos|=0 时满额，|pos|≥100 时不出力。 */
+                        {
+                            float head_scale = 1.0f - (magp * 0.01f);
+
+                            if (head_scale < 0.0f) {
+                                head_scale = 0.0f;
+                            }
+                            s_st.steer_pos += g_params.map_khd * s_head * head_scale;
+                        }
                     }
                     steer += s_st.steer_pos;
                 }
@@ -2380,6 +2395,15 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                     if (sm > am) {
                         amp = steer;         /* 同向：不许削弱地图的弯 */
                     }
+                } else if (sm > MAP_SEARCH_MAP_MIN) {
+                    /* 【2026-11-26 恢复】反向、且地图自己正在大转弯 → 用地图方向。
+                     * 这条守卫 84b0052 删过一次（为了让 L02 能往外纠），结果
+                     * 11-26 20:12 日志 WP=7（M01 进弯）：
+                     *   SD=+1（最后看到线在右）→ 搜索给 +8.0，而地图要 -5.7 →
+                     *   车被硬打一舵右转，直接跑出赛道。
+                     * 现在 L02 那类"偏内要往外纠"由位姿融合负责，
+                     * 不再需要搜索去和地图对着干，所以守卫可以恢复。 */
+                    amp = (steer > 0.0f) ? MAP_SEARCH_AMP : -MAP_SEARCH_AMP;
                 }
                 steer = amp;
                 s_cp_fix = steer;
