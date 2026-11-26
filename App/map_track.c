@@ -879,19 +879,9 @@ static uint8_t map_seg_assist(uint16_t seg)
     return ((map_seg_bits(seg) & MAP_ZB_ASSIST) != 0U) ? 1U : 0U;
 }
 
-/* 拉直段【全白】时的纠偏方向：-1 左 / 0 不纠 / +1 右（kFullOpenFix，生成器产出）。
- * 方向 = 真实折线（黑带）相对拉直弦的那一侧 —— 折线在左就左打。
- * 见 tools/track/round_corners.py 的 build_open_fix。 */
-/* 目前无人调用（拉直段规则纠偏已停用），保留以便随时恢复 */
-static int8_t map_seg_open_fix(uint16_t seg) __attribute__((unused));
-
-static int8_t map_seg_open_fix(uint16_t seg)
-{
-    if ((s_path != kFull) || (seg >= (uint16_t)sizeof(kFullOpenFix))) {
-        return 0;
-    }
-    return kFullOpenFix[map_tbl_idx(seg)];
-}
+/* 拉直段"按折线侧全白纠偏"已于 2026-11-26 停用，kFullOpenFix 表也不再导出
+ * （省 341 字节 Flash）。需要恢复时：把生成器里 emit 的 `if False` 放开，
+ * 再把 build_open_fix 的调用放开，然后把这里换回查表实现。 */
 
 /* 位姿是不是落在某个环岛相切点的窗口里（前后各 MAP_CP_WIN 段）。 */
 static uint8_t map_near_checkpoint(uint16_t seg)

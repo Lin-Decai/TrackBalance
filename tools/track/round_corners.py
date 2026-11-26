@@ -618,7 +618,9 @@ def emit_c_header(loops, prefix=""):
             for i in range(0, n, 40):
                 out.append("    " + ",".join(str(v) for v in bits[i:i + 40]) + ",")
             out.append("};")
-        if "openfix" in lp:
+        # 2026-11-26：拉直段"按折线侧全白纠偏"已停用，kFullOpenFix 不再导出
+        # （省 341 字节 Flash）。build_open_fix() 保留，需要时把下面放开。
+        if False and ("openfix" in lp):
             # 拉直段全白时的纠偏方向：-1 左 / 0 不纠 / +1 右（逆时针行驶）
             out.append("/* 拉直段全白纠偏方向：-1 左 / 0 不纠 / +1 右。")
             out.append(" * 方向 = 真实折线（黑带）相对拉直弦的那一侧。 */")
@@ -802,9 +804,10 @@ def main():
         full["open"] = mark_open_points(full_pts, chords)
         print("开环段占 %d / %d 个采样点" % (sum(full["open"]), len(full["open"])))
         # 拉直段里全白时的纠偏方向（朝折线侧），见 build_open_fix 的注释
-        full["openfix"] = build_open_fix(nodes, nodes_true,
-                                         data["loops"][0]["nodes"],
-                                         data["straight_sections"], full_pts)
+        # 停用（见 emit 里 if False 的说明）。要恢复就把这两行一起放开。
+        # full["openfix"] = build_open_fix(nodes, nodes_true,
+        #                                  data["loops"][0]["nodes"],
+        #                                  data["straight_sections"], full_pts)
 
     # 直道/弯道分类（2026-11-25）：弯道一律纯预建图开环，只有直道让光电闭环。
     # 光电板装在小车正下方，等它看到弯道时车头已经过头了 —— 弯道里任何
