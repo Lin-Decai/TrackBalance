@@ -1,6 +1,7 @@
 #include "app_main.h"
 #include "main.h"
 #include "app_config.h"
+#include <stdio.h>          /* 临时诊断 PH 行用 snprintf */
 #include "attitude.h"
 #include "balance.h"
 #include "comm.h"
@@ -137,6 +138,37 @@ void App_Poll(void)
          *   否则走纯感知；两者都不用时退出循迹模式。 */
         /* 位姿推算永远在跑：里程标定（MILE 命令）和模式切换都需要连续的里程。 */
         Map_Step(ph, enc, yaw_dps, now);
+
+        /* ==================== 临时诊断：拉直段 M03~M07 的光电时序 ====================
+         * 2026-11-26 用户要求：把车跑过 M03~M05/M07 这一段时五路光电的原始位图
+         * 按时间顺序记下来（`PH` 行），用来判断"车到底在哪儿、偏哪边"，
+         * 以及"M08 左转总偏外"到底是位姿估计偏了还是拉直段开环造成的。
+         *
+         * 只在 WP 36~58（M03~M07 一带）输出，每 5 拍（50ms）一行，跑一趟约 25 行。
+         * 字段：W=段号 M=位图(十六进制) P=质心(-100..100) H=推算航向
+         *       B=连续全白ms ST=本拍转向输出 BLK=方向保护
+         * 查完就把这一段删掉（搜 "临时诊断" 四个字就能定位）。 */
+        if ((Map_GetMode() != MAP_OFF) && (Map_IsRunning() != 0U)) {
+            static uint8_t ph_div;
+            const MapStatus *ms2 = Map_Get();
+
+            if ((ms2->wp >= 36U) && (ms2->wp <= 58U)) {
+                if (++ph_div >= 5U) {
+                    char ph_msg[64];
+
+                    ph_div = 0U;
+                    (void)snprintf(ph_msg, sizeof(ph_msg),
+                                   "PH W=%u M=%02X P=%d H=%.1f B=%u ST=%.1f BLK=%u\r\n",
+                                   (unsigned)ms2->wp, (unsigned)ph->mask,
+                                   (int)ph->pos, (double)ms2->hd_deg,
+                                   (unsigned)ms2->blind_ms, (double)ms2->steer,
+                                   (unsigned)ms2->blocked);
+                    Comm_SendText(ph_msg);
+                }
+            } else {
+                ph_div = 0U;
+            }
+        }
 
         if ((Map_GetMode() != MAP_OFF) && (Map_IsRunning() != 0U)) {
             const MapStatus *ms = Map_Get();
