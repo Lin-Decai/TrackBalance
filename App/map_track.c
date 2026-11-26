@@ -2162,18 +2162,8 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 s_cp_latch = 0U;                 /* 真丢线：纠偏收尾，交给搜索 */
                 s_cp_latch_ms = 0U;
             } else if (s_cp_latch == 0U) {
-                /* 只有【在纠偏区里】才允许开始一个新动作。
-                 *
-                 * ⚠ 2026-11-26：加 `s_photo_ctrl == 0` 这个条件，修【双算】。
-                 * 纯直道（ZB 的 bit0/bit1 都是 0）上光电 PID 本来就在跑，
-                 * 它的 P 项 = M_KPOS×pos 和这里 CJ 的 P 项 = M_CPK×pos 是
-                 * 同一个信号、同一个方向，两项相加等于增益翻倍。
-                 * 实测 11-26 19:39 日志 WP=338（L01→J1，ZB=4 闭环直道）：
-                 *   POS=+50 → STP=+3.6 且 CPF=+2.5 → ST=+6.3
-                 * 地图这一段要的是 0（STF=-0.1），结果车被硬打了一舵右转，
-                 * 紧接着到 J1 该左转时已经偏出去了。
-                 * 光电 PID 在跑的时候纠偏就不该再叠一份。 */
-                if ((corr_zone != 0U) && (s_photo_ctrl == 0U) &&
+                /* 只有【在纠偏区里】才允许开始一个新动作。 */
+                if ((corr_zone != 0U) &&
                     ((s_pos_ctrl > (int16_t)MAP_CP_DEAD) ||
                      (s_pos_ctrl < -(int16_t)MAP_CP_DEAD))) {
                     s_cp_latch = 1U;
