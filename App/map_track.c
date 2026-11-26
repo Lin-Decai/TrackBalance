@@ -152,6 +152,12 @@ static float cos_deg(float d)
  * 这个值只影响位姿修正的【量程】：偏小只会让位姿的稳态横向偏移按比例缩，
  * 不会发散（修正已经是闭环的）。真要准，把车摆成线压在最外侧探头上量一下。 */
 #define MAP_POS_MM         0.25f
+/* ---- 位姿横向融合的权重与限幅（方案 A，2026-11-26）----
+ * 光电只通过位姿进入控制环；下列权重决定"这一拍多信任光电"。 */
+#define MAP_KPOSE_TRUST    1.0f   /* 普通闭环直道 */
+#define MAP_KPOSE_BOOST    2.0f   /* 相切点窗口 / 光电辅助区 */
+#define MAP_KPOSE_CORNER   0.5f   /* 普通弯道（pos 在弯里没那么可信） */
+#define MAP_KPOSE_MAX_CORR 2.0f   /* 每拍最多挪多少 mm，防止离散读数把位姿拽飞 */
 /* 光电偏差的 D 项已改成参数 M_KPD（原来硬编码 0.06，一帧跳变就打 12 counts）。 */
 /* 航向保持的启用门限：路径曲率小于这个才认为"地图切向可信"。
  * 地图轨迹在直角处被平滑成了圆弧（R≈80~150mm），弯道里的切向是个中间角，
@@ -1827,24 +1833,55 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
              * 左法向 = 切向逆时针转 90° = (-ey, ex)。
              * 注意 MAP_POS_MM 是"每个 pos 单位对应多少毫米"，由光电板间距决定，
              * 只有量程意义：值不准只会让位姿的稳态偏移按比例缩一点，不会发散。 */
+            /* ---------- 位姿横向融合 = 光电进入控制环的唯一入口（方案 A，2026-11-26）----------
+             *
+             * 为什么改成这样：以前光电同时走三条路进转向 ——
+             *   ① 纯跟踪（位姿）里的横向反馈  ② 光电 P 项 M_KPOS  ③ 纠偏项 M_CPK，
+             * 三者测的是同一个"车相对黑带的横向偏移"，在输出端相加。
+             * 文献里这叫 redundant/competing feedback，正确做法是【先融合测量、
+             * 再进单个控制器】，而不是几路输出相加。
+             *
+             * 现在：光电只通过【位姿】进来（互补滤波的思想）——
+             *   光电 pos  →  不漂但量化粗糙  →  用来长期拽位姿（这里）
+             *   编码器+陀螺 → 平滑但会漂     →  纯跟踪的高频响应
+             * 融合权重按场景给：相切点/辅助区最信光电，普通弯道降一半，
+             * 拉直段（黑带是折线碎片，pos 没意义）完全不用。
+             * 每拍修正量还要限幅，防止一个离散读数把位姿拽飞。 */
             if ((s_st.mode == MAP_HYBRID) && (photo != 0) && (photo->lost == 0U) &&
-                (s_photo_ctrl != 0U) && (g_params.map_kpose > 0.0f)) {
-                float ex = (float)pb[0] - (float)pa[0];
-                float ey = (float)pb[1] - (float)pa[1];
-                float len = sqrt_f((ex * ex) + (ey * ey));
-                if (len > 0.5f) {
-                    float nx = -ey / len;          /* 左法向 x */
-                    float ny = ex / len;           /* 左法向 y */
-                    float d_pose = ((s_x - cx) * nx) + ((s_y - cy) * ny);
-                    float d_meas = (float)s_pos_hold * MAP_POS_MM;
-                    float corr = g_params.map_kpose * (d_meas - d_pose);
-                    s_x += nx * corr;
-                    s_y += ny * corr;
-                    s_st.pose_corr = corr;
-                    /* 位姿沿法线挪了，最近点理论上会变一点点。每拍修正量已经
-                     * 被 (d_meas-d_pose) 限住，下一拍的窗口搜索自然跟上。 */
-                    s_st.x_mm = s_x;
-                    s_st.y_mm = s_y;
+                (g_params.map_kpose > 0.0f)) {
+                float w = MAP_KPOSE_TRUST;
+
+                if (s_seg_open != 0U) {
+                    w = 0.0f;                      /* 拉直段：不用 */
+                } else if ((map_near_checkpoint(seg) != 0U) ||
+                           (map_seg_assist(seg) != 0U)) {
+                    w = MAP_KPOSE_BOOST;           /* 相切点 / 辅助区：加倍信任 */
+                } else if (s_seg_corner != 0U) {
+                    w = MAP_KPOSE_CORNER;          /* 普通弯道：降一半 */
+                }
+                if (w > 0.0f) {
+                    float ex = (float)pb[0] - (float)pa[0];
+                    float ey = (float)pb[1] - (float)pa[1];
+                    float len = sqrt_f((ex * ex) + (ey * ey));
+
+                    if (len > 0.5f) {
+                        float nx = -ey / len;          /* 左法向 x */
+                        float ny = ex / len;           /* 左法向 y */
+                        float d_pose = ((s_x - cx) * nx) + ((s_y - cy) * ny);
+                        float d_meas = (float)s_pos_hold * MAP_POS_MM;
+                        float corr = g_params.map_kpose * w * (d_meas - d_pose);
+
+                        if (corr > MAP_KPOSE_MAX_CORR) {
+                            corr = MAP_KPOSE_MAX_CORR;
+                        } else if (corr < -MAP_KPOSE_MAX_CORR) {
+                            corr = -MAP_KPOSE_MAX_CORR;
+                        }
+                        s_x += nx * corr;
+                        s_y += ny * corr;
+                        s_st.pose_corr = corr;
+                        s_st.x_mm = s_x;
+                        s_st.y_mm = s_y;
+                    }
                 }
             }
 
@@ -2223,7 +2260,11 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                         }
                     }
                 }
-                steer += s_cp_fix;
+                /* ⚠ 2026-11-26 方案 A：纠偏【不再】加到转向输出上。
+                 * s_cp_fix 仍然照算，只当诊断量（MAP 行的 CPF），
+                 * 用来和新方案对比"如果还按老办法会出多少力"。
+                 * 光电真正进入控制环的入口是上面的【位姿横向融合】。 */
+                /* steer += s_cp_fix; */
             }
 
             /* ---------- 5'''. 丢线搜索（照抄 line_track.c:776-819）----------
