@@ -594,6 +594,10 @@ def emit_c_header(loops, prefix=""):
            "#include <stdint.h>",
            ""]
     for lp in loops:
+        # 2026-11-27 按 md 第 10 节的 Flash 预算：单条环岛路径（kLeft/kRight）
+        # 不再导出，省 2x682 字节给诊断/功能腾地方。固件只用拼好的 kFull。
+        if lp.get("id") in ("left", "right"):
+            continue
         pts = lp["points"]
         out.append("/* loop %s: %d pts (closed), length %.3f m */" %
                    (lp["label"], len(pts), polyline_length(pts) / 1000.0))

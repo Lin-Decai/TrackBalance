@@ -382,10 +382,10 @@ typedef struct {
 
 static const MapLoop kLoops[] = {
     /* 完整一圈 = 主环 + 右环岛(J2 进出) + 左环岛(J1 进出)。
-     * 单条主环不包含环岛，纯地图模式不会自己拐进去，所以用拼好的这条。 */
+     * 单条主环不包含环岛，纯地图模式不会自己拐进去，所以用拼好的这条。
+     * 2026-11-27：单条环岛路径（kLeft/kRight）已按 Flash 预算删除，
+     * 现在只剩 kFull。上位机发 TRACK 1/2 会回 ERR。 */
     { "full",  kFull,  (uint16_t)(sizeof(kFull)  / sizeof(kFull[0]))  },
-    { "left",  kLeft,  (uint16_t)(sizeof(kLeft)  / sizeof(kLeft[0]))  },
-    { "right", kRight, (uint16_t)(sizeof(kRight) / sizeof(kRight[0])) },
 };
 #define MAP_LOOP_COUNT (sizeof(kLoops) / sizeof(kLoops[0]))
 
@@ -481,7 +481,11 @@ static float    s_pos_ext;              /* 光电饱和时累积的横向扩展�
  *       把位姿的【沿弦位置】拉到该地标、把【横向偏移】拉到该处黑带的横向位置。
  *       **不产生任何转向输出**，纯修状态估计。
  */
-#define MAP_SW_WIN        6U     /* 反转点离地标 WP 多少段以内才认 */
+/* 反转点离地标多少 mm 以内才认。2026-11-27 从 ±6 段(±300mm) 收到 ±80mm：
+ * 同一段里的锯齿顶点间距只有 166~215mm，±300mm 会把相邻顶点（M04/M06）
+ * 也算成"命中 M05"，于是位姿被拉到早 180mm 的地方 —— 越修越错。
+ * ±80mm 只覆盖目标顶点，且大于实测检测误差（M11 那次 +64mm）。 */
+#define MAP_SW_WIN_MM     80.0f
 #define MAP_SW_POS_MIN    25     /* |pos| ≥ 这个才算有效扫视样本 */
 #define MAP_SW_BLIND_MS   80U    /* 连续这么久没有有效样本 = 本次扫视结束 */
 #define MAP_SW_MIN_SPAN   6.0f   /* 一次扫视至少要覆盖这么多 mm 才算数 */
@@ -504,6 +508,7 @@ static float    s_sw_p0;
 static float    s_sw_t1;      /* 本次扫视最后一个有效样本 */
 static float    s_sw_p1;
 static uint8_t  s_sw_have;    /* 本次扫视是否已有样本 */
+static int8_t   s_sw_dir;     /* 本次扫视内部 pos 的变化方向 +1/-1（0 = 还没定） */
 static float    s_sw_a;       /* 上一次扫视的拟合直线 a */
 static float    s_sw_b;       /* 上一次扫视的拟合直线 b */
 static uint8_t  s_sw_prev;    /* 上一次扫视是否有效 */
@@ -927,49 +932,74 @@ static uint8_t map_seg_assist(uint16_t seg)
  * （省 341 字节 Flash）。需要恢复时：把生成器里 emit 的 `if False` 放开，
  * 再把 build_open_fix 的调用放开，然后把这里换回查表实现。 */
 
+/* 收掉当前扫视段：拟合成直线，和上一段求交点。
+ * 返回 1 = 算出一次反转点（*out_t 有效）。 */
+static uint8_t map_sweep_close(float *out_t)
+{
+    float span = s_sw_t1 - s_sw_t0;
+    uint8_t hit = 0U;
+
+    if (span >= MAP_SW_MIN_SPAN) {
+        float b = (s_sw_p1 - s_sw_p0) / span;
+
+        if ((b > MAP_SW_B_MIN) || (b < -MAP_SW_B_MIN)) {
+            float a = s_sw_p0 - (b * s_sw_t0);
+
+            if ((s_sw_prev != 0U) && ((b * s_sw_b) < 0.0f)) {
+                *out_t = (a - s_sw_a) / (s_sw_b - b);
+                hit = 1U;
+            }
+            s_sw_a = a;
+            s_sw_b = b;
+            s_sw_prev = 1U;
+        }
+    }
+    return hit;
+}
+
 /* 拉直段扫视检测：每拍喂一次 (pos, 沿路径绝对距离 t_mm)。
- * 返回 1 = 本拍算出一次"相邻两段扫视的反转点"，*out_t 给出它的 t（mm）。
- * 调用方再用 *out_t 和地标位置比较。见上面的数学说明。 */
+ * 返回 1 = 本拍算出一个锯齿顶点（*out_t 给出它的 t），调用方再按地标匹配。
+ *
+ * 2026-11-27 关键修正：**扫视方向一变就当场切段**。
+ * 原来只靠"盲区 ≥80ms"切段，而实测 WP=48 那帧 `BL=0`（带子连续可见地
+ * 从左侧扫到右侧），两段被并成一段 → 首末样本几乎相同 → 斜率 ≈0 → 判无效
+ * → 永远等不到"第二段"，M05 一次都没触发。 */
 static uint8_t map_sweep_step(int16_t pos, float t_mm, uint8_t blind_ms, float *out_t)
 {
     if ((pos >= MAP_SW_POS_MIN) || (pos <= -MAP_SW_POS_MIN)) {
         if (s_sw_have == 0U) {
             s_sw_t0 = t_mm;
             s_sw_p0 = (float)pos;
+            s_sw_t1 = t_mm;
+            s_sw_p1 = (float)pos;
+            s_sw_dir = 0;
             s_sw_have = 1U;
+            return 0U;
         }
-        s_sw_t1 = t_mm;
-        s_sw_p1 = (float)pos;
-        return 0U;
-    }
-    if ((s_sw_have == 0U) || (blind_ms < MAP_SW_BLIND_MS)) {
-        return 0U;
-    }
+        {
+            float dp = (float)pos - s_sw_p1;
+            int8_t ds = (dp > 0.5f) ? (int8_t)1 : ((dp < -0.5f) ? (int8_t)-1 : (int8_t)0);
+            uint8_t hit = 0U;
 
-    {
-        float span = s_sw_t1 - s_sw_t0;
-        float b;
-        float a;
-        uint8_t hit = 0U;
-
-        if (span >= MAP_SW_MIN_SPAN) {
-            b = (s_sw_p1 - s_sw_p0) / span;
-            a = s_sw_p0 - (b * s_sw_t0);
-            if ((b > MAP_SW_B_MIN) || (b < -MAP_SW_B_MIN)) {
-                if ((s_sw_prev != 0U) && ((b * s_sw_b) < 0.0f)) {
-                    *out_t = (a - s_sw_a) / (s_sw_b - b);
-                    hit = 1U;
-                }
-                s_sw_a = a;
-                s_sw_b = b;
-                s_sw_prev = 1U;
+            if ((ds != 0) && (s_sw_dir != 0) && (ds != s_sw_dir)) {
+                /* 趋势掉头 = 一个锯齿顶点：收掉上一段，新段从拐点续上 */
+                hit = map_sweep_close(out_t);
+                s_sw_t0 = s_sw_t1;
+                s_sw_p0 = s_sw_p1;
             }
+            if (ds != 0) {
+                s_sw_dir = ds;
+            }
+            s_sw_t1 = t_mm;
+            s_sw_p1 = (float)pos;
+            return hit;
         }
+    }
+    if ((s_sw_have != 0U) && (blind_ms >= MAP_SW_BLIND_MS)) {
+        uint8_t hit = map_sweep_close(out_t);
+
         s_sw_have = 0U;
-        if (hit != 0U) {
-            s_sw_prev = 0U;          /* 用完就清，下一次反转要两段新扫视 */
-            return 1U;
-        }
+        return hit;
     }
     return 0U;
 }
@@ -2547,18 +2577,23 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                     /* 不管命中与否都记一行：没命中时这两组数说明"算出来的反转点
                      * 到底在哪、离地标差多少"，这正是下一步要标定的东西。 */
                     uint8_t hit = 0U;
+                    uint16_t lm_wp = 0U;
                     char rv[48];
 
                     for (uint8_t i = 0U; i < MAP_SW_LM_N; ++i) {
                         float tl = (float)kSweepLm[i].wp * 50.0f;
+                        float dmm = t_rev - tl;
 
-                        if ((t_rev > (tl - ((float)MAP_SW_WIN * 50.0f))) &&
-                            (t_rev < (tl + ((float)MAP_SW_WIN * 50.0f))) &&
+                        if (dmm < 0.0f) {
+                            dmm = -dmm;
+                        }
+                        if ((dmm < MAP_SW_WIN_MM) &&
                             (s_sw_last_rev != (uint8_t)(i + 1U))) {
                             const int16_t *lp = map_pt(kSweepLm[i].wp);
 
                             s_sw_last_rev = (uint8_t)(i + 1U);
                             hit = 1U;
+                            lm_wp = kSweepLm[i].wp;
                             /* 只修沿弦位置：把位姿投影到地标点上，横向不动、
                              * 也不产生任何转向输出（用户要求）。 */
                             s_x = (float)lp[0];
@@ -2568,8 +2603,9 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                             break;
                         }
                     }
-                    (void)snprintf(rv, sizeof(rv), "SW R=%.0f HIT=%u W=%u\r\n",
-                                   (double)t_rev, (unsigned)hit, (unsigned)seg);
+                    (void)snprintf(rv, sizeof(rv), "SW L=%u R=%.0f HIT=%u W=%u\r\n",
+                                   (unsigned)lm_wp, (double)t_rev, (unsigned)hit,
+                                   (unsigned)seg);
                     Comm_SendText(rv);
                 }
             } else {
