@@ -603,10 +603,7 @@ static void comm_set(const char *arg)
     } else if (comm_line_set(key, v) != 0U) {
         return;
     } else {
-        Comm_SendText("ERR key: A_KP/A_KI/A_KD/A_IMAX/A_OFFSET/"
-                      "S_KP/S_KI/S_KD/S_IMAX/TURN/T_KI/T_KD/"
-                      "TSPEED/FALL/PZERO/PSIGN/PAXIS; "
-                      "line params start with L_\r\n");
+        Comm_SendText("ERR key\r\n");
         return;
     }
     Comm_SendText("OK SET\r\n");
@@ -883,6 +880,49 @@ static void comm_command(const char *text)
                        (int)m->search_dir, (unsigned)m->search_ms,
                        (double)m->pos_rate);
         Comm_SendText(msg);
+    } else if (strncmp(text, "SPEEDTEST ", 10U) == 0) {
+        /* SPEEDTEST <速度> <毫秒>：平衡状态下以给定速度直行一段时间，
+         * 到点自动把目标速度归零。单位 counts/10ms（和 SP 同一套），
+         * 参考 M_SPEED=6 ≈ 110mm/s。用来测"两个轮子跑不跑得直"。
+         * 必须在 ENABLE 之后用 —— 没使能时这个目标根本不会被消费。 */
+        const char *e = 0;
+        float sp = 0.0f;
+        long ms = 0;
+
+        e = parse_float(text + 10U, &sp);
+        if (e != 0) {
+            ms = strtol(e, (char **)&e, 10);
+        }
+        if ((e == 0) || (*e != '\0') || (sp < -10.0f) || (sp > 10.0f) ||
+            (ms < 100) || (ms > 20000)) {
+            Comm_SendText("ERR TEST arg\r\n");
+        } else if (Balance_IsEnabled() == 0U) {
+            Comm_SendText("ERR ENABLE first\r\n");
+        } else {
+            Balance_StartSpeedTest(sp, (uint32_t)ms);
+            Comm_SendText("OK TEST\r\n");
+        }
+    } else if (strncmp(text, "TURNTEST ", 9U) == 0) {
+        /* TURNTEST <差速> <毫秒>：给转向环一个固定差速目标（counts/10ms），
+         * 用来测"给多少偏置能把跑偏纠正回来"—— 也就是直线补偿量。
+         * 正 = 左轮更快 = 车头右转。 */
+        const char *e = 0;
+        float b = 0.0f;
+        long ms = 0;
+
+        e = parse_float(text + 9U, &b);
+        if (e != 0) {
+            ms = strtol(e, (char **)&e, 10);
+        }
+        if ((e == 0) || (*e != '\0') || (b < -15.0f) || (b > 15.0f) ||
+            (ms < 100) || (ms > 20000)) {
+            Comm_SendText("ERR TEST arg\r\n");
+        } else if (Balance_IsEnabled() == 0U) {
+            Comm_SendText("ERR ENABLE first\r\n");
+        } else {
+            Balance_StartTurnTest(b, (uint32_t)ms);
+            Comm_SendText("OK TEST\r\n");
+        }
     } else if (strncmp(text, "MOTOR=", 6U) == 0) {
         const char *p = text + 6;
         int which = (*p == 'L') ? 0 : (*p == 'R') ? 1 : (*p == 'B') ? 2 : -1;
@@ -1033,9 +1073,8 @@ static void comm_command(const char *text)
                        (double)l->steer, (double)l->speed);
         Comm_SendText(ack);
     } else {
-        Comm_SendText("HELP: GET STATUS PID SAVE E D START STOP ESTOP ZERO CALGYRO "
-                      "RECOVER SET KEY VAL LINE ON|OFF MODE 0|1|2 "
-                      "MAPC MAPP x y MPOS x y h MAP MILE MOTOR=L|R|B:duty\r\n");
+        Comm_SendText("HELP: GET STATUS PID SAVE E D START STOP ZERO SET LINE MODE "
+                      "MAP MAPC MAPP MPOS MILE MOTOR SPEEDTEST TURNTEST\r\n");
     }
 }
 

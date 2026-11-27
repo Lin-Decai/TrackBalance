@@ -139,34 +139,7 @@ void App_Poll(void)
         /* 位姿推算永远在跑：里程标定（MILE 命令）和模式切换都需要连续的里程。 */
         Map_Step(ph, enc, yaw_dps, now);
 
-        /* ==================== 临时诊断：M07~M08 入弯过程（2026-11-27）====================
-         * 目的：1Hz 的 MAP 采样在 M08 那种 1~2 秒的弯里只有 1~2 个点，
-         * 分不清"进场时线在不在 / 命令多大 / 车实际转了多少"。
-         * 只在 WP 55~70 输出，每 5 拍（50ms）一行，跑一趟约 20~30 行。
-         * 字段：W=段号 M=位图 P=质心 B=连续全白ms ST=转向输出
-         *       G=陀螺偏航角速度 L/R=实测左右轮速
-         * 查完搜 "临时诊断" 四个字删掉。 */
-        if ((Map_GetMode() != MAP_OFF) && (Map_IsRunning() != 0U)) {
-            static uint8_t ph_div;
-            const MapStatus *ms2 = Map_Get();
-
-            if ((ms2->wp >= 55U) && (ms2->wp <= 70U)) {
-                if (++ph_div >= 5U) {
-                    char ph_msg[72];
-
-                    ph_div = 0U;
-                    (void)snprintf(ph_msg, sizeof(ph_msg),
-                                   "PH W=%u M=%02X P=%d B=%u ST=%.1f G=%.1f L=%d R=%d\r\n",
-                                   (unsigned)ms2->wp, (unsigned)ph->mask,
-                                   (int)ph->pos, (unsigned)ms2->blind_ms,
-                                   (double)ms2->steer, (double)yaw_dps,
-                                   (int)enc->speed_l, (int)enc->speed_r);
-                    Comm_SendText(ph_msg);
-                }
-            } else {
-                ph_div = 0U;
-            }
-        }
+        /* PH 诊断已按 Flash 预算删除（换成 SPEEDTEST/TURNTEST 命令，见 md 第 10 节）*/
 
 
         if ((Map_GetMode() != MAP_OFF) && (Map_IsRunning() != 0U)) {
