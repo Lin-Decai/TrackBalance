@@ -2544,6 +2544,11 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 uint16_t bms = (s_blind_ms > 255U) ? 255U : s_blind_ms;
 
                 if (map_sweep_step(photo->pos, t_abs, (uint8_t)bms, &t_rev) != 0U) {
+                    /* 不管命中与否都记一行：没命中时这两组数说明"算出来的反转点
+                     * 到底在哪、离地标差多少"，这正是下一步要标定的东西。 */
+                    uint8_t hit = 0U;
+                    char rv[48];
+
                     for (uint8_t i = 0U; i < MAP_SW_LM_N; ++i) {
                         float tl = (float)kSweepLm[i].wp * 50.0f;
 
@@ -2551,21 +2556,26 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                             (t_rev < (tl + ((float)MAP_SW_WIN * 50.0f))) &&
                             (s_sw_last_rev != (uint8_t)(i + 1U))) {
                             const int16_t *lp = map_pt(kSweepLm[i].wp);
-                            char rv[48];
 
                             s_sw_last_rev = (uint8_t)(i + 1U);
+                            hit = 1U;
+                            /* 只修沿弦位置：把位姿投影到地标点上，横向不动、
+                             * 也不产生任何转向输出（用户要求）。 */
                             s_x = (float)lp[0];
                             s_y = (float)lp[1];
                             s_st.x_mm = s_x;
                             s_st.y_mm = s_y;
-                            (void)snprintf(rv, sizeof(rv), "RV L=%u W=%u R=%.0f\r\n",
-                                           (unsigned)kSweepLm[i].wp, (unsigned)seg,
-                                           (double)t_rev);
-                            Comm_SendText(rv);
                             break;
                         }
                     }
+                    (void)snprintf(rv, sizeof(rv), "SW R=%.0f HIT=%u W=%u\r\n",
+                                   (double)t_rev, (unsigned)hit, (unsigned)seg);
+                    Comm_SendText(rv);
                 }
+            } else {
+                /* 离开拉直段：清掉扫视状态，免得把两段的样本接成一条直线 */
+                s_sw_have = 0U;
+                s_sw_prev = 0U;
             }
 
             if (s_search_dir != 0) {
