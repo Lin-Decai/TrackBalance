@@ -104,11 +104,13 @@ static void test_drive_signs(void)
     Balance_SetLineSteer(20.0f);
     Balance_SpeedStep(0.0f, 0.0f);
     Balance_AngleStep(10.0f);
-    assert(Balance_Get()->left == -40 && Balance_Get()->right == -20);
+    /* ⚠ 2026-11-28 用户要求把混控符号取反（做符号对照实验），所以这两条
+     * 期望值跟着交换。**实验结束改回原符号时，这里也要一起改回来。** */
+    assert(Balance_Get()->left == -20 && Balance_Get()->right == -40);
     Balance_SetLineSteer(-20.0f);
     Balance_SpeedStep(0.0f, 0.0f);
     Balance_AngleStep(10.0f);
-    assert(Balance_Get()->left == -20 && Balance_Get()->right == -40);
+    assert(Balance_Get()->left == -40 && Balance_Get()->right == -20);
 
     Balance_SetLineMode(0U);
     g_params.speed_kp = 0.0f;

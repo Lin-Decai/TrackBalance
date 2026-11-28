@@ -233,9 +233,17 @@ void Balance_AngleStep(float pitch_deg)
      * 表现为车头猛烈偏转。交给速度差闭环后，掉速的一侧会被自动补偿。 */
     float dif = s_out.turn_out;
 
-    s_out.left = (int16_t)clampf(ave - dif * 0.5f,
+    /* ⚠ 2026-11-28 用户要求把混控符号取反（原来是 ave − dif/2 / ave + dif/2）。
+     * 注意：只翻这一处会让 TurnPID 变成【正反馈】——
+     *   dif 变大 → 右轮更快 → (speed_l−speed_r) 变小 → 误差变大 → dif 更大。
+     * 后果：
+     *   · MODE 0 + 转向环空载（如 SPEEDTEST）→ turn_out = 0，行为完全不变；
+     *   · TURNTEST / 循迹（有转向需求）→ 差速会顶到 T_MAX，车原地猛转；
+     *   · MODE 2 地图模式的方向会整体镜像，不能跑。
+     * 这是用户要做的"符号对照实验"，验证完必须改回去。 */
+    s_out.left = (int16_t)clampf(ave + dif * 0.5f,
                                  -g_params.motor_duty_max, g_params.motor_duty_max);
-    s_out.right = (int16_t)clampf(ave + dif * 0.5f,
+    s_out.right = (int16_t)clampf(ave - dif * 0.5f,
                                   -g_params.motor_duty_max, g_params.motor_duty_max);
 }
 
