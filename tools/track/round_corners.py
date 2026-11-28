@@ -576,7 +576,9 @@ def build_landmarks(nodes, nodes_true, data, full_pts):
                 add(nm, kind_of_junction[nm])
                 continue
             if nm in fold:
-                add(nm, 3)
+                # 2026-11-28 按 md 第 10 节的 Flash 预算：kind=3（拉直段折返横穿点）
+                # 不再导出。拉直段的沿弦重同步现在由固件的"扫视反转点"检测负责
+                # （kSweepLm + SW 行），这 11 条地标是重复的，省 66 字节。
                 continue
             ang = turn_angle(nodes_true, order[i - 1], nm, order[(i + 1) % len(order)])
             if abs(ang) >= 85.0:

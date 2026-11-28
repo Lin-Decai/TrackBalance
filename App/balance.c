@@ -37,6 +37,20 @@ static uint16_t s_turn_idle_ms;
 /* 空载持续这么久就把转向环复位并锁 0；有真实需求时当场恢复闭环。 */
 #define TURN_IDLE_MS    200U
 
+/* ---- 双轮均衡环（2026-11-28）----
+ * 背景：2026-11-24 因为"只开平衡整车抽动"把空载的转向环整个停手了。
+ * 根因是**编码器差速只有 1 个计数（≈8.6°/s）的量化噪声**，Kp=2.5 会把它放大成
+ * ±5~7 计数的差速（≈±6~8% 占空比）。
+ * 但停手的代价是：直道上左右轮**完全没有匹配**，两个电机的差异（转速常数、
+ * 齿隙、摩擦）直接变成跑偏 —— 这就是"小车没法跑正"。
+ *
+ * 现在：只要 `T_GYR > 0`（反馈里已经混入陀螺，分辨率 0.1°/s），空载时**继续闭环**
+ * 把速差压到 0，但把增益降到 W_RATIO 倍、输出限幅到 W_MAX。
+ * 这就是"双轮均衡"：一直让两个轮的**实测速度**相等，从而吃掉电机差异。
+ * `T_GYR = 0`（纯编码器反馈）时仍然完全停手，保护 11-24 的那个行为。 */
+#define W_RATIO   0.5f   /* 双轮均衡时的增益比例（相对 TURN / T_KI） */
+#define W_MAX     3.0f   /* 双轮均衡的输出限幅（占空比差），远小于 T_MAX=16 */
+
 static float clampf(float v, float lo, float hi)
 {
     if (v > hi) {
@@ -364,26 +378,45 @@ void Balance_SpeedStep(float speed_l, float speed_r)
     }
 
     s_turn_pid.Target = steer_target;
-    /* 不循迹（未发车 / MODE 0 且未使能循迹）或转向环空载时，转向环必须完全停手：
-     * 平衡过程中左右轮速差本来就在 ±几个计数抖动，Kp=2.5 会把它放大成
-     * 顶限幅的差速，车就原地抽。2026-11-24 实测 TUR 顶 ±20、目标却是 0。 */
-    if (((s_line_mode == 0U) && (s_turn_test_active == 0U)) ||
-        (s_turn_idle_ms >= TURN_IDLE_MS)) {
-        Pid_Reset(&s_turn_pid);
-        s_turn_pid.Actual = dif_meas;
-        s_out.turn_out = 0.0f;
-    } else {
-        /* 循迹时目标速差回到 0（车已回正）就清掉转向积分。
-         * 否则积分会记住刚才"一直差一点"的累积量，车回正后仍然保留差速输出，
-         * 表现为回到中心线还要往原方向偏一点。 */
-        if (s_line_mode != 0U && s_line_steer == 0.0f) {
-            s_turn_pid.ErrorInt = 0.0f;
+    /* ---- 三档：正常转向 / 双轮均衡 / 完全停手 ----
+     * ① `turn_off == 0`：有转向需求 → 正常转向环（TURN / T_KI / T_MAX）
+     * ② `turn_off == 1` 且 `T_GYR > 0`：**双轮均衡** —— 目标仍是 0，但继续闭环，
+     *     增益降 W_RATIO 倍、限幅 W_MAX。反馈里有陀螺（0.1°/s），不会像纯编码器
+     *     那样把 1 个计数的量化噪声放大成顶限幅的抖动。
+     * ③ `turn_off == 1` 且 `T_GYR == 0`：按 2026-11-24 的老行为完全停手。
+     *
+     * 三档都不再单独判断 `s_line_mode`：双层均衡在 MODE 0 + SPEEDTEST 时也要工作，
+     * 那正是"两个电机跑不跑得直"的测试场景。 */
+    {
+        uint8_t turn_off = (((s_turn_idle_ms >= TURN_IDLE_MS) ||
+                             ((s_line_mode == 0U) && (s_turn_test_active == 0U)))
+                            ? 1U : 0U);
+
+        if ((turn_off != 0U) && (g_params.turn_gyro <= 0.001f)) {
+            Pid_Reset(&s_turn_pid);
+            s_turn_pid.Actual = dif_meas;
+            s_out.turn_out = 0.0f;
+        } else {
+            if (turn_off != 0U) {
+                /* 双轮均衡：同样的反馈，更软的增益与限幅 */
+                s_turn_pid.Kp *= W_RATIO;
+                s_turn_pid.Ki *= W_RATIO;
+                s_turn_pid.OutMax = W_MAX;
+                s_turn_pid.OutMin = -W_MAX;
+                s_turn_pid.Target = 0.0f;
+            }
+            /* 循迹时目标速差回到 0（车已回正）就清掉转向积分。
+             * 否则积分会记住刚才"一直差一点"的累积量，车回正后仍然保留差速输出，
+             * 表现为回到中心线还要往原方向偏一点。 */
+            if (s_line_mode != 0U && s_line_steer == 0.0f) {
+                s_turn_pid.ErrorInt = 0.0f;
+            }
+            s_turn_pid.Actual = dif_meas;
+            Pid_Update(&s_turn_pid);
+            /* 只在闭环分支写输出：原来的无条件赋值会把上面强行锁的 0 又盖掉，
+             * 靠 Pid_Reset 恰好把 Out 清成 0 才没出问题，属于隐患。 */
+            s_out.turn_out = s_turn_pid.Out;
         }
-        s_turn_pid.Actual = dif_meas;
-        Pid_Update(&s_turn_pid);
-        /* 只在闭环分支写输出：原来的无条件赋值会把上面强行锁的 0 又盖掉，
-         * 靠 Pid_Reset 恰好把 Out 清成 0 才没出问题，属于隐患。 */
-        s_out.turn_out = s_turn_pid.Out;
     }
     s_speed_ms = HAL_GetTick();
 }
