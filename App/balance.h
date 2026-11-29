@@ -55,6 +55,8 @@ void Balance_StartTurnTest(float bias, uint32_t ms);
 /* 原地转向测试：按车头航向原地转 angle_deg（正=右转/顺时针，负=左转）。 */
 void Balance_StartPivotTest(float angle_deg);
 uint8_t Balance_IsPivoting(void);
+/* 循迹层（地图拐角原地转）置 1 时，转向环直接输出大差速、绕过 TurnPID 限幅。 */
+void Balance_SetLinePivot(uint8_t on);
 
 /* ---- 循迹模式接口（由 line_track 驱动） ----
  * 循迹层输出目标速度和目标速差。目标速差作为 TurnPID 的输入，由 20Hz 的

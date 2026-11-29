@@ -126,6 +126,7 @@ void     Map_Step(const PhotoState *photo, const EncoderState *enc,
                   float yaw_dps, uint32_t now_ms);
 
 const MapStatus *Map_Get(void);
+uint8_t Map_IsPivoting(void);
 
 /* 里程标定：清空累计计数，用于"推车 1 米、读计数" */
 void     Map_ResetOdometer(void);

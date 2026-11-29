@@ -30,6 +30,7 @@ static float    s_pivot_target;    /* 目标累计偏航角（度） */
 static uint32_t s_pivot_start_ms;  /* 开始时刻（超时用） */
 static uint32_t s_pivot_last_ms;   /* 上次航向积分时刻 */
 static uint32_t s_pivot_timeout_ms;
+static uint8_t  s_line_pivot;      /* 1 = 循迹层（地图拐角）正在原地转 */
 
 static uint8_t  s_line_mode;
 static float    s_line_steer;
@@ -45,10 +46,13 @@ static uint16_t s_turn_idle_ms;
 /* 空载持续这么久就把转向环复位并锁 0；有真实需求时当场恢复闭环。 */
 #define TURN_IDLE_MS    200U
 
-/* 原地转向：航向误差(度) -> 目标速差(counts/10ms)，右转为正。 */
-#define PIVOT_KP         0.15f
-#define PIVOT_STEER_MAX  12.0f   /* 原地转最大目标速差 */
-#define PIVOT_DEAD_DEG   2.0f    /* 航向误差死区（度） */
+/* 原地转向：航向误差(度) -> 差速占空比(%)，右转为正。
+ * 直接给大差速（绕过 TurnPID 的 ±16 限幅），保证左右轮反向同时转起来、
+ * 越过 55% 静摩擦门槛。 */
+#define PIVOT_DIFF_KP     1.5f    /* 航向误差(度) -> 差速占空比(%) */
+#define PIVOT_DIFF_MAX    150.0f  /* 最大差速占空比（±75% 每轮） */
+#define PIVOT_DIFF_MIN    110.0f  /* 最小差速占空比（±55% 每轮，过静摩擦） */
+#define PIVOT_DEAD_DEG    2.0f    /* 航向误差死区（度） */
 
 /* 2026-11-28 曾在此加过"双轮均衡环"（W_RATIO/W_MAX），用户要求删除，已移除。 */
 
@@ -122,6 +126,7 @@ void Balance_Init(void)
     s_turn_test_active = 0U;
     s_turn_idle_ms = 0U;
     s_pivot_active = 0U;
+    s_line_pivot = 0U;
 }
 
 void Balance_Enable(void)
@@ -134,6 +139,7 @@ void Balance_Enable(void)
     s_turn_test_active = 0U;
     s_turn_idle_ms = 0U;
     s_pivot_active = 0U;
+    s_line_pivot = 0U;
     /* 重新使能时把上一轮的输出清干净，避免 PID 曲线出现上一次运行的残值。 */
     s_out.speed_out = 0.0f;
     s_out.turn_out = 0.0f;
@@ -151,6 +157,7 @@ void Balance_DisableWithReason(uint8_t why)
     s_turn_test_active = 0U;
     s_turn_idle_ms = 0U;
     s_pivot_active = 0U;
+    s_line_pivot = 0U;
 }
 
 void Balance_Disable(void)
@@ -205,6 +212,12 @@ void Balance_StartPivotTest(float angle_deg)
 uint8_t Balance_IsPivoting(void)
 {
     return s_pivot_active;
+}
+
+/* 循迹层（地图拐角原地转）用它告诉转向环：本拍直接给大差速，别走 TurnPID。 */
+void Balance_SetLinePivot(uint8_t on)
+{
+    s_line_pivot = (on != 0U) ? 1U : 0U;
 }
 
 void Balance_SetLineMode(uint8_t on)
@@ -385,23 +398,6 @@ void Balance_SpeedStep(float speed_l, float speed_r)
      * 非循迹模式目标为 0，保持直行。 */
     float steer_target = (s_line_mode != 0U) ? s_line_steer : bias;
 
-    /* 原地转向：转向目标 = 航向误差 × 增益（右转为正）。 */
-    if (s_pivot_active != 0U) {
-        float err = s_pivot_head - s_pivot_target;
-
-        if ((err > PIVOT_DEAD_DEG) || (err < -PIVOT_DEAD_DEG)) {
-            steer_target = PIVOT_KP * err;
-            if (steer_target > PIVOT_STEER_MAX) {
-                steer_target = PIVOT_STEER_MAX;
-            } else if (steer_target < -PIVOT_STEER_MAX) {
-                steer_target = -PIVOT_STEER_MAX;
-            }
-        } else {
-            steer_target = 0.0f;
-            s_pivot_active = 0U;   /* 转到目标航向，结束 */
-        }
-    }
-
     /* ---- 转向环反馈：编码器差速 与 陀螺等效差速 融合（T_GYR）----
      * 为什么需要陀螺：编码器差速的量化是 1 个计数，1 计数/10ms 折算成地面
      * 差速 29mm/s、再折算成偏航角速度是 **8.6°/s**。而缓弯（R≈1200mm、
@@ -443,28 +439,65 @@ void Balance_SpeedStep(float speed_l, float speed_r)
         s_turn_idle_ms = 0U;
     }
 
-    s_turn_pid.Target = steer_target;
-    /* 不循迹（未发车 / MODE 0 且未使能循迹）或转向环空载时，转向环必须完全停手：
-     * 平衡过程中左右轮速差本来就在 ±几个计数抖动，Kp=2.5 会把它放大成
-     * 顶限幅的差速，车就原地抽。2026-11-24 实测 TUR 顶 ±20、目标却是 0。
-     * （2026-11-28 曾在空载时加过"双轮均衡"分支，用户要求删掉，已还原。） */
-    if (((s_line_mode == 0U) && (s_turn_test_active == 0U) && (s_pivot_active == 0U)) ||
-        (s_turn_idle_ms >= TURN_IDLE_MS)) {
-        Pid_Reset(&s_turn_pid);
-        s_turn_pid.Actual = dif_meas;
-        s_out.turn_out = 0.0f;
-    } else {
-        /* 循迹时目标速差回到 0（车已回正）就清掉转向积分。
-         * 否则积分会记住刚才"一直差一点"的累积量，车回正后仍然保留差速输出，
-         * 表现为回到中心线还要往原方向偏一点。 */
-        if (s_line_mode != 0U && s_line_steer == 0.0f) {
-            s_turn_pid.ErrorInt = 0.0f;
+    if (s_pivot_active != 0U) {
+        /* PIVOT 命令：直接给大差速占空比，左右轮反向同时转。 */
+        float err = s_pivot_head - s_pivot_target;
+        float mag = (err < 0.0f) ? -err : err;
+
+        if (mag < PIVOT_DEAD_DEG) {
+            s_pivot_active = 0U;
+            s_out.turn_out = 0.0f;
+        } else {
+            float dif = PIVOT_DIFF_KP * err;
+            if (dif > 0.0f) {
+                if (dif < PIVOT_DIFF_MIN) dif = PIVOT_DIFF_MIN;
+                if (dif > PIVOT_DIFF_MAX) dif = PIVOT_DIFF_MAX;
+            } else {
+                if (dif > -PIVOT_DIFF_MIN) dif = -PIVOT_DIFF_MIN;
+                if (dif < -PIVOT_DIFF_MAX) dif = -PIVOT_DIFF_MAX;
+            }
+            s_out.turn_out = dif;
         }
         s_turn_pid.Actual = dif_meas;
-        Pid_Update(&s_turn_pid);
-        /* 只在闭环分支写输出：原来的无条件赋值会把上面强行锁的 0 又盖掉，
-         * 靠 Pid_Reset 恰好把 Out 清成 0 才没出问题，属于隐患。 */
-        s_out.turn_out = s_turn_pid.Out;
+        s_turn_pid.ErrorInt = 0.0f;
+    } else if (s_line_pivot != 0U) {
+        /* 地图拐角原地转：s_line_steer 已经是差速占空比(%)，直接输出。
+         * 同样给最小差速，保证越过 55% 静摩擦门槛、两轮反向同时转。 */
+        float dif = s_line_steer;
+        if (dif > 0.0f) {
+            if (dif < PIVOT_DIFF_MIN) dif = PIVOT_DIFF_MIN;
+            if (dif > PIVOT_DIFF_MAX) dif = PIVOT_DIFF_MAX;
+        } else {
+            if (dif > -PIVOT_DIFF_MIN) dif = -PIVOT_DIFF_MIN;
+            if (dif < -PIVOT_DIFF_MAX) dif = -PIVOT_DIFF_MAX;
+        }
+        s_out.turn_out = dif;
+        s_turn_pid.Actual = dif_meas;
+        s_turn_pid.ErrorInt = 0.0f;
+    } else {
+        s_turn_pid.Target = steer_target;
+        /* 不循迹（未发车 / MODE 0 且未使能循迹）或转向环空载时，转向环必须完全停手：
+         * 平衡过程中左右轮速差本来就在 ±几个计数抖动，Kp=2.5 会把它放大成
+         * 顶限幅的差速，车就原地抽。2026-11-24 实测 TUR 顶 ±20、目标却是 0。
+         * （2026-11-28 曾在空载时加过"双轮均衡"分支，用户要求删掉，已还原。） */
+        if (((s_line_mode == 0U) && (s_turn_test_active == 0U)) ||
+            (s_turn_idle_ms >= TURN_IDLE_MS)) {
+            Pid_Reset(&s_turn_pid);
+            s_turn_pid.Actual = dif_meas;
+            s_out.turn_out = 0.0f;
+        } else {
+            /* 循迹时目标速差回到 0（车已回正）就清掉转向积分。
+             * 否则积分会记住刚才"一直差一点"的累积量，车回正后仍然保留差速输出，
+             * 表现为回到中心线还要往原方向偏一点。 */
+            if (s_line_mode != 0U && s_line_steer == 0.0f) {
+                s_turn_pid.ErrorInt = 0.0f;
+            }
+            s_turn_pid.Actual = dif_meas;
+            Pid_Update(&s_turn_pid);
+            /* 只在闭环分支写输出：原来的无条件赋值会把上面强行锁的 0 又盖掉，
+             * 靠 Pid_Reset 恰好把 Out 清成 0 才没出问题，属于隐患。 */
+            s_out.turn_out = s_turn_pid.Out;
+        }
     }
     s_speed_ms = HAL_GetTick();
 }

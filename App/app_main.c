@@ -147,13 +147,16 @@ void App_Poll(void)
             Balance_SetLineMode(1U);
             Balance_SetLineSteer(ms->steer);
             Balance_SetLineSpeed(ms->speed);
+            Balance_SetLinePivot(Map_IsPivoting());
         } else if ((Map_GetMode() == MAP_OFF) && (Line_IsEnabled() != 0U)) {
             const LineStatus *line = Line_Get();
             Balance_SetLineMode(1U);
             Balance_SetLineSteer(line->steer);
             Balance_SetLineSpeed(line->speed);
+            Balance_SetLinePivot(0U);
         } else {
             Balance_SetLineMode(0U);
+            Balance_SetLinePivot(0U);
         }
 
         /* 角度环先跑：江协的 TIM1 ISR 里也是 Count0（角度）块在前、

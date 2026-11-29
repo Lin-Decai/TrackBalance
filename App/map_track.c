@@ -472,8 +472,8 @@ static float    s_pos_ext;              /* 光电饱和时累积的横向扩展�
  * 相比弧线过弯更确定（90°/120° 急弯本车弧线半径够不到），代价是速度降到 0。
  * 用 MAP_CORNER_PIVOT_ENABLE 开关，方便和弧线过弯对比。 */
 #define MAP_CORNER_PIVOT_ENABLE  1U
-#define MAP_PIVOT_KP             0.15f   /* 航向误差(度) -> 目标速差 */
-#define MAP_PIVOT_STEER_MAX      12.0f
+#define MAP_PIVOT_KP             1.5f    /* 航向误差(度) -> 差速占空比(%) */
+#define MAP_PIVOT_STEER_MAX      150.0f  /* 原地转最大差速占空比(%) */
 #define MAP_PIVOT_DEAD_DEG       3.0f    /* 航向对齐死区（度） */
 #define MAP_PIVOT_MIN_TURN_DEG   15.0f   /* 拐角小于这个角度不原地转 */
 static uint8_t  s_corner_pivot;          /* 1 = 正在拐角原地转 */
@@ -2835,4 +2835,9 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
 const MapStatus *Map_Get(void)
 {
     return &s_st;
+}
+
+uint8_t Map_IsPivoting(void)
+{
+    return s_corner_pivot;
 }
