@@ -23,6 +23,14 @@ static uint8_t  s_turn_test_active;
 static uint32_t s_turn_test_end;
 static float    s_turn_test_val;
 
+/* 原地转向测试：航向闭环原地转（speed=0，左右轮反向）。 */
+static uint8_t  s_pivot_active;
+static float    s_pivot_head;      /* 累计偏航角（度，逆时针为正 CCW+） */
+static float    s_pivot_target;    /* 目标累计偏航角（度） */
+static uint32_t s_pivot_start_ms;  /* 开始时刻（超时用） */
+static uint32_t s_pivot_last_ms;   /* 上次航向积分时刻 */
+static uint32_t s_pivot_timeout_ms;
+
 static uint8_t  s_line_mode;
 static float    s_line_steer;
 static float    s_yaw_dps;      /* 陀螺偏航角速度，°/s，逆时针为正 */
@@ -36,6 +44,11 @@ static uint16_t s_turn_idle_ms;
 #define TURN_IDLE_EPS   0.5f
 /* 空载持续这么久就把转向环复位并锁 0；有真实需求时当场恢复闭环。 */
 #define TURN_IDLE_MS    200U
+
+/* 原地转向：航向误差(度) -> 目标速差(counts/10ms)，右转为正。 */
+#define PIVOT_KP         0.15f
+#define PIVOT_STEER_MAX  12.0f   /* 原地转最大目标速差 */
+#define PIVOT_DEAD_DEG   2.0f    /* 航向误差死区（度） */
 
 /* 2026-11-28 曾在此加过"双轮均衡环"（W_RATIO/W_MAX），用户要求删除，已移除。 */
 
@@ -108,6 +121,7 @@ void Balance_Init(void)
     s_speed_test_active = 0U;
     s_turn_test_active = 0U;
     s_turn_idle_ms = 0U;
+    s_pivot_active = 0U;
 }
 
 void Balance_Enable(void)
@@ -119,6 +133,7 @@ void Balance_Enable(void)
     s_speed_test_active = 0U;
     s_turn_test_active = 0U;
     s_turn_idle_ms = 0U;
+    s_pivot_active = 0U;
     /* 重新使能时把上一轮的输出清干净，避免 PID 曲线出现上一次运行的残值。 */
     s_out.speed_out = 0.0f;
     s_out.turn_out = 0.0f;
@@ -135,6 +150,7 @@ void Balance_DisableWithReason(uint8_t why)
     s_speed_test_active = 0U;
     s_turn_test_active = 0U;
     s_turn_idle_ms = 0U;
+    s_pivot_active = 0U;
 }
 
 void Balance_Disable(void)
@@ -164,6 +180,31 @@ void Balance_StartTurnTest(float bias, uint32_t ms)
     s_turn_test_val = bias;
     s_turn_test_end = HAL_GetTick() + ms;
     s_turn_test_active = 1U;
+}
+
+/* 原地转向测试：按车头航向原地转 angle_deg（正=右转/顺时针，负=左转）。
+ * speed 强制 0，转向目标由「累计航向误差」给出，到目标航向或超时自动结束。 */
+void Balance_StartPivotTest(float angle_deg)
+{
+    if (s_enabled == 0U) {
+        return;
+    }
+    /* 偏航角速度逆时针为正，所以右转（顺时针）的累计航向目标取负。 */
+    float a = (angle_deg < 0.0f) ? -angle_deg : angle_deg;
+    s_pivot_target = -angle_deg;
+    s_pivot_head = 0.0f;
+    s_pivot_start_ms = HAL_GetTick();
+    s_pivot_last_ms = s_pivot_start_ms;
+    s_pivot_timeout_ms = (uint32_t)(a * 40.0f) + 4000U;
+    s_pivot_active = 1U;
+    s_speed_test_active = 0U;
+    s_turn_test_active = 0U;
+    s_turn_idle_ms = 0U;   /* 保证转向环立刻进入闭环 */
+}
+
+uint8_t Balance_IsPivoting(void)
+{
+    return s_pivot_active;
 }
 
 void Balance_SetLineMode(uint8_t on)
@@ -274,6 +315,21 @@ void Balance_SpeedStep(float speed_l, float speed_r)
         }
     }
 
+    /* 原地转向：航向积分 + 目标速度清零；转向目标在下面 steer_target 处给出。 */
+    if (s_pivot_active != 0U) {
+        uint32_t now = HAL_GetTick();
+        uint32_t dt = now - s_pivot_last_ms;
+
+        s_pivot_last_ms = now;
+        if ((dt > 0U) && (dt < 1000U)) {
+            s_pivot_head += s_yaw_dps * ((float)dt * 0.001f);
+        }
+        if ((uint32_t)(now - s_pivot_start_ms) >= s_pivot_timeout_ms) {
+            s_pivot_active = 0U;
+        }
+        target_speed = 0.0f;
+    }
+
     /* 一阶低通：编码器速度噪声会经速度环 -> 目标倾角 -> 直立环放大成摆动。
      * alpha=0.7 是平衡车通行取值（v = 0.7v + 0.3v_new），代价约 20ms 相位滞后。
      * 只在首次调用时直接用实测值初始化，避免起步从 0 爬升。 */
@@ -329,6 +385,23 @@ void Balance_SpeedStep(float speed_l, float speed_r)
      * 非循迹模式目标为 0，保持直行。 */
     float steer_target = (s_line_mode != 0U) ? s_line_steer : bias;
 
+    /* 原地转向：转向目标 = 航向误差 × 增益（右转为正）。 */
+    if (s_pivot_active != 0U) {
+        float err = s_pivot_head - s_pivot_target;
+
+        if ((err > PIVOT_DEAD_DEG) || (err < -PIVOT_DEAD_DEG)) {
+            steer_target = PIVOT_KP * err;
+            if (steer_target > PIVOT_STEER_MAX) {
+                steer_target = PIVOT_STEER_MAX;
+            } else if (steer_target < -PIVOT_STEER_MAX) {
+                steer_target = -PIVOT_STEER_MAX;
+            }
+        } else {
+            steer_target = 0.0f;
+            s_pivot_active = 0U;   /* 转到目标航向，结束 */
+        }
+    }
+
     /* ---- 转向环反馈：编码器差速 与 陀螺等效差速 融合（T_GYR）----
      * 为什么需要陀螺：编码器差速的量化是 1 个计数，1 计数/10ms 折算成地面
      * 差速 29mm/s、再折算成偏航角速度是 **8.6°/s**。而缓弯（R≈1200mm、
@@ -375,7 +448,7 @@ void Balance_SpeedStep(float speed_l, float speed_r)
      * 平衡过程中左右轮速差本来就在 ±几个计数抖动，Kp=2.5 会把它放大成
      * 顶限幅的差速，车就原地抽。2026-11-24 实测 TUR 顶 ±20、目标却是 0。
      * （2026-11-28 曾在空载时加过"双轮均衡"分支，用户要求删掉，已还原。） */
-    if (((s_line_mode == 0U) && (s_turn_test_active == 0U)) ||
+    if (((s_line_mode == 0U) && (s_turn_test_active == 0U) && (s_pivot_active == 0U)) ||
         (s_turn_idle_ms >= TURN_IDLE_MS)) {
         Pid_Reset(&s_turn_pid);
         s_turn_pid.Actual = dif_meas;

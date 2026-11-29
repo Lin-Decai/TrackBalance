@@ -52,6 +52,9 @@ uint8_t Balance_GetDisableReason(void);
 /* 短时测试：按指定速度/转向持续 ms，到点自动回到正常目标（0）。 */
 void Balance_StartSpeedTest(float speed, uint32_t ms);
 void Balance_StartTurnTest(float bias, uint32_t ms);
+/* 原地转向测试：按车头航向原地转 angle_deg（正=右转/顺时针，负=左转）。 */
+void Balance_StartPivotTest(float angle_deg);
+uint8_t Balance_IsPivoting(void);
 
 /* ---- 循迹模式接口（由 line_track 驱动） ----
  * 循迹层输出目标速度和目标速差。目标速差作为 TurnPID 的输入，由 20Hz 的

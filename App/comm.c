@@ -923,6 +923,21 @@ static void comm_command(const char *text)
             Balance_StartTurnTest(b, (uint32_t)ms);
             Comm_SendText("OK TEST\r\n");
         }
+    } else if (strncmp(text, "PIVOT ", 6U) == 0) {
+        /* PIVOT <角度>：原地转向测试，按车头航向转指定角度。
+         * 正 = 右转（顺时针），负 = 左转。单位：度。 */
+        const char *e = 0;
+        float a = 0.0f;
+
+        e = parse_float(text + 6U, &a);
+        if ((e == 0) || (*e != '\0') || (a < -360.0f) || (a > 360.0f)) {
+            Comm_SendText("ERR PIVOT arg\r\n");
+        } else if (Balance_IsEnabled() == 0U) {
+            Comm_SendText("ERR ENABLE first\r\n");
+        } else {
+            Balance_StartPivotTest(a);
+            Comm_SendText("OK PIVOT\r\n");
+        }
     } else if (strncmp(text, "MOTOR=", 6U) == 0) {
         const char *p = text + 6;
         int which = (*p == 'L') ? 0 : (*p == 'R') ? 1 : (*p == 'B') ? 2 : -1;
@@ -1074,7 +1089,7 @@ static void comm_command(const char *text)
         Comm_SendText(ack);
     } else {
         Comm_SendText("HELP: GET STATUS PID SAVE E D START STOP ZERO SET LINE MODE "
-                      "MAP MAPC MAPP MPOS MILE MOTOR SPEEDTEST TURNTEST\r\n");
+                      "MAP MAPC MAPP MPOS MILE MOTOR SPEEDTEST TURNTEST PIVOT\r\n");
     }
 }
 
