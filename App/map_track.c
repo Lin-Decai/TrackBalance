@@ -467,6 +467,19 @@ static uint8_t  s_false_lost;           /* 1 = 本拍是"带子在两个探头�
 static int16_t  s_pos_ctrl;             /* 本拍控制用的 pos（伪丢线时是外推值） */
 static float    s_pos_ext;              /* 光电饱和时累积的横向扩展量 mm（见 MAP_POS_SAT） */
 
+/* ---- 拐角原地转（2026-11-29）----
+ * 地图模式拐角：停到拐点，按路径切向原地转到拐角后的方向，再继续走。
+ * 相比弧线过弯更确定（90°/120° 急弯本车弧线半径够不到），代价是速度降到 0。
+ * 用 MAP_CORNER_PIVOT_ENABLE 开关，方便和弧线过弯对比。 */
+#define MAP_CORNER_PIVOT_ENABLE  1U
+#define MAP_PIVOT_KP             0.15f   /* 航向误差(度) -> 目标速差 */
+#define MAP_PIVOT_STEER_MAX      12.0f
+#define MAP_PIVOT_DEAD_DEG       3.0f    /* 航向对齐死区（度） */
+#define MAP_PIVOT_MIN_TURN_DEG   15.0f   /* 拐角小于这个角度不原地转 */
+static uint8_t  s_corner_pivot;          /* 1 = 正在拐角原地转 */
+static uint8_t  s_corner_done;           /* 1 = 这个拐角已转过（防重复触发） */
+static float    s_corner_tx, s_corner_ty;/* 拐角后目标切向（单位向量） */
+
 /* ---- 拉直段"扫视趋势反转点"检测（M05 / M11 / M23，2026-11-26 用户要求）----
  *
  * 几何保证（**不依赖能不能看到 00100**）：
@@ -928,6 +941,24 @@ static uint8_t map_seg_assist(uint16_t seg)
     return ((map_seg_bits(seg) & MAP_ZB_ASSIST) != 0U) ? 1U : 0U;
 }
 
+/* 找拐角出口切向：从 seg 往后扫，跳过连续弯道段，取第一个非弯道段的切向。 */
+static void map_corner_exit_tangent(uint16_t seg, float *tx, float *ty)
+{
+    uint16_t i = seg;
+    uint16_t n = (s_path_n > 1U) ? (uint16_t)(s_path_n - 1U) : 0U;
+    uint16_t scanned = 0U;
+
+    while ((map_seg_corner(i) != 0U) && (scanned < n)) {
+        i = (uint16_t)(i + 1U);
+        if (i >= n) {
+            i = 0U;   /* 闭环回绕 */
+        }
+        ++scanned;
+    }
+    *tx = (float)s_tx[i] * 0.01f;
+    *ty = (float)s_ty[i] * 0.01f;
+}
+
 /* 拉直段"按折线侧全白纠偏"已于 2026-11-26 停用，kFullOpenFix 表也不再导出
  * （省 341 字节 Flash）。需要恢复时：把生成器里 emit 的 `if False` 放开，
  * 再把 build_open_fix 的调用放开，然后把这里换回查表实现。 */
@@ -1387,6 +1418,10 @@ uint8_t Map_RunStart(void)
     s_off_ms = 0U;
     s_pos_hold = 0;
     s_gap_ms = 0U;
+    s_corner_pivot = 0U;     /* 拐角原地转状态每次发车复位 */
+    s_corner_done = 0U;
+    s_corner_tx = 0.0f;
+    s_corner_ty = 0.0f;
     return 0U;
 }
 
@@ -2741,6 +2776,52 @@ void Map_Step(const PhotoState *photo, const EncoderState *enc,
                 float dif = (g_params.map_dif > 0.5f) ? g_params.map_dif : 0.5f;
 
                 steer = clampf(steer, -steer_ref * dif, steer_ref * dif);
+            }
+
+            /* ---------- 拐角原地转 ---------- */
+            if ((MAP_CORNER_PIVOT_ENABLE != 0U) && (s_run != 0U)) {
+                if (s_corner_pivot != 0U) {
+                    /* 正在转：车头相对拐角后切向的航向误差 -> 差速 */
+                    float cross = (s_corner_tx * sin_deg(s_hd))
+                                - (s_corner_ty * cos_deg(s_hd));
+                    float err_deg = cross * 57.29578f;
+                    float mag = (err_deg < 0.0f) ? -err_deg : err_deg;
+
+                    if (mag < MAP_PIVOT_DEAD_DEG) {
+                        s_corner_pivot = 0U;
+                        s_corner_done = 1U;
+                        steer = 0.0f;
+                    } else {
+                        steer = MAP_PIVOT_KP * err_deg;
+                        if (steer > MAP_PIVOT_STEER_MAX) {
+                            steer = MAP_PIVOT_STEER_MAX;
+                        } else if (steer < -MAP_PIVOT_STEER_MAX) {
+                            steer = -MAP_PIVOT_STEER_MAX;
+                        }
+                    }
+                    speed = 0.0f;
+                } else if ((s_corner_done == 0U) && (map_seg_corner(seg) != 0U)) {
+                    /* 进入拐角：拐角够急就原地转 */
+                    float tx, ty, cross, mag;
+
+                    map_corner_exit_tangent(seg, &tx, &ty);
+                    cross = (tx * sin_deg(s_hd)) - (ty * cos_deg(s_hd));
+                    mag = (cross < 0.0f) ? -cross : cross;
+                    if ((mag * 57.29578f) >= MAP_PIVOT_MIN_TURN_DEG) {
+                        s_corner_tx = tx;
+                        s_corner_ty = ty;
+                        s_corner_pivot = 1U;
+                        steer = MAP_PIVOT_KP * cross * 57.29578f;
+                        if (steer > MAP_PIVOT_STEER_MAX) {
+                            steer = MAP_PIVOT_STEER_MAX;
+                        } else if (steer < -MAP_PIVOT_STEER_MAX) {
+                            steer = -MAP_PIVOT_STEER_MAX;
+                        }
+                        speed = 0.0f;
+                    }
+                } else if (map_seg_corner(seg) == 0U) {
+                    s_corner_done = 0U;   /* 离开拐角，为下一个拐角复位 */
+                }
             }
 
             s_st.steer = steer;
