@@ -5,12 +5,28 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi ninja-build
-      - run: pwsh -File tests/run_host_tests.ps1
-      - run: cmake --preset Release
-      - run: cmake --build --preset Release
+      - name: Install Arm GNU Toolchain 14.2.rel1
+        shell: bash
+        run: |
+          archive=arm-gnu-toolchain-14.2.rel1-x86_64-arm-none-eabi.tar.xz
+          curl --fail --location --retry 3 \
+            "https://developer.arm.com/-/media/Files/downloads/gnu/14.2.rel1/binrel/$archive" \
+            --output "$RUNNER_TEMP/$archive"
+          cd "$RUNNER_TEMP"
+          printf '%s  %s\n' '62a63b981fe391a9cbad7ef51b17e49aeaa3e7b0d029b36ca1e9c3b2a9b78823' "$archive" | sha256sum --check
+          mkdir -p arm-gnu-toolchain
+          tar -xf "$archive" -C arm-gnu-toolchain --strip-components=1
+          "$RUNNER_TEMP/arm-gnu-toolchain/bin/arm-none-eabi-gcc" --version
+          echo "$RUNNER_TEMP/arm-gnu-toolchain/bin" >> "$GITHUB_PATH"
+      - name: Run host tests
+        run: pwsh -File tests/run_host_tests.ps1
+      - name: Configure Release
+        run: cmake --preset Release
+      - name: Build Release firmware
+        run: cmake --build --preset Release
+      - name: Generate firmware checksums
+        working-directory: build/Release
+        run: sha256sum BalanceCar.elf BalanceCar.hex BalanceCar.bin > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: TrackBalance-Release
@@ -18,3 +34,4 @@ jobs:
             build/Release/BalanceCar.elf
             build/Release/BalanceCar.hex
             build/Release/BalanceCar.bin
+            build/Release/SHA256SUMS
