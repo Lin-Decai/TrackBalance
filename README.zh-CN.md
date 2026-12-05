@@ -9,7 +9,7 @@
 [![调参](https://img.shields.io/badge/Tuning-Bluetooth%20SPP-155EEF)](#蓝牙控制台)
 [![校内考核](https://img.shields.io/badge/Campus%20trial-196.4%20s-007A5E)](#考核成绩)
 
-![TrackBalance 考核实际用车](docs/images/competition-car.jpg)
+<img src="docs/images/competition-car.jpg" alt="TrackBalance 考核实际用车" width="600">
 
 ## 考核成绩
 
@@ -48,11 +48,11 @@
 
 **MODE 2 赛道地图**
 
-![MODE 2 赛道地图与起跑位姿操作区](docs/images/mode2-track.png)
+<img src="docs/images/mode2-track.png" alt="MODE 2 赛道地图与起跑位姿操作区" width="600">
 
 **MODE 2 参数页**
 
-![车辆尚未连接时的 MODE 2 参数页](docs/images/mode2-tuning.png)
+<img src="docs/images/mode2-tuning.png" alt="车辆尚未连接时的 MODE 2 参数页" width="600">
 
 ## 快速上手
 

@@ -9,7 +9,7 @@
 [![Tuning: Bluetooth SPP](https://img.shields.io/badge/Tuning-Bluetooth%20SPP-155EEF)](#bluetooth-console)
 [![Campus trial: 196.4 s](https://img.shields.io/badge/Campus%20trial-196.4%20s-007A5E)](#competition-result)
 
-![TrackBalance competition vehicle](docs/images/competition-car.jpg)
+<img src="docs/images/competition-car.jpg" alt="TrackBalance competition vehicle" width="600">
 
 ## Competition result
 
@@ -48,11 +48,11 @@ The browser console displays the course, live control signals and parameter read
 
 **MODE 2 course map**
 
-![MODE 2 course map and start position controls](docs/images/mode2-track.png)
+<img src="docs/images/mode2-track.png" alt="MODE 2 course map and start position controls" width="600">
 
 **MODE 2 tuning panel**
 
-![MODE 2 tuning panel before connecting a vehicle](docs/images/mode2-tuning.png)
+<img src="docs/images/mode2-tuning.png" alt="MODE 2 tuning panel before connecting a vehicle" width="600">
 
 ## Quick start
 
