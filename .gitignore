@@ -1,5 +1,5 @@
 # =============================================================
-# BalanceCar .gitignore
+# TrackBalance .gitignore
 # =============================================================
 
 # ---------- 构建产物 ----------
@@ -17,10 +17,21 @@ out/
 *.d
 *.out
 compile_commands.json
+*.exe
+
+# ---------- CMake / Ninja 本机配置和根目录构建残留 ----------
+/CMakeUserPresets.json
+/CMakeCache.txt
+/CMakeFiles/
+/cmake_install.cmake
+/build.ninja
+/.ninja_log
+/.ninja_deps
 
 # ---------- IDE / 编辑器 ----------
 .vscode/
 .idea/
+.obsidian/
 *.uvguix.*
 *.uvoptx
 *.uvprojx.bak
@@ -30,18 +41,19 @@ MDK-ARM/DebugConfig/
 MDK-ARM/RTE/
 *.code-workspace
 
-# ---------- 上位机采集日志 ----------
-tools/logs/
-tools/BluetoothConsole/logs/
+# ---------- 采集日志与有意提交的实测记录 ----------
+*.log
+logs/
+# 将发布用日志放在 records/<run>/ 下，避免使用 logs/ 子目录。
+!records/**/*.log
+
+# ---------- 本地运行时与备份 ----------
+/tools/BluetoothConsole/runtime/
+/backup/
 
 # ---------- 调试器 ----------
 *.svd
 *.launch
-openocd.log
-*.log
-logs/
-# 但 records/ 下的存档日志要进仓库（里程碑现场数据，logs/ 本身被忽略）
-!records/**/*.log
 
 # ---------- 操作系统 ----------
 Thumbs.db
@@ -66,6 +78,3 @@ Drivers/CMSIS/Core_A/
 Drivers/CMSIS/RTOS/
 Drivers/CMSIS/RTOS2/
 Drivers/CMSIS/docs/
-.obsidian/
-tools/BluetoothConsole/runtime/
-*.exe
