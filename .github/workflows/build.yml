@@ -19,19 +19,21 @@ jobs:
           "$RUNNER_TEMP/arm-gnu-toolchain/bin/arm-none-eabi-gcc" --version
           echo "$RUNNER_TEMP/arm-gnu-toolchain/bin" >> "$GITHUB_PATH"
       - name: Run host tests
-        run: pwsh -File tests/run_host_tests.ps1
+        run: pwsh -File firmware/tests/run_host_tests.ps1
       - name: Configure Release
+        working-directory: firmware
         run: cmake --preset Release
       - name: Build Release firmware
+        working-directory: firmware
         run: cmake --build --preset Release
       - name: Generate firmware checksums
-        working-directory: build/Release
+        working-directory: firmware/build/Release
         run: sha256sum BalanceCar.elf BalanceCar.hex BalanceCar.bin > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: TrackBalance-Release
           path: |
-            build/Release/BalanceCar.elf
-            build/Release/BalanceCar.hex
-            build/Release/BalanceCar.bin
-            build/Release/SHA256SUMS
+            firmware/build/Release/BalanceCar.elf
+            firmware/build/Release/BalanceCar.hex
+            firmware/build/Release/BalanceCar.bin
+            firmware/build/Release/SHA256SUMS

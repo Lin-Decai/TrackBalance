@@ -62,6 +62,6 @@
 | [server.mjs](server.mjs) | 本地服务和日志保存 |
 | [adapters/balance-car.mjs](adapters/balance-car.mjs) | 车辆协议、参数、地图操作及页面配置 |
 | [adapters/mode3-parameters.mjs](adapters/mode3-parameters.mjs) | MODE 3 参数定义读取 |
-| [App/communication/comm.c](../../App/communication/comm.c) | 固件命令和遥测字段 |
+| [App/communication/comm.c](../../firmware/App/communication/comm.c) | 固件命令和遥测字段 |
 
 控制台组件的许可与版权声明见 [LICENSE](LICENSE)。

@@ -4,11 +4,11 @@
 
 | Layer | Location |
 |---|---|
-| Board configuration | [App/config](../App/config/) |
-| Drivers and sensor input | [App/drivers](../App/drivers/) |
-| Attitude, PID, balance | [App/control](../App/control/) |
-| Optical, map and segmented tracking | [App/tracking](../App/tracking/) |
-| Commands and parameter persistence | [communication](../App/communication/), [storage](../App/storage/) |
+| Board configuration | [App/config](../firmware/App/config/) |
+| Drivers and sensor input | [App/drivers](../firmware/App/drivers/) |
+| Attitude, PID, balance | [App/control](../firmware/App/control/) |
+| Optical, map and segmented tracking | [App/tracking](../firmware/App/tracking/) |
+| Commands and parameter persistence | [communication](../firmware/App/communication/), [storage](../firmware/App/storage/) |
 
 The nominal control tick is 10 ms. The speed controller runs at a lower rate. The latest parameter values come from the firmware; the web UI configures the vehicle and collects telemetry. See the [serial protocol](protocol.md) and [hardware interface notes](hardware.md).
 

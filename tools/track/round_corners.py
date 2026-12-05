@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """把预建图中心线的尖角改成圆角，生成两份产物：
 
-  1. BalanceCar/App/tracking/map/data/track_path.h 固件内置路径表（mm，int16，只有大赛道）
+  1. firmware/App/tracking/map/data/track_path.h 固件内置路径表（mm，int16，只有大赛道）
   2. tools/BluetoothConsole/adapters/track.mjs   上位机赛道图：大赛道 + 调试小赛道
 
 用法（在 BalanceCar 目录）：
@@ -31,7 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BALANCE = os.path.dirname(os.path.dirname(HERE))
 TRACK_JSON = os.path.join(HERE, "track.json")
 SMALL_JSON = os.path.join(HERE, "track_small.json")
-C_HEADER = os.path.join(BALANCE, "App", "tracking", "map", "data", "track_path.h")
+C_HEADER = os.path.join(BALANCE, "firmware", "App", "tracking", "map", "data", "track_path.h")
 JS_TRACK = os.path.join(BALANCE, "tools", "BluetoothConsole", "adapters", "track.mjs")
 
 IDS = [("main", "kMain"), ("left", "kLeft"), ("right", "kRight")]

@@ -1,4 +1,4 @@
-﻿/* BalanceCar 自平衡循迹小车的设备适配器。
+/* BalanceCar 自平衡循迹小车的设备适配器。
  *
  * 协议见 App/communication/comm.c：ASCII 文本行，一条命令一行回执。
  *   回读：STATUS / MAP / PID / PARAM / LINE P
@@ -817,7 +817,7 @@ const mapParameters = [
 
 export const balance = {
   label: "BalanceCar",
-  files: { mode3: "../../App/tracking/segmented/segmented_track.h" },
+  files: { mode3: "../../firmware/App/tracking/segmented/segmented_track.h" },
   /* VG6328A 透传：系统里是一个已配对的蓝牙 SPP／COM 口；BLE 直连也可试，
    * 三个 UUID 留空时自动匹配 Nordic UART 或 FFE0/FFE1。 */
   transports: {

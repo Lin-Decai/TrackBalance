@@ -10,7 +10,7 @@ TrackBalance uses an STM32F103C8T6 controller, BMI320 IMU, DRV8833 motor driver,
 | Optical sensors | PB11–PB15, digital |
 | Bluetooth | USART1 remapped to PB6/PB7, 115200 baud |
 
-Before enabling balance on another chassis, verify each wheel channel and direction with wheels clear of the floor, encoder sign in the forward direction, and pitch and yaw orientation. The firmware uses positive forward encoder velocity. The current board-specific motor and encoder polarity lives in [app_config.h](../App/config/app_config.h). Keep motor power disconnected during programming and reset.
+Before enabling balance on another chassis, verify each wheel channel and direction with wheels clear of the floor, encoder sign in the forward direction, and pitch and yaw orientation. The firmware uses positive forward encoder velocity. The current board-specific motor and encoder polarity lives in [app_config.h](../firmware/App/config/app_config.h). Keep motor power disconnected during programming and reset.
 
 
 ## 正式板接口

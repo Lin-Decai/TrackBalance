@@ -35,9 +35,9 @@
 
 | 目录 | 职责 |
 |---|---|
-| [App/control](App/control/) | 姿态融合、PID 和平衡控制 |
-| [App/tracking](App/tracking/) | 纯光电、地图混合和分段循迹 |
-| [App/communication](App/communication/) | 串口命令、参数回读和遥测 |
+| [App/control](firmware/App/control/) | 姿态融合、PID 和平衡控制 |
+| [App/tracking](firmware/App/tracking/) | 纯光电、地图混合和分段循迹 |
+| [App/communication](firmware/App/communication/) | 串口命令、参数回读和遥测 |
 | [tools/track](tools/track/) | 赛道几何与固件路径表生成 |
 
 参阅 [系统架构](docs/architecture.md)、[MODE 2 混合循迹](docs/modes/mode2-hybrid.md) 和 [构建上手](docs/getting-started.md)。
@@ -60,8 +60,9 @@
 2. 在仓库根目录构建 Release 固件：
 
    ```sh
+   cd firmware
    cmake --preset Release
    cmake --build --preset Release
    ```
-3. 断开电机动力，保持主板供电并连接 ST-Link。按 [构建与烧录指南](docs/getting-started.md) 烧录并校验 `build/Release/BalanceCar.elf`。
+3. 断开电机动力，保持主板供电并连接 ST-Link。按 [构建与烧录指南](docs/getting-started.md) 烧录并校验 `firmware/build/Release/BalanceCar.elf`。
 4. 打开 [蓝牙控制台](tools/BluetoothConsole/README.md)，连接车辆，选 MODE 2，在地图上设置与实车一致的起跑位姿，再发 `START`。

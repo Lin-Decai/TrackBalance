@@ -35,9 +35,9 @@ The pitch loop keeps the vehicle upright. The speed loop adjusts the target pitc
 
 | Source | Role |
 |---|---|
-| [App/control](App/control/) | Attitude estimation, PID and balance control |
-| [App/tracking](App/tracking/) | Optical tracking, map tracking and segmented mode |
-| [App/communication](App/communication/) | Serial commands, parameter readback and telemetry |
+| [App/control](firmware/App/control/) | Attitude estimation, PID and balance control |
+| [App/tracking](firmware/App/tracking/) | Optical tracking, map tracking and segmented mode |
+| [App/communication](firmware/App/communication/) | Serial commands, parameter readback and telemetry |
 | [tools/track](tools/track/) | Course geometry and firmware path generation |
 
 See the [architecture guide](docs/architecture.md), [MODE 2 guide](docs/modes/mode2-hybrid.md) for source layout, modes and build details.
@@ -62,8 +62,9 @@ See the [build and first-run guide](docs/getting-started.md) for the complete se
 2. From the repository root, run:
 
    ```sh
+   cd firmware
    cmake --preset Release
    cmake --build --preset Release
    ```
-3. Disconnect motor power, keep the controller powered and connect ST-Link. Flash and verify `build/Release/BalanceCar.elf` using the [build and flashing guide](docs/getting-started.md).
+3. Disconnect motor power, keep the controller powered and connect ST-Link. Flash and verify `firmware/build/Release/BalanceCar.elf` using the [build and flashing guide](docs/getting-started.md).
 4. Launch the [Bluetooth console](tools/BluetoothConsole/README.md), pair the vehicle, select MODE 2 and set the start pose on the map before sending `START`.

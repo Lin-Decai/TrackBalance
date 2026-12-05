@@ -21,12 +21,19 @@ compile_commands.json
 
 # ---------- CMake / Ninja 本机配置和根目录构建残留 ----------
 /CMakeUserPresets.json
+/firmware/CMakeUserPresets.json
 /CMakeCache.txt
+/firmware/CMakeCache.txt
 /CMakeFiles/
+/firmware/CMakeFiles/
 /cmake_install.cmake
+/firmware/cmake_install.cmake
 /build.ninja
+/firmware/build.ninja
 /.ninja_log
+/firmware/.ninja_log
 /.ninja_deps
+/firmware/.ninja_deps
 
 # ---------- IDE / 编辑器 ----------
 .vscode/
@@ -71,10 +78,10 @@ venv/
 # 本工程只用 CMSIS/Include、CMSIS/Device/ST/STM32F1xx 和 STM32F1xx_HAL_Driver，
 # 见 cmake/stm32cubemx/CMakeLists.txt 里的 include 路径。
 # DSP / Lib / NN 等是 CubeMX 整包带出来的，合计约 48MB，不参与编译，放进仓库没有意义。
-Drivers/CMSIS/DSP/
-Drivers/CMSIS/Lib/
-Drivers/CMSIS/NN/
-Drivers/CMSIS/Core_A/
-Drivers/CMSIS/RTOS/
-Drivers/CMSIS/RTOS2/
-Drivers/CMSIS/docs/
+firmware/Drivers/CMSIS/DSP/
+firmware/Drivers/CMSIS/Lib/
+firmware/Drivers/CMSIS/NN/
+firmware/Drivers/CMSIS/Core_A/
+firmware/Drivers/CMSIS/RTOS/
+firmware/Drivers/CMSIS/RTOS2/
+firmware/Drivers/CMSIS/docs/

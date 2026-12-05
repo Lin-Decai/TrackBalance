@@ -5,6 +5,7 @@ Install Arm GNU Toolchain (arm-none-eabi-gcc), CMake 3.22+, Ninja, OpenOCD and N
 From the repository root:
 
 ```sh
+cd firmware
 cmake --preset Release
 cmake --build --preset Release
 ```
@@ -19,7 +20,7 @@ openocd -f interface/stlink.cfg -f target/stm32f1x.cfg -c "adapter speed 100" -c
 
 Wait for `Verified OK`. A normal firmware update preserves the settings page. Check the active parameters with `PARAM`; a saved compatible record can override compiled defaults. Use [the console guide](../tools/BluetoothConsole/README.md) for pairing, calibration and the first MODE 2 run.
 
-For the host tests, run `pwsh -File tests/run_host_tests.ps1` with a native GCC on PATH.
+For the host tests, run `pwsh -File firmware/tests/run_host_tests.ps1` from the repository root with a native GCC on PATH.
 
 
 ## Build profiles and verification
