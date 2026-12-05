@@ -205,7 +205,7 @@ async function readStatus(api) {
       s2: (Number("0x" + status.B) & 0x04) ? "●" : "·",
       s3: (Number("0x" + status.B) & 0x08) ? "●" : "·",
       s4: (Number("0x" + status.B) & 0x10) ? "●" : "·",
-      /* 当前路段：和助手沟通"在哪个位置"用 */
+      /* 显示当前地图路段索引。 */
       segText: (map.RDY === "1")
         ? "第 " + map.WP + " / " + map.N + " 段" + (map.FIN === "1" ? "（已走完）" : "")
         : "未选起点",
@@ -216,7 +216,7 @@ async function readStatus(api) {
        * 250ms 后开始降速，超过 1000mm 固件才停车。 */
       /* 地标对齐：光电看到 Y 口/十字时，把地图位姿拉回真实坐标。
        * 挪得越多说明里程比例越不对 —— 这是调 M_OSCALE 的直接依据。 */
-      /* 地标识别（2026-11-25）：十字 / Y 口 / 120°折返 / 直角 四种。
+      /* 地标识别：十字 / Y 口 / 120°折返 / 直角 四种。
        * KIN = 本拍识别到的类型，AR = 有没有"上一段直道跑正过"这个前提。
        * 没 AR 的话看到什么都不动位姿 —— 这是防误判的闸门。 */
       mapLmKindText: map.KIN === undefined
@@ -231,7 +231,7 @@ async function readStatus(api) {
           ? "没触发过"
           : "拉了 " + Math.round(Number(map.LM)) + " mm"
             + (Number(map.LM) >= 200 ? "（里程偏差明显，可据此调 M_OSCALE）" : "")),
-      /* 直道/弯道分区（2026-11-25）：所有弯道纯预建图开环，只有直道让光电闭环。
+      /* 直道/弯道分区：所有弯道纯预建图开环，只有直道让光电闭环。
        * ZN 是固件查表的结果，POS 是光电此刻测到的横向偏差，
        * HDI 是航向积分 s_head —— 弯道里 POS 应该一直是 0（光电被关掉了）。 */
       mapZoneText: map.ZN === undefined

@@ -40,7 +40,7 @@
 | [App/communication](App/communication/) | 串口命令、参数回读和遥测 |
 | [tools/track](tools/track/) | 赛道几何与固件路径表生成 |
 
-目录、运行模式和构建细节见 [工程说明](ENGINEERING.md)。
+参阅 [系统架构](docs/architecture.md)、[MODE 2 混合循迹](docs/modes/mode2-hybrid.md) 和 [构建上手](docs/getting-started.md)。
 
 ## 蓝牙控制台
 
@@ -63,5 +63,5 @@
    cmake --preset Release
    cmake --build --preset Release
    ```
-3. 断开电机动力，保持主板供电并连接 ST-Link。按 [工程说明](ENGINEERING.md) 烧录并校验 `build/Release/BalanceCar.elf`。
+3. 断开电机动力，保持主板供电并连接 ST-Link。按 [构建与烧录指南](docs/getting-started.md) 烧录并校验 `build/Release/BalanceCar.elf`。
 4. 打开 [蓝牙控制台](tools/BluetoothConsole/README.md)，连接车辆，选 MODE 2，在地图上设置与实车一致的起跑位姿，再发 `START`。

@@ -13,8 +13,7 @@
 #include "segmented_track.h"
 #include "telemetry_format.h"
 
-/* map_track.c 里那段临时 RV 诊断会调 Comm_SendText；主机测试不链接 comm.c，
- * 这里给个空实现（签名与 App/communication/comm.h 一致）。 */
+/* 为地图诊断输出提供主机测试桩。测试不链接串口驱动。 */
 void Comm_SendText(const char *text)
 {
     (void)text;
@@ -1234,7 +1233,7 @@ static void test_map_track(void)
     puts("PASS: map odometry integration, steer sign and yaw damping sign");
 }
 
-/* 最近点搜索窗口（2026-11-24）：全局扫描 kFull 的 342 段，72MHz 软浮点下约
+/* 最近点搜索窗口：全局扫描 kFull 的 342 段，72MHz 软浮点下约
  * 4ms/拍，占掉 10ms 控制周期四成。改成「以上一次的段号为中心开窗口 + 位姿跳变
  * 时退回全局」。这里锁住两个行为，防止优化把地图跑偏：
  *   ① 正常行驶时窗口能一路跟上；
@@ -1311,7 +1310,7 @@ static void test_map_nearest_search(void)
     puts("PASS: nearest-point windowed search, finish gate and pose-flag track select");
 }
 
-/* 闭环路径（2026-11-24）：kFull / SmallFull 的首尾是同一个点，所以
+/* 闭环路径：kFull / SmallFull 的首尾是同一个点，所以
  *   ① 前视点必须能绕回第 0 个点继续量，不能截在末点上（否则 DS 从 Ld²
  *      掉到几十毫米，转向在发车线附近突然变急）；
  *   ② 终点不能按"到达末点"判，否则只有正好从发车线起步才算一圈 ——
@@ -1383,7 +1382,7 @@ static void test_map_closed_loop(void)
     puts("PASS: closed path wraps lookahead and finishes on returning to start");
 }
 
-/* 按【路径几何曲率】限速（2026-11-24）。
+/* 按【路径几何曲率】限速。
  * 锁住三件事：
  *   ① 直道必须跑到 M_SPEED —— 旧实现用控制曲率打折，车一偏就饱和，
  *      全程被压到 0.70×，日志里 SP 恒为 4.2；
@@ -1724,7 +1723,7 @@ static void test_hybrid_control(void)
     puts("PASS: hybrid heading integral + probe gap + false-loss vs real-loss split");
 }
 
-/* 直道/弯道分区（2026-11-25 用户决定）：**所有弯道纯预建图开环，
+/* 直道/弯道分区：**所有弯道纯预建图开环，
  * 只有直道让光电闭环**。判据来自生成器离线标好的 kFullZone 表，
  * 固件每拍只做一次数组索引。
  *
@@ -1873,7 +1872,7 @@ static void test_hybrid_lost_line(void)
     puts("PASS: hybrid lost-line derates then stops after 1m of odometry");
 }
 
-/* 闭环段丢线搜索（照抄 line_track.c 的找线，2026-11-25 用户要求）。
+/* 闭环段丢线搜索（与 line_track.c 共用同类找线，2026-11-25 用户要求）。
  *
  * 核对四件事：
  *   ① 一过探头间隙(120ms)就接管转向，方向 = 丢线前最后一帧的 pos；
@@ -1970,7 +1969,7 @@ static void test_lost_line_search(void)
     puts("PASS: lost line hands over to a line_track-style search, then back to the map");
 }
 
-/* 混合模式「00100 回正种子」（2026-11-25 用户要求）。
+/* 混合模式「00100 回正种子」。
  *
  * 原来真丢线后重新看到线会把 s_head 清零，于是一回到 00100：
  *   位置项 |pos|<死区 → 0；D 项被 s_rec_ms 关掉 900ms；航向项也被清零
@@ -2468,7 +2467,7 @@ static void test_map_rearm_after_finish(void)
 /* 地标对齐：光电看到 Y 口/十字的那一刻，车其实正踩在那个坐标上。
  * 地图要是以为车还在前面 200mm，那 200mm 就是里程算错的量 —— 直接拉过去。
  * 测试路径穿过真实的 J1(1414,2134) 与 J2(2566,1510)。 */
-/* 地标识别的前置资格（2026-11-25 用户要求）：
+/* 地标识别的前置资格：
  * 只有"上一段直道确实在正中的线上跑稳过"才允许用地标拽位姿。
  * 这里模拟一段 00100 居中行驶，把资格攒够。 */
 static void arm_landmarks(PhotoState *photo, EncoderState *enc, uint32_t *t)

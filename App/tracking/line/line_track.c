@@ -1312,9 +1312,7 @@ void Line_Step(const PhotoState *photo, uint32_t now_ms)
         }
         s_st.d_term = s_p.kd * s_d_f;
         s_st.y_term = s_p.kd_yaw * s_yaw_dps;
-        /* 朝向项：把「为了追线攒下的转角」在回正时还回去。
-         * 位置项在中心本来就是 0，这一项是唯一能在 00100 出力的，
-         * 也就是用户要的「到中心就反转回正」。 */
+        /* 重新检测到中线时切换到航向回正。 */
         s_st.h_term = LINE_HEAD_GAIN * s_head;
         if (photo->active >= 4U) {
             /* 宽掩码：位置读数不可信（11111 算出来是 0），加大朝向项。 */

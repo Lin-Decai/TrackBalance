@@ -40,7 +40,7 @@ The pitch loop keeps the vehicle upright. The speed loop adjusts the target pitc
 | [App/communication](App/communication/) | Serial commands, parameter readback and telemetry |
 | [tools/track](tools/track/) | Course geometry and firmware path generation |
 
-See the [architecture guide](docs/architecture.md), [MODE 2 guide](docs/modes/mode2-hybrid.md), and [engineering reference](ENGINEERING.md) for source layout, modes and build details.
+See the [architecture guide](docs/architecture.md), [MODE 2 guide](docs/modes/mode2-hybrid.md) for source layout, modes and build details.
 
 ## Bluetooth console
 
@@ -65,5 +65,5 @@ See the [build and first-run guide](docs/getting-started.md) for the complete se
    cmake --preset Release
    cmake --build --preset Release
    ```
-3. Disconnect motor power, keep the controller powered and connect ST-Link. Flash and verify `build/Release/BalanceCar.elf` using the [engineering reference](ENGINEERING.md).
+3. Disconnect motor power, keep the controller powered and connect ST-Link. Flash and verify `build/Release/BalanceCar.elf` using the [build and flashing guide](docs/getting-started.md).
 4. Launch the [Bluetooth console](tools/BluetoothConsole/README.md), pair the vehicle, select MODE 2 and set the start pose on the map before sending `START`.

@@ -275,9 +275,7 @@ uint8_t Settings_GetVersion(void)
 
 uint8_t Settings_LoadDefaults(void)
 {
-    /* 回到 Param_Init / Line_Init 写死的默认值，然后立刻落盘 ——
-     * 否则下一次 Settings_Poll 的自动保存会把握不住时机，
-     * 用户以为"恢复了"，其实 Flash 里还是旧的。 */
+    /* 将编译默认值写入运行参数和 Flash，以便重启后仍生效。 */
     Param_Init();
     Line_Init();
     Mode3_Defaults();

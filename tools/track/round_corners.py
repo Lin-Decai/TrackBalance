@@ -110,7 +110,7 @@ def apply_straight_sections(nodes, order, sections):
 
     用途（2026-11-25）：M03~M07 / M09~M14 / M20~M25 是连续 120° 折返，
     本车（轮距 195mm、实际最小半径 ~300mm）在这些地方根本压不住线，
-    而且一进就丢线。用户决定这几段直接开环跑直线，不再尝试循迹。
+    而且一进就丢线。这些路段使用开环直线路径。
     只改"喂给固件的路径"，track.json 里的真实节点坐标一个都不动。
     """
     chords = []
@@ -143,7 +143,7 @@ def apply_straight_sections(nodes, order, sections):
 def build_open_fix(nodes_now, nodes_true, order, sections, full_pts, tol=30.0):
     """拉直段里【全白 00000】时的纠偏方向：朝折线（真实黑带）那一侧。
 
-    物理依据（用户 2026-11-25）：
+    几何依据：
       拉直段是拿一条弦把 120° 折返抹平，真实黑带是歪的、整条折线都在弦的
       同一侧。车跑准了才会依次经过那几个 90° 节点（M05/M11/M21/M23）；
       只有偏向折线那一侧才看得到线，看不到线就说明车在弦的另一侧 ——
@@ -335,7 +335,7 @@ def build_checkpoints(smoothed, raw_core, full_pts, max_dev=6.0, min_gap=150.0,
     做法：算每个平滑采样点到原始折线的垂直距离，取距离的极小值
     （< max_dev），再按 min_gap 去重。
 
-    ⚠ 2026-11-26 用户指出：**J1 / J2 是路口，不是相切点**。
+    J1 / J2 是路口，相切点由环周路径几何确定。
     它们是被人为 `pins` 钉住的交点（防止环岛与主线脱开），平滑线必然
     正好穿过原始节点 → 距离恒为 0 → 一定满足"极小值 < max_dev"，
     于是被误判成"最完美的相切点"。后果是 seg=0（J1）的 ±8 段窗口
@@ -411,11 +411,11 @@ def build_checkpoints(smoothed, raw_core, full_pts, max_dev=6.0, min_gap=150.0,
     return snapped
 
 
-# 光电辅助区（2026-11-25 用户逐段指定）：
+# 光电辅助区：
 #   这些区段里允许光电参与（按偏差成比例修正 + 全白时按上下文找线），
 #   其余路段一律保持纯预建图开环。
 #   第三种取值：start/end = 靠 A/B 那半段，mid = 中间一段，at = 以该节点为中心 ±N。
-# 每一段用 A->B 两个节点 + 取法描述。取法（2026-11-25 用户逐段指定）：
+# 每一段用 A->B 两个节点 + 取法描述。取法：
 #   start    A → A/B 中点
 #   end      A/B 中点 → B
 #   mid      两侧各让 20%，取中间 60%
@@ -855,7 +855,7 @@ def main():
     full["cp"] = cps
     print("环岛相切点 %d 个" % len(cps))
 
-    # 用户逐段指定的光电辅助区（其余仍然纯开环）
+    # 配置的光电辅助区（其余仍然纯开环）
     full["assist"] = build_assist(nodes, full_pts)
     print("光电辅助区 %d / %d 个采样点" % (sum(full["assist"]), len(full["assist"])))
 
