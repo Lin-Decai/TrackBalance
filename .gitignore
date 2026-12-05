@@ -1,0 +1,71 @@
+# =============================================================
+# BalanceCar .gitignore
+# =============================================================
+
+# ---------- 构建产物 ----------
+build/
+out/
+*.o
+*.obj
+*.a
+*.elf
+*.hex
+*.bin
+*.map
+*.lst
+*.su
+*.d
+*.out
+compile_commands.json
+
+# ---------- IDE / 编辑器 ----------
+.vscode/
+.idea/
+*.uvguix.*
+*.uvoptx
+*.uvprojx.bak
+MDK-ARM/Objects/
+MDK-ARM/Listings/
+MDK-ARM/DebugConfig/
+MDK-ARM/RTE/
+*.code-workspace
+
+# ---------- 上位机采集日志 ----------
+tools/logs/
+tools/BluetoothConsole/logs/
+
+# ---------- 调试器 ----------
+*.svd
+*.launch
+openocd.log
+*.log
+logs/
+# 但 records/ 下的存档日志要进仓库（里程碑现场数据，logs/ 本身被忽略）
+!records/**/*.log
+
+# ---------- 操作系统 ----------
+Thumbs.db
+Desktop.ini
+.DS_Store
+._*
+
+# ---------- Python（tools/ 下的辅助脚本）----------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# ---------- 未使用的 CMSIS 组件 ----------
+# 本工程只用 CMSIS/Include、CMSIS/Device/ST/STM32F1xx 和 STM32F1xx_HAL_Driver，
+# 见 cmake/stm32cubemx/CMakeLists.txt 里的 include 路径。
+# DSP / Lib / NN 等是 CubeMX 整包带出来的，合计约 48MB，不参与编译，放进仓库没有意义。
+Drivers/CMSIS/DSP/
+Drivers/CMSIS/Lib/
+Drivers/CMSIS/NN/
+Drivers/CMSIS/Core_A/
+Drivers/CMSIS/RTOS/
+Drivers/CMSIS/RTOS2/
+Drivers/CMSIS/docs/
+.obsidian/
+tools/BluetoothConsole/runtime/
+*.exe
