@@ -1,13 +1,13 @@
-[简体中文](README.zh-CN.md)
-
 # TrackBalance
 
-**STM32 self-balancing line follower with five-channel infrared sensing, encoder and IMU odometry, Pure Pursuit path tracking, cascaded PID control, and a Bluetooth tuning dashboard.**
+**STM32 self-balancing line follower with five TCRT5000 infrared reflectance sensors, encoder and IMU odometry, Pure Pursuit path tracking, cascaded PID control, and a Bluetooth tuning dashboard.**
+
+TrackBalance 是一台基于 STM32F103 的光电平衡小车，使用五路光电传感器，支持红外循迹、预建图混合循迹和网页蓝牙调参。[简体中文文档](README.zh-CN.md)
 
 [![MCU: STM32F103](https://img.shields.io/badge/MCU-STM32F103-155EEF)](#hardware)
-[![Control: Cascaded PID](https://img.shields.io/badge/Control-Cascaded%20PID-155EEF)](#firmware)
-[![Tuning: Bluetooth SPP](https://img.shields.io/badge/Tuning-Bluetooth%20SPP-155EEF)](#bluetooth-console)
-[![Campus trial: 196.4 s](https://img.shields.io/badge/Campus%20trial-196.4%20s-007A5E)](#competition-result)
+[![Control: Cascaded PID](https://img.shields.io/badge/Control-Cascaded%20PID-6D28D9)](#firmware)
+[![Tuning: Bluetooth SPP](https://img.shields.io/badge/Tuning-Bluetooth%20SPP-007A5E)](#bluetooth-console)
+[![Campus trial: 196.4 s](https://img.shields.io/badge/Campus%20trial-196.4%20s-9A4D00)](#competition-result)
 
 <img src="docs/images/competition-car.jpg" alt="TrackBalance competition vehicle" width="600">
 

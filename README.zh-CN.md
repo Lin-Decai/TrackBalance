@@ -2,12 +2,12 @@
 
 # TrackBalance
 
-**基于 STM32 的两轮自平衡循迹车，集成五路红外光电、编码器与 IMU 航位推算、Pure Pursuit 路径跟踪、三环 PID 和网页蓝牙调参。**
+**基于 STM32F103 的两轮光电平衡小车，使用五路光电传感器（TCRT5000）进行红外循迹，结合编码器与 IMU 航位推算、Pure Pursuit 路径跟踪、三环 PID 和网页蓝牙调参。**
 
 [![主控](https://img.shields.io/badge/MCU-STM32F103-155EEF)](#硬件)
-[![控制](https://img.shields.io/badge/Control-Cascaded%20PID-155EEF)](#代码)
-[![调参](https://img.shields.io/badge/Tuning-Bluetooth%20SPP-155EEF)](#蓝牙控制台)
-[![校内考核](https://img.shields.io/badge/Campus%20trial-196.4%20s-007A5E)](#考核成绩)
+[![控制](https://img.shields.io/badge/Control-Cascaded%20PID-6D28D9)](#代码)
+[![调参](https://img.shields.io/badge/Tuning-Bluetooth%20SPP-007A5E)](#蓝牙控制台)
+[![校内考核](https://img.shields.io/badge/Campus%20trial-196.4%20s-9A4D00)](#考核成绩)
 
 <img src="docs/images/competition-car.jpg" alt="TrackBalance 考核实际用车" width="600">
 
