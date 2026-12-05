@@ -9,4 +9,4 @@ The root [MIT license](LICENSE) applies to project-owned source and software doc
 
 ## 设计参考与致谢
 
-`Drivers/` 保留 ST 和 ARM 组件及其许可。平衡控制参考江协科技平衡车教程。光电控制参考 TAOtao-66-hub/stm32-pd-line-follower 及《让小车沿线转得顺：循迹位置环 PID》，按本车的硬件和符号约定实现。控制台组件版权与许可见 [LICENSE](tools/BluetoothConsole/LICENSE)。
+`Drivers/` 保留 ST 和 ARM 组件及其许可。平衡控制参考江协科技平衡车教程。光电控制参考 TAOtao-66-hub/stm32-pd-line-follower 及《让小车沿线转得顺：循迹位置环 PID》，按本车的硬件和符号约定实现。
